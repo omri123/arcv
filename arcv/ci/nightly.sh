@@ -92,6 +92,7 @@ mkdir -p "$OUT"
 REPORT=$OUT/nightly-$date.md
 LOG=$OUT/nightly-$date.log
 BRANCH=merge/upstream-$date
+MIRROR=${ARCV_MIRROR_BRANCH:-main} # the fork branch that mirrors upstream main (override: tests only)
 : > "$REPORT"
 exec 3>&1 4>&2 # 3: stdout for the final line, 4: progress messages
 exec >>"$LOG" 2>&1
@@ -121,7 +122,7 @@ say "fetching $UPSTREAM main and $REMOTE"
 # No tags: upstream release tags must never be pushed to the fork (tag pushes
 # are triggers of inherited publishing workflows).
 g fetch -q --no-tags "$UPSTREAM" "+refs/heads/main:refs/remotes/$UPSTREAM/main" || die "cannot fetch upstream"
-g fetch -q --no-tags "$REMOTE" "+refs/heads/main:refs/remotes/$REMOTE/main" \
+g fetch -q --no-tags "$REMOTE" "+refs/heads/$MIRROR:refs/remotes/$REMOTE/$MIRROR" \
   "+refs/heads/arcv:refs/remotes/$REMOTE/arcv" || die "cannot fetch the fork"
 up_ref=${upstream_ref:-$UPSTREAM/main}
 base=${base_ref:-$REMOTE/arcv}
@@ -146,7 +147,7 @@ push_main() {
   "$here/disable-inherited-workflows.sh" || return 1
   "$here/disable-inherited-workflows.sh" --check --ref "$up" || rc=$?
   if [[ $rc == 0 ]]; then
-    g push -q "$REMOTE" "$up:refs/heads/main" || return 1
+    g push -q "$REMOTE" "$up:refs/heads/$MIRROR" || return 1
     r "- fork \`main\` fast-forwarded to \`${up:0:10}\`"
     return 0
   fi
@@ -160,11 +161,15 @@ push_main() {
     fi
     sleep 60; waited=$((waited + 60))
   done
-  [[ $(actions_enabled) == true ]] || { r "- fork \`main\` NOT updated: Actions is disabled on the fork; left as found"; return 0; }
+  if [[ $(actions_enabled) != true ]]; then # already off: the push is safe; leave it off
+    g push -q "$REMOTE" "$up:refs/heads/$MIRROR" || return 1
+    r "- fork \`main\` fast-forwarded to \`${up:0:10}\` (Actions is disabled on the fork; left as found)"
+    return 0
+  fi
   gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=false >/dev/null || return 1
   trap 'gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=selected >/dev/null' EXIT
   local prc=0
-  g push -q "$REMOTE" "$up:refs/heads/main" || prc=$?
+  g push -q "$REMOTE" "$up:refs/heads/$MIRROR" || prc=$?
   sleep 10
   gh api -X PUT "repos/$REPO/actions/permissions" -F enabled=true -f allowed_actions=selected >/dev/null || return 1
   trap - EXIT
@@ -174,8 +179,8 @@ push_main() {
   r "  $("$here/disable-inherited-workflows.sh" --check --ref "$up" 2>&1 | sed -n 's/^UNKNOWN[^:]*: \([^ ]*\).*/\1/p' | tr '\n' ' '))"
 }
 
-if [[ $do_main == 1 && -z $upstream_ref ]]; then
-  fork_main=$(g rev-parse "$REMOTE/main")
+if [[ $do_main == 1 && ( -z $upstream_ref || $MIRROR != main ) ]]; then
+  fork_main=$(g rev-parse "$REMOTE/$MIRROR")
   if [[ $fork_main == "$up" ]]; then
     r "- fork \`main\` is already at upstream"
   elif ! g merge-base --is-ancestor "$fork_main" "$up"; then
