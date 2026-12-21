@@ -3441,6 +3441,100 @@ function void seeminglyExhaustiveCase(logic [1:0] a);
   endcase
 endfunction
 
+// Check that a case statement with as many constant items as there are
+// two-state values is not mistaken for an exhaustive one if items repeat a
+// value. The default statement must be generated.
+// CHECK-LABEL: @caseWithDuplicateItems
+function void caseWithDuplicateItems(bit [1:0] a);
+  logic [3:0] z;
+  case (a)
+    2'd1: z = 4'd1;
+    2'd1: z = 4'd2;
+    // CHECK: moore.constant 3 : i4
+    2'd2: z = 4'd3;
+    // CHECK: [[COND:%.+]] = moore.to_builtin_int
+    // CHECK-NEXT: cf.cond_br [[COND]], [[CASE3:\^.+]], [[ELSE3:\^.+]]
+    // CHECK: [[CASE3]]:
+    // CHECK: moore.constant 4 : i4
+    // CHECK: cf.br [[EXIT:\^.+]]
+    2'd1: z = 4'd4;
+    // CHECK: [[ELSE3]]:
+    // CHECK-NEXT: moore.constant 5 : i4
+    // CHECK: cf.br [[EXIT]]
+    default: z = 4'd5;
+  endcase
+endfunction
+
+// Check that constant items with X or Z bits do not count towards an exhaustive
+// case statement, since they never match a two-state value.
+// CHECK-LABEL: @caseWithUnknownItem
+function void caseWithUnknownItem(bit [1:0] a);
+  logic [3:0] z;
+  case (a)
+    2'd3: z = 4'd1;
+    2'd2: z = 4'd2;
+    2'd1: z = 4'd3;
+    // CHECK: [[X:%.+]] = moore.constant bX0 : l2
+    // CHECK-NEXT: [[TMP:%.+]] = moore.case_eq {{%.+}}, [[X]] : l2
+    // CHECK-NEXT: [[COND:%.+]] = moore.to_builtin_int [[TMP]]
+    // CHECK-NEXT: cf.cond_br [[COND]], [[CASE3:\^.+]], [[ELSE3:\^.+]]
+    // CHECK: [[CASE3]]:
+    // CHECK: moore.constant 4 : i4
+    // CHECK: cf.br [[EXIT:\^.+]]
+    2'bx0: z = 4'd4;
+    // CHECK: [[ELSE3]]:
+    // CHECK-NEXT: moore.constant 5 : i4
+    // CHECK: cf.br [[EXIT]]
+    default: z = 4'd5;
+  endcase
+endfunction
+
+// Check that a case statement is recognized as exhaustive for two-state values
+// regardless of the order of its items, and in the presence of additional items
+// that repeat a value or contain X or Z bits.
+// CHECK-LABEL: @exhaustiveCaseWithExtraItems
+function void exhaustiveCaseWithExtraItems(bit [1:0] a);
+  logic [3:0] z;
+  case (a)
+    2'd3, 2'd1: z = 4'd1;
+    2'd1, 2'bz1: z = 4'd2;
+    // CHECK: [[TMP:%.+]] = moore.constant -2 : l2
+    // CHECK-NEXT: [[TMP2:%.+]] = moore.case_eq {{%.+}}, [[TMP]] : l2
+    // CHECK-NEXT: [[COND:%.+]] = moore.to_builtin_int [[TMP2]]
+    // CHECK-NEXT: cf.cond_br [[COND]], [[CASE2:\^.+]], [[ELSE2:\^.+]]
+    // CHECK: [[CASE2]]:
+    // CHECK: moore.constant 3 : i4
+    2'd0, 2'd2: z = 4'd3;
+    // Instead of a default statement, branch to the final item.
+    // CHECK: [[ELSE2]]:
+    // CHECK-NOT: moore.constant 5 : i4
+    // CHECK-NEXT: cf.br [[CASE2]]
+    default: z = 4'd5;
+  endcase
+endfunction
+
+// Check that wildcard case statements keep their default statement even if
+// their items cover all two-state values.
+// CHECK-LABEL: @exhaustiveWildcardCase
+function void exhaustiveWildcardCase(bit [1:0] a);
+  logic [3:0] z;
+  casez (a)
+    2'd0, 2'd1, 2'd2: z = 4'd1;
+    // CHECK: [[TMP:%.+]] = moore.constant -1 : i2
+    // CHECK-NEXT: [[TMP2:%.+]] = moore.casez_eq %arg0, [[TMP]] : i2
+    // CHECK-NEXT: [[COND:%.+]] = moore.to_builtin_int [[TMP2]]
+    // CHECK-NEXT: cf.cond_br [[COND]], [[CASE1:\^.+]], [[ELSE1:\^.+]]
+    // CHECK: [[CASE1]]:
+    // CHECK: moore.constant 2 : i4
+    // CHECK: cf.br [[EXIT:\^.+]]
+    2'd3: z = 4'd2;
+    // CHECK: [[ELSE1]]:
+    // CHECK-NEXT: moore.constant 5 : i4
+    // CHECK: cf.br [[EXIT]]
+    default: z = 4'd5;
+  endcase
+endfunction
+
 // Check that ImportVerilog recognizes case statements with (* full_case *)
 // attribute, assuming the case expression uses a two-state values (0 and 1).
 // The (* full_case *) attribute informs the synthesis tool that all possible

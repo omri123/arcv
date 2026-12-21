@@ -600,26 +600,33 @@ struct StmtVisitor {
     // Once the core dialects start supporting four-state values we may want to
     // tuck this behind an import option that is on by default, since it does
     // not preserve semantics.
+    //
+    // The statement is exhaustive if the constant items cover every two-state
+    // value of the case expression. Items may be listed in any order, and there
+    // may be more items than values: duplicates count once, and constants with
+    // X or Z bits never match a two-state value in a plain `case` and therefore
+    // do not count at all. Wildcard and `inside` case statements never take the
+    // shortcut below, so there is no need to reason about their items here.
     auto twoStateExhaustive = false;
     if (auto intType = dyn_cast<moore::IntType>(caseExpr.getType());
         intType && intType.getWidth() < 32 &&
-        itemConsts.size() == (1 << intType.getWidth())) {
-      // Sort the constants by value.
-      llvm::sort(itemConsts, [](auto a, auto b) {
-        return a.getValue().getRawValue().ult(b.getValue().getRawValue());
-      });
-
-      // Ensure that every possible value of the case expression is present. Do
-      // this by starting at 0 and iterating over all sorted items. Each item
-      // must be the previous item + 1. At the end, the addition must exactly
-      // overflow and take us back to zero.
-      auto nextValue = FVInt::getZero(intType.getWidth());
-      for (auto value : itemConsts) {
-        if (value.getValue() != nextValue)
-          break;
-        nextValue += 1;
+        caseStmt.condition == CaseStatementCondition::Normal) {
+      auto width = intType.getWidth();
+      auto numValues = uint64_t(1) << width;
+      if (itemConsts.size() >= numValues) {
+        // Collect the fully known constants of the expected width, and count
+        // the distinct values among them.
+        SmallVector<APInt> knownValues;
+        for (auto attr : itemConsts) {
+          const auto &value = attr.getValue();
+          if (value.getBitWidth() == width && !value.hasUnknown())
+            knownValues.push_back(value.getRawValue());
+        }
+        llvm::sort(knownValues,
+                   [](const APInt &a, const APInt &b) { return a.ult(b); });
+        knownValues.erase(llvm::unique(knownValues), knownValues.end());
+        twoStateExhaustive = knownValues.size() == numValues;
       }
-      twoStateExhaustive = nextValue.isZero();
     }
 
     // If the case statement is exhaustive assuming two-state values, don't
