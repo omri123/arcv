@@ -114,7 +114,7 @@ deadline() {
 
 r "# Nightly upstream merge $date"
 r ""
-[[ $dry == 0 ]] || r "*Dry run: nothing was pushed and no pull request was opened.*"
+[[ $dry == 0 ]] || { r "*Dry run: nothing was pushed and no pull request was opened.*"; r ""; }
 
 # ---------------------------------------------------------------- 1. fetch ---
 say "fetching $UPSTREAM main and $REMOTE"
