@@ -1,0 +1,150 @@
+# PR tier of the arcv CI: build CIRCT against a prebuilt LLVM/MLIR, run
+# check-circt, the arcilator integration tests and the feature scoreboard, and
+# compare the scoreboard with the committed baseline.
+# See arcv/ci/README.md.
+name: arcv PR
+
+on:
+  pull_request:
+    branches: [arcv]
+  push:
+    branches: [arcv]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # list workflows in the guard job
+
+# One run per pull request or branch; a new push to a pull request cancels the
+# run in progress. Runs on `arcv` itself are not cancelled (they fill the
+# compiler cache that pull requests start from).
+concurrency:
+  group: arcv-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CCACHE_DIR: /home/runner/.cache/ccache
+  CCACHE_MAXSIZE: 1500M
+  CCACHE_COMPRESSLEVEL: "6"
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: "1"
+  CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+  ARCV_LLVM: /home/runner/arcv-llvm
+  ARCV_BUILD: ${{ github.workspace }}/build
+  ARCV_OUT: ${{ github.workspace }}/scoreboard-out
+
+jobs:
+  # No workflow inherited from upstream CIRCT may be runnable in this fork.
+  guard:
+    name: Inherited workflows stay off
+    # Standard GitHub-hosted runner only. Never use a larger (billed) runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: "false"
+      - name: Only arcv-* files in .github/workflows
+        run: arcv/ci/park-inherited-workflows.sh --check
+      - name: No inherited workflow is active in the repository settings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCV_REPO: ${{ github.repository }}
+        run: |
+          arcv/ci/disable-inherited-workflows.sh --list
+          arcv/ci/disable-inherited-workflows.sh --check
+
+  build-test:
+    name: Build, check-circt, integration, scoreboard
+    # Standard GitHub-hosted runner only. Never use a larger (billed) runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Get CIRCT (no submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: "false"
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build ccache clang lld zstd
+          echo "CCACHE_COMPILERCHECK=string:$(clang --version | head -1)" >> "$GITHUB_ENV"
+          echo "LLVM_SHA=$(git rev-parse HEAD:llvm)" >> "$GITHUB_ENV"
+          nproc; free -g | sed -n 2p; clang --version | head -1; cmake --version | head -1
+
+      - name: Get prebuilt LLVM/MLIR
+        run: |
+          start=$SECONDS
+          rc=0
+          arcv/ci/llvm-prebuilt.sh fetch "$LLVM_SHA" "$(dirname "$ARCV_LLVM")" || rc=$?
+          if [ "$rc" = 3 ]; then
+            echo "::error::No prebuilt LLVM for llvm submodule commit $LLVM_SHA. Run: gh workflow run arcv-llvm.yml --ref <this branch> (about 3 hours), then re-run this job. See arcv/ci/README.md."
+          fi
+          [ "$rc" = 0 ] || exit "$rc"
+          echo "- prebuilt LLVM \`${LLVM_SHA:0:9}\` fetched in $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: arcv-ccache-${{ runner.os }}-${{ env.LLVM_SHA }}-${{ github.ref }}-${{ github.run_id }}
+          restore-keys: |
+            arcv-ccache-${{ runner.os }}-${{ env.LLVM_SHA }}-${{ github.ref }}-
+            arcv-ccache-${{ runner.os }}-${{ env.LLVM_SHA }}-refs/heads/arcv-
+            arcv-ccache-${{ runner.os }}-${{ env.LLVM_SHA }}-
+            arcv-ccache-${{ runner.os }}-
+
+      - name: Configure
+        run: |
+          ccache -z
+          arcv/ci/ci.sh configure
+
+      - name: Build and run check-circt
+        run: |
+          start=$SECONDS
+          arcv/ci/ci.sh check
+          echo "- build + check-circt: $(((SECONDS - start) / 60)) min $(((SECONDS - start) % 60)) s (ccache restored from: \`${{ steps.ccache.outputs.cache-matched-key || 'nothing' }}\`)" >> "$GITHUB_STEP_SUMMARY"
+          ccache -s
+
+      - name: Save ccache
+        if: always() && steps.ccache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Arcilator integration tests
+        run: arcv/ci/ci.sh integration
+
+      - name: Scoreboard
+        run: |
+          start=$SECONDS
+          arcv/ci/ci.sh scoreboard
+          echo "- scoreboard: $((SECONDS - start)) s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Scoreboard summary
+        if: always()
+        run: |
+          if [ -f "$ARCV_OUT/scoreboard.md" ]; then
+            { echo; cat "$ARCV_OUT/scoreboard.md"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload scoreboard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scoreboard
+          path: |
+            ${{ env.ARCV_OUT }}/scoreboard.md
+            ${{ env.ARCV_OUT }}/scoreboard.json
+          if-no-files-found: warn
+
+      - name: Compare the scoreboard with the baseline
+        run: |
+          rc=0
+          arcv/ci/ci.sh gate arcv/ci/scoreboard-baseline.json > "$RUNNER_TEMP/gate.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/gate.txt"
+          { echo; echo "### Scoreboard against the baseline"; echo '```'; cat "$RUNNER_TEMP/gate.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
