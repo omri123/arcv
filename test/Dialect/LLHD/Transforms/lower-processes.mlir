@@ -238,6 +238,72 @@ hw.module @AllowEntryAndWaitToConvergeWithEquivalentBlockArgs(in %a : i42) {
   }
 }
 
+// The entry block and the wait op both branch to `^bb1`, which only contains a
+// branch into a loop header. The walk from the wait op must stop at `^bb1`
+// instead of skipping ahead into the loop header.
+// CHECK-LABEL: @AllowWaitToResumeInEntryMergeBlock(
+hw.module @AllowWaitToResumeInEntryMergeBlock(in %a : i42, in %b : i1) {
+  // CHECK:      llhd.combinational -> i42 {
+  // CHECK-NEXT:   cf.br ^bb1
+  // CHECK-NEXT: ^bb1:
+  // CHECK-NEXT:   cf.br ^bb2(%a : i42)
+  // CHECK-NEXT: ^bb2([[ARG:%.+]]: i42):
+  // CHECK-NEXT:   [[ADD:%.+]] = comb.add [[ARG]], %a : i42
+  // CHECK-NEXT:   cf.cond_br %b, ^bb2([[ADD]] : i42), ^bb3
+  // CHECK-NEXT: ^bb3:
+  // CHECK-NEXT:   llhd.yield [[ARG]] : i42
+  // CHECK-NEXT: }
+  %0 = llhd.process -> i42 {
+    cf.br ^bb1
+  ^bb1:
+    cf.br ^bb2(%a : i42)
+  ^bb2(%1: i42):
+    %2 = comb.add %1, %a : i42
+    cf.cond_br %b, ^bb2(%2 : i42), ^bb3
+  ^bb3:
+    llhd.wait yield (%1 : i42), (%a, %b : i42, i1), ^bb1
+  }
+}
+
+// The wait op may also reach the block targeted by the entry block
+// through additional empty blocks.
+// CHECK-LABEL: @AllowWaitToReachEntryMergeBlockThroughEmptyBlocks(
+hw.module @AllowWaitToReachEntryMergeBlockThroughEmptyBlocks(in %a : i42, in %b : i1) {
+  // CHECK:      llhd.combinational -> i42 {
+  // CHECK:        llhd.yield
+  // CHECK-NEXT: }
+  %0 = llhd.process -> i42 {
+    cf.br ^bb1
+  ^bb1:
+    cf.br ^bb2(%a : i42)
+  ^bb2(%1: i42):
+    %2 = comb.add %1, %a : i42
+    cf.cond_br %b, ^bb2(%2 : i42), ^bb3
+  ^bb3:
+    llhd.wait yield (%1 : i42), (%a, %b : i42, i1), ^bb4
+  ^bb4:
+    cf.br ^bb1
+  }
+}
+
+// The wait op resumes in the block targeted by the entry block, but the entry
+// block has side effects that would be executed on every evaluation.
+// CHECK-LABEL: @SkipIfEntryHasSideEffectsBeforeWaitDest(
+hw.module @SkipIfEntryHasSideEffectsBeforeWaitDest(in %a : i42, in %b : i1) {
+  // CHECK: llhd.process
+  %0 = llhd.process -> i42 {
+    func.call @dummy() : () -> ()
+    cf.br ^bb1
+  ^bb1:
+    cf.br ^bb2(%a : i42)
+  ^bb2(%1: i42):
+    %2 = comb.add %1, %a : i42
+    cf.cond_br %b, ^bb2(%2 : i42), ^bb3
+  ^bb3:
+    llhd.wait yield (%1 : i42), (%a, %b : i42, i1), ^bb1
+  }
+}
+
 // CHECK-LABEL: @SkipIfEntryAndWaitConvergeWithSideEffectingOps(
 hw.module @SkipIfEntryAndWaitConvergeWithSideEffectingOps(in %a : i42) {
   // CHECK: llhd.process
