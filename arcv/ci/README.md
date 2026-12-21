@@ -95,6 +95,13 @@ pull request cancels its run in progress. Two jobs:
   `scoreboard.md` is written to the job summary; `scoreboard.md` and
   `scoreboard.json` are uploaded as the artifact `scoreboard`.
 
+Measured on `ubuntu-24.04` (4 vCPU, 16 GB), 2026-12-22, LLVM `a2ff16f7b`:
+
+| Run | Total | Build + `check-circt` | Rest |
+|---|---|---|---|
+| cold (empty ccache) | 26.5 min | 25.5 min (805 compilations, 1734 tests) | LLVM fetch 3 s, configure 11 s, scoreboard 28 s |
+| `arcv-llvm.yml` (LLVM/MLIR from scratch) | 72 min | | tarball 100 MB |
+
 The same steps locally: `ARCV_LLVM=<llvm build tree or unpacked tarball>
 arcv/ci/ci.sh configure|check|integration|scoreboard|gate …` (see the header of
 `ci.sh`).
