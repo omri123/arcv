@@ -1,0 +1,105 @@
+# Builds LLVM/MLIR at the commit of the `llvm` submodule and publishes the
+# install tree as an asset of the `llvm-prebuilt` release of this repository.
+# The PR workflow (arcv-pr.yml) downloads that asset instead of building LLVM.
+#
+# Run it once per LLVM bump:
+#   gh workflow run arcv-llvm.yml --ref <branch with the new submodule commit>
+# or push the commit to a branch named `prebuilt/<anything>`.
+# See arcv/ci/README.md.
+name: arcv LLVM prebuilt
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and replace the asset even if it exists"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - "prebuilt/**"
+
+permissions:
+  contents: write # create the release and upload the asset
+
+concurrency:
+  group: arcv-llvm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: llvm-prebuilt
+  CCACHE_DIR: /home/runner/.cache/ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPRESSLEVEL: "6"
+
+jobs:
+  llvm:
+    name: Build LLVM/MLIR install tree
+    # Standard GitHub-hosted runner only. Never use a larger (billed) runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Get CIRCT (no submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: "false"
+          fetch-depth: 1
+
+      - name: Identify the LLVM commit and the asset
+        id: id
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD:llvm)
+          asset=$(arcv/ci/llvm-prebuilt.sh asset-name "$sha")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+          exists=false
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets \
+               --jq '.assets[].name' 2>/dev/null | grep -qxF "$asset"; then
+            exists=true
+          fi
+          if [ "${{ inputs.force }}" = "true" ]; then exists=false; fi
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          echo "LLVM $sha -> $asset (already published: $exists)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Install build tools
+        if: steps.id.outputs.exists == 'false'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ninja-build ccache clang lld zstd
+          clang --version | head -1; ccache --version | head -1
+
+      - name: Restore ccache
+        if: steps.id.outputs.exists == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: arcv-llvm-ccache-${{ runner.os }}-${{ steps.id.outputs.sha }}-${{ github.run_id }}
+          restore-keys: |
+            arcv-llvm-ccache-${{ runner.os }}-${{ steps.id.outputs.sha }}-
+            arcv-llvm-ccache-${{ runner.os }}-
+
+      - name: Build and package
+        if: steps.id.outputs.exists == 'false'
+        run: |
+          ccache -z
+          arcv/ci/llvm-prebuilt.sh build "${{ steps.id.outputs.sha }}" \
+            "$RUNNER_TEMP/llvm-work" "$RUNNER_TEMP/${{ steps.id.outputs.asset }}"
+          ccache -s
+          ls -l "$RUNNER_TEMP/${{ steps.id.outputs.asset }}"
+
+      - name: Publish as a release asset
+        if: steps.id.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Prebuilt LLVM/MLIR for CI" \
+              --notes "Install trees of LLVM/MLIR, one per llvm submodule commit, used by the arcv PR workflow. Built by .github/workflows/arcv-llvm.yml; see arcv/ci/README.md. Not a product release."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/${{ steps.id.outputs.asset }}"
+          echo "Published ${{ steps.id.outputs.asset }}" >> "$GITHUB_STEP_SUMMARY"
