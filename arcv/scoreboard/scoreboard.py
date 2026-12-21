@@ -235,7 +235,9 @@ def sv_test_meta(src, path):
       "chapter": rel.split("/")[0][len("chapter-"):],
       "tags": meta.get("tags", ""),
       "files": files,
-      "incdirs": [os.path.join(src, i) for i in meta.get("incdirs", "").split()],
+      "incdirs": [
+          os.path.join(src, i) for i in meta.get("incdirs", "").split()
+      ],
       "defines": meta.get("defines", "").split(),
       "top": top,
       "simulation": "simulation" in meta.get("type", ""),
@@ -397,22 +399,27 @@ def run_probe(meta, cfg):
       return ok
 
     if cfg.verilator:
-      vflags = ["-Wno-fatal", "-Wno-lint", "-Wno-style", "--timing",
-                "--top-module", "top"]
+      vflags = [
+          "-Wno-fatal", "-Wno-lint", "-Wno-style", "--timing", "--top-module",
+          "top"
+      ]
       if tb:
-        if step("vtor_sim", [cfg.verilator, "--binary"] + vflags +
-                [path, "-o", "Vtop"], cfg.build_timeout):
+        if step("vtor_sim",
+                [cfg.verilator, "--binary"] + vflags + [path, "-o", "Vtop"],
+                cfg.build_timeout):
           step("vtor_sim", [os.path.join(tmp, "obj_dir", "Vtop")],
                want_pass=True)
       else:
-        step("vtor_build", [cfg.verilator, "--cc", "--build"] + vflags +
-             [path, "dpi.c"], cfg.build_timeout)
+        step("vtor_build",
+             [cfg.verilator, "--cc", "--build"] + vflags + [path, "dpi.c"],
+             cfg.build_timeout)
 
     arc_stage = "arc_sim" if tb else "arc_build"
     if not step("cv", [cfg.circt_verilog, "--top=top", path, "-o", "x.mlir"]):
       stages[arc_stage] = BLOCKED
     elif tb:
-      step("arc_sim", [cfg.arcilator, "x.mlir", "--run", "--jit-entry=top_main"],
+      step("arc_sim",
+           [cfg.arcilator, "x.mlir", "--run", "--jit-entry=top_main"],
            want_pass=True)
     else:
       step("arc_build", [cfg.arcilator, "x.mlir", "--emit-llvm", "-o", "x.ll"])
@@ -449,8 +456,8 @@ def summarize(tests, have_vtor):
     chapters = {}
     for ch in sorted({t["chapter"] for t in good}, key=chapter_key):
       chapters[ch] = row([t for t in good if t["chapter"] == ch], stages)
-    sim_stages = (["vtor_sim"] if have_vtor else []) + ["cv", "arc_build",
-                                                        "arc_sim"]
+    sim_stages = (["vtor_sim"]
+                  if have_vtor else []) + ["cv", "arc_build", "arc_sim"]
     out["sv-tests"] = {
         "files": len(sv),
         "uvm_excluded": sum(1 for t in sv if t["category"] == "uvm"),
@@ -523,7 +530,8 @@ def render_markdown(board):
       title = f"{ch} {CHAPTER_TITLES.get(ch, '')}".strip()
       rows.append([title, r["tests"]] + [r[c] for c in cols])
     t = sv["total"]
-    rows.append(["**total**", t["tests"]] + [pct(t[c], t["tests"]) for c in cols])
+    rows.append(["**total**", t["tests"]] +
+                [pct(t[c], t["tests"]) for c in cols])
     table(["LRM chapter", "tests"] + [names[c] for c in cols], rows)
 
     s = sv["simulation"]
@@ -533,8 +541,10 @@ def render_markdown(board):
     rows += [["circt-verilog lowers", s["cv"]],
              ["arcilator compiles", s["arc_build"]],
              ["arcilator runs", s["arc_sim"]]]
-    L += ["Simulation tests (should-pass tests of type `simulation`); a run "
-          "counts if it exits with code 0:", ""]
+    L += [
+        "Simulation tests (should-pass tests of type `simulation`); a run "
+        "counts if it exits with code 0:", ""
+    ]
     table(["", "tests"], rows)
 
     f = sv["should_fail"]
@@ -545,17 +555,24 @@ def render_markdown(board):
 
   pr = summary.get("probes")
   if pr:
-    tools = [k for k in ("verilator", "circt-verilog", "arcilator")
-             if k in pr["total"]]
-    L += ["## Probes", "",
-          "Design probes must compile; tb probes must run and print PASS.", ""]
+    tools = [
+        k for k in ("verilator", "circt-verilog", "arcilator")
+        if k in pr["total"]
+    ]
+    L += [
+        "## Probes", "",
+        "Design probes must compile; tb probes must run and print PASS.", ""
+    ]
     table(["kind", "probes"] + tools,
-          [[k, pr[k]["tests"]] + [pr[k][t] for t in tools]
+          [[k, pr[k]["tests"]] + [pr[k][t]
+                                  for t in tools]
            for k in ("design", "tb", "total")])
 
     def mark(test, stage):
-      return {PASS: "pass", None: "-"}.get(test["stages"].get(stage),
-                                           test["stages"].get(stage))
+      return {
+          PASS: "pass",
+          None: "-"
+      }.get(test["stages"].get(stage), test["stages"].get(stage))
 
     rows = []
     for tid in sorted(tests):
@@ -673,50 +690,85 @@ def parse_args(argv):
       epilog="Exit status: 0 scoreboard produced; 1 regression found with "
       "--fail-on-regression; 2 infrastructure failure.")
   g = p.add_argument_group("tools (default: from PATH)")
-  g.add_argument("--circt-verilog", default=env("CIRCT_VERILOG", "circt-verilog"),
-                 metavar="PATH", help="env: CIRCT_VERILOG")
-  g.add_argument("--arcilator", default=env("ARCILATOR", "arcilator"),
-                 metavar="PATH", help="env: ARCILATOR")
-  g.add_argument("--verilator", default=env("VERILATOR"), metavar="PATH",
+  g.add_argument("--circt-verilog",
+                 default=env("CIRCT_VERILOG", "circt-verilog"),
+                 metavar="PATH",
+                 help="env: CIRCT_VERILOG")
+  g.add_argument("--arcilator",
+                 default=env("ARCILATOR", "arcilator"),
+                 metavar="PATH",
+                 help="env: ARCILATOR")
+  g.add_argument("--verilator",
+                 default=env("VERILATOR"),
+                 metavar="PATH",
                  help="env: VERILATOR; when neither is given, the Verilator "
                  "stages are skipped if no verilator is on PATH")
-  g.add_argument("--no-verilator", action="store_true",
+  g.add_argument("--no-verilator",
+                 action="store_true",
                  help="skip the Verilator stages")
   g = p.add_argument_group("suites")
-  g.add_argument("--sv-tests", default=env("SV_TESTS_DIR"), metavar="DIR",
+  g.add_argument("--sv-tests",
+                 default=env("SV_TESTS_DIR"),
+                 metavar="DIR",
                  help="sv-tests checkout (see fetch-sv-tests.sh); "
                  "env: SV_TESTS_DIR")
-  g.add_argument("--sv-tests-commit", metavar="SHA",
+  g.add_argument("--sv-tests-commit",
+                 metavar="SHA",
                  help="commit to record when DIR is not a git checkout")
-  g.add_argument("--no-sv-tests", action="store_true", help="run the probes only")
+  g.add_argument("--no-sv-tests",
+                 action="store_true",
+                 help="run the probes only")
   g.add_argument("--no-probes", action="store_true", help="run sv-tests only")
-  g.add_argument("--probes-dir", default=os.path.join(HERE, "probes"),
-                 metavar="DIR", help=argparse.SUPPRESS)
-  g.add_argument("-f", "--filter", default="", metavar="REGEX",
+  g.add_argument("--probes-dir",
+                 default=os.path.join(HERE, "probes"),
+                 metavar="DIR",
+                 help=argparse.SUPPRESS)
+  g.add_argument("-f",
+                 "--filter",
+                 default="",
+                 metavar="REGEX",
                  help="run only tests whose id matches (re.search), e.g. "
                  "'^sv-tests/chapter-7/' or 'probe/t'")
   g = p.add_argument_group("execution")
-  g.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 1,
-                 metavar="N", help="tests run in parallel (default: all cores)")
-  g.add_argument("--timeout", type=float, default=60.0, metavar="SEC",
+  g.add_argument("-j",
+                 "--jobs",
+                 type=int,
+                 default=os.cpu_count() or 1,
+                 metavar="N",
+                 help="tests run in parallel (default: all cores)")
+  g.add_argument("--timeout",
+                 type=float,
+                 default=60.0,
+                 metavar="SEC",
                  help="limit for each tool invocation and each simulation "
                  "run (default: 60)")
-  g.add_argument("--build-timeout", type=float, default=300.0, metavar="SEC",
+  g.add_argument("--build-timeout",
+                 type=float,
+                 default=300.0,
+                 metavar="SEC",
                  help="limit for Verilator's C++ builds (default: 300)")
-  g.add_argument("--work-dir", default=env("SCOREBOARD_WORK_DIR"), metavar="DIR",
+  g.add_argument("--work-dir",
+                 default=env("SCOREBOARD_WORK_DIR"),
+                 metavar="DIR",
                  help="scratch space (default: a temporary directory); "
                  "env: SCOREBOARD_WORK_DIR")
-  g.add_argument("-o", "--output-dir", default=env("SCOREBOARD_OUT_DIR", "."),
-                 metavar="DIR", help="where scoreboard.json and scoreboard.md "
+  g.add_argument("-o",
+                 "--output-dir",
+                 default=env("SCOREBOARD_OUT_DIR", "."),
+                 metavar="DIR",
+                 help="where scoreboard.json and scoreboard.md "
                  "go (default: .); env: SCOREBOARD_OUT_DIR")
   g = p.add_argument_group("comparison")
-  g.add_argument("--compare", metavar="OLD.json",
+  g.add_argument("--compare",
+                 metavar="OLD.json",
                  help="print tests that newly pass or newly fail (per stage) "
                  "and tests added or removed, relative to an older scoreboard")
-  g.add_argument("--input", metavar="NEW.json",
+  g.add_argument("--input",
+                 metavar="NEW.json",
                  help="with --compare: do not run anything, compare OLD.json "
                  "with this scoreboard")
-  g.add_argument("--fail-on-regression", action="store_true",
+  g.add_argument("--fail-on-regression",
+                 action="store_true",
                  help="with --compare: exit with 1 if a stage that passed in "
                  "OLD.json no longer passes")
   args = p.parse_args(argv)
@@ -787,7 +839,9 @@ def run_suites(args):
         for n, fut in enumerate(concurrent.futures.as_completed(futures), 1):
           tests[futures[fut]] = fut.result()
           if n % 50 == 0 or n == len(futures):
-            print(f"scoreboard: {n}/{len(futures)}", file=sys.stderr, flush=True)
+            print(f"scoreboard: {n}/{len(futures)}",
+                  file=sys.stderr,
+                  flush=True)
       except BaseException:
         for fut in futures:
           fut.cancel()
@@ -802,12 +856,16 @@ def run_suites(args):
   board = {
       "schema": SCHEMA_VERSION,
       "metadata": {
-          "tools": tools,
+          "tools":
+              tools,
           "sv_tests_commit":
-          sv_tests_commit(src, args.sv_tests_commit) if src else None,
-          "timeout": args.timeout,
-          "build_timeout": args.build_timeout,
-          "filter": args.filter,
+              sv_tests_commit(src, args.sv_tests_commit) if src else None,
+          "timeout":
+              args.timeout,
+          "build_timeout":
+              args.build_timeout,
+          "filter":
+              args.filter,
       },
       "summary": summarize(tests, bool(cfg.verilator)),
       "tests": tests,
