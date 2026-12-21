@@ -100,6 +100,7 @@ Measured on `ubuntu-24.04` (4 vCPU, 16 GB), 2026-12-22, LLVM `a2ff16f7b`:
 | Run | Total | Build + `check-circt` | Rest |
 |---|---|---|---|
 | cold (empty ccache) | 26.5 min | 25.5 min (805 compilations, 1734 tests) | LLVM fetch 3 s, configure 11 s, scoreboard 28 s |
+| warm (ccache of the previous run, 804 of 805 hits) | 2.7 min | 64 s | tools install 30 s, scoreboard 31 s |
 | `arcv-llvm.yml` (LLVM/MLIR from scratch) | 72 min | | tarball 100 MB |
 
 The same steps locally: `ARCV_LLVM=<llvm build tree or unpacked tarball>
@@ -195,7 +196,14 @@ Merge pull requests of the nightly job with a merge commit.
 
 ## Repository settings (not in git)
 
+`protect-branches.sh apply` sets the branch protection; its header says what
+is enforced. In short: a pull request into `arcv` can only be merged when both
+jobs of `arcv-pr.yml` have passed on its head commit (administrators can
+override with `gh pr merge --admin`), `arcv` and `main` cannot be force-pushed
+or deleted. Not enforced: reviews (one account), an up-to-date branch before
+merging, linear history (merge commits are wanted).
+
+
 - Actions: enabled; allowed actions: GitHub-owned only; default token
   permission: read.
 - Inherited workflows: disabled (see above).
-- Branch protection: `protect-branches.sh` (its header says what is enforced).
