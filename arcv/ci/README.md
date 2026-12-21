@@ -13,6 +13,7 @@ Everything the fork uses for continuous integration lives here and in
 | `nightly.sh` | upstream-merge job, run on the project's build machine |
 | `disable-inherited-workflows.sh` | disables upstream's workflows in the repository settings |
 | `park-inherited-workflows.sh` | keeps upstream's workflow files out of `.github/workflows/` |
+| `protect-branches.sh` | branch protection of `arcv` and `main` |
 
 ## Rules
 
@@ -100,30 +101,42 @@ arcv/ci/ci.sh configure|check|integration|scoreboard|gate …` (see the header o
 
 ### Scoreboard baseline
 
-The gate fails when
+There are two committed scoreboards of `arcv`:
 
-- a stage that passes in the baseline no longer passes (**regression**), or
-- the result differs from the baseline in any other way: a stage newly passes,
-  or tests were added or removed (**baseline out of date**).
+| File | Produced | Compared by |
+|---|---|---|
+| `arcv/ci/scoreboard-baseline.json` | without Verilator, exactly as the PR workflow runs | the PR workflow (enforced on every pull request) |
+| `arcv/scoreboard/baseline.{json,md}` | with Verilator 5.054 | the nightly job |
+
+The PR workflow has its own baseline, and does not compare against the full
+one with `--allow-removed`, so that a test or stage that disappears also fails
+the gate. The gate (`ci.sh gate`) fails when
+
+- a stage is worse than in the baseline, or a test or stage of the baseline is
+  missing (**regression**, exit 1), or
+- the result differs from the baseline in any other way: a stage is better,
+  tests or stages were added (**baseline out of date**, exit 3).
 
 So `scoreboard-baseline.json` on `arcv` always describes `arcv` exactly, and a
-change that improves the scoreboard updates the baseline **in the same pull
-request**: download the `scoreboard` artifact of the failed run (or run the
-scoreboard locally) and commit its `scoreboard.json` as
-`arcv/ci/scoreboard-baseline.json`:
+change that moves the scoreboard updates the baseline **in the same pull
+request**: download the `scoreboard` artifact of the failed run and commit its
+`scoreboard.json`:
 
 ```sh
 gh run download <run-id> -n scoreboard -D /tmp/sb
 cp /tmp/sb/scoreboard.json arcv/ci/scoreboard-baseline.json
 ```
 
+The same pull request should also regenerate `arcv/scoreboard/baseline.{json,md}`
+from a full run on a machine with Verilator. That one is not enforced per pull
+request; the nightly job compares against it, fails on a regression, and
+refreshes it on its merge branch when it is merely out of date.
+
 The diff of the baseline in the pull request is the reviewable record of what
 changed. A regression is never fixed by editing the baseline, unless the
-reviewer agrees that the old pass was wrong (say so in the PR description).
-The comparison only looks at stages present in both files, so a baseline
-produced with Verilator (the nightly job does that) also works. If two pull
-requests both change the baseline, the second one regenerates it after merging
-`arcv`.
+reviewer agrees that the old result was wrong (say so in the PR description).
+If two pull requests both change a baseline, the second one regenerates it
+after merging `arcv`.
 
 ### Prebuilt LLVM/MLIR
 
@@ -152,11 +165,12 @@ deleted once no open branch uses that LLVM commit. The tarball is not kept in
 Run by the project's scheduler on the build machine, not by GitHub. Steps:
 fetch upstream `main`; fast-forward the fork's `main`; merge upstream into
 `merge/upstream-YYYYMMDD` off `arcv` (with the parking step); build; run
-`check-circt`, the arcilator integration tests, the full scoreboard (with
-Verilator when `ARCV_VERILATOR` is set) and the cores hook. If everything is
-green it pushes the branch and opens a pull request into `arcv` whose
-description is the report (and updates the scoreboard baseline on the branch
-when upstream improved it). On a merge conflict or a regression nothing is
+`check-circt`, the arcilator integration tests, the scoreboard as in the PR
+workflow and the full scoreboard (with Verilator, when `ARCV_VERILATOR` is
+set), each against its baseline, and the cores hook. If everything is green it
+pushes the branch and opens a pull request into `arcv` whose description is
+the report (and updates the scoreboard baselines on the branch when upstream
+improved them). On a merge conflict or a regression nothing is
 pushed; the report lists the conflicting files with the upstream and fork
 commits that touched them, or the failing steps and newly failing tests.
 
@@ -177,4 +191,4 @@ Merge pull requests of the nightly job with a merge commit.
 - Actions: enabled; allowed actions: GitHub-owned only; default token
   permission: read.
 - Inherited workflows: disabled (see above).
-- `arcv`: protected branch; see the project notes for what is enforced.
+- Branch protection: `protect-branches.sh` (its header says what is enforced).

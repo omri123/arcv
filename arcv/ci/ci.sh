@@ -118,7 +118,7 @@ case $cmd in
       echo "scoreboard gate: REGRESSION against $baseline" >&2
       exit 1
     fi
-    changed=$(awk -F': ' '/^(newly passing|tests added|tests removed): /{n += $2} END {print n + 0}' <<<"$report")
+    changed=$(awk -F': ' '/^(newly passing|other status changes|tests added|tests removed|stages added|stages removed): /{n += $2} END {print n + 0}' <<<"$report")
     if [[ $changed != 0 ]]; then
       echo "scoreboard gate: the result differs from the baseline ($changed entries) without a regression." >&2
       echo "Update the baseline in this change: cp <scoreboard.json> arcv/ci/scoreboard-baseline.json (see arcv/ci/README.md)." >&2

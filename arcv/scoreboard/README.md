@@ -12,9 +12,12 @@ next to Verilator as a fixed reference. Two suites:
   probes (`t*`, a self-checking testbench) must run and print `PASS`.
 
 `baseline.json` and `baseline.md` are the scoreboard of the `arcv` branch
-with Verilator 5.054 as reference. CI compares against `baseline.json`; a
-change that moves the numbers regenerates both files in the same pull request
-(copy `scoreboard.json` and `scoreboard.md` of a full run with Verilator).
+with Verilator 5.054 as reference. The nightly job compares a full run against
+`baseline.json`; a change that moves the numbers regenerates both files in the
+same pull request (copy `scoreboard.json` and `scoreboard.md` of a full run
+with Verilator). The PR workflow has no Verilator and compares against its own
+baseline, `arcv/ci/scoreboard-baseline.json`, which the same pull request must
+also update (see `arcv/ci/README.md`).
 
 Requirements: Python 3 (standard library only), `circt-verilog`, `arcilator`;
 optionally `verilator` (5.x) and a C++ compiler for it; `git` for the fetch.

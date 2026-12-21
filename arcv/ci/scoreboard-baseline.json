@@ -9,7 +9,7 @@
    "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT a0b2febf0; slang version 11.0.385+44dc55f99"
   }
  },
- "schema": 1,
+ "schema": 2,
  "summary": {
   "probes": {
    "design": {
@@ -133,12 +133,16 @@
    },
    "files": 831,
    "should_fail": {
-    "cv": 71,
+    "cv": 67,
+    "cv_crash": 0,
+    "cv_unsupported": 4,
     "tests": 71
    },
    "simulation": {
     "arc_build": 97,
-    "arc_sim": 96,
+    "arc_sim": 76,
+    "arc_sim_unchecked": 18,
+    "arc_sim_wrong": 2,
     "cv": 181,
     "tests": 257
    },
@@ -512,7 +516,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -704,10 +708,13 @@
   "sv-tests/chapter-11/11.3.5--expr_short_circuit.sv": {
    "category": "should-pass",
    "chapter": "11",
+   "errors": {
+    "arc_sim": "assert failed: (False)"
+   },
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "wrong",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1150,10 +1157,13 @@
   "sv-tests/chapter-11/11.4.14.3--unpack_stream_pad-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
+   "errors": {
+    "arc_sim": "assert failed: (0 == 1)"
+   },
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "wrong",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1495,7 +1505,7 @@
    },
    "simulation": true,
    "stages": {
-    "cv": "pass"
+    "cv": "unsupported"
    },
    "suite": "sv-tests"
   },
@@ -1505,7 +1515,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1516,7 +1526,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1527,7 +1537,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1538,7 +1548,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1549,7 +1559,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1560,7 +1570,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1571,7 +1581,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1582,7 +1592,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1593,7 +1603,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1604,7 +1614,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2213,7 +2223,7 @@
    },
    "simulation": true,
    "stages": {
-    "cv": "pass"
+    "cv": "unsupported"
    },
    "suite": "sv-tests"
   },
@@ -2246,7 +2256,7 @@
    },
    "simulation": true,
    "stages": {
-    "cv": "pass"
+    "cv": "unsupported"
    },
    "suite": "sv-tests"
   },
@@ -2406,7 +2416,7 @@
    },
    "simulation": true,
    "stages": {
-    "cv": "pass"
+    "cv": "unsupported"
    },
    "suite": "sv-tests"
   },
@@ -4075,7 +4085,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4302,7 +4312,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4638,7 +4648,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4649,7 +4659,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4688,7 +4698,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4699,7 +4709,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -5848,7 +5858,7 @@
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"

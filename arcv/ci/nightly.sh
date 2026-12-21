@@ -5,8 +5,9 @@
 #   1. fetch upstream `main`; fast-forward the fork's `main` to it
 #   2. merge upstream `main` into a branch `merge/upstream-YYYYMMDD` off `arcv`
 #      (inherited workflow files are parked, see park-inherited-workflows.sh)
-#   3. build, check-circt, arcilator integration tests, scoreboard (with
-#      Verilator when available) against the committed baseline, cores hook
+#   3. build, check-circt, arcilator integration tests, scoreboards (as in CI,
+#      and with Verilator when available) against their committed baselines,
+#      cores hook
 #   4. all green: push the branch and open (or update) a pull request into `arcv`
 #      conflict or regression: write a report instead; nothing is pushed
 #
@@ -257,7 +258,7 @@ old_llvm=$(g rev-parse "$base_sha:llvm"); new_llvm=$(git -C "$WT" rev-parse HEAD
 if [[ $do_build == 0 ]]; then finish 0 "merge attempt only (--no-build)"; fi
 
 # ------------------------------------------------------ 4. build and test ---
-failed=()
+failed=() updates=() OUT_ROOT=
 step() { # step <name> <log> <cmd...>; records pass/fail, never aborts
   local name=$1 log=$2; shift 2
   deadline "$name"
@@ -292,21 +293,36 @@ fi
 if [[ ${#failed[@]} == 0 ]]; then
   step "check-circt" "$OUT/check-circt-$date.log" "$ci/ci.sh" check
   step "integration (arcilator)" "$OUT/integration-$date.log" "$ci/ci.sh" integration
-  sb=()
-  [[ -z ${ARCV_VERILATOR:-} ]] || sb=(--verilator "$ARCV_VERILATOR")
-  rm -rf "$ARCV_OUT"
-  step "scoreboard$([[ ${#sb[@]} == 0 ]] && echo ' (no Verilator)')" "$OUT/scoreboard-$date.log" "$ci/ci.sh" scoreboard "${sb[@]}"
-  baseline=$WT/arcv/ci/scoreboard-baseline.json
-  gate_rc=0
-  if [[ -f $ARCV_OUT/scoreboard.json && -f $baseline ]]; then
-    "$ci/ci.sh" gate "$baseline" >"$OUT/gate-$date.txt" 2>&1 || gate_rc=$?
-    case $gate_rc in
-      0) r "| scoreboard vs baseline | identical | | |" ;;
-      3) r "| scoreboard vs baseline | improved or changed, no regression (baseline updated on the branch) | | \`gate-$date.txt\` |" ;;
-      *) failed+=("scoreboard regression"); r "| scoreboard vs baseline | **REGRESSION** | | \`gate-$date.txt\` |" ;;
+  # Two scoreboards, each with its own committed baseline:
+  #   ci:   without Verilator, as the PR workflow runs it  (arcv/ci/scoreboard-baseline.json)
+  #   full: with Verilator, when ARCV_VERILATOR is set     (arcv/scoreboard/baseline.json)
+  OUT_ROOT=$ARCV_OUT
+  rm -rf "$OUT_ROOT"
+  updates=()
+  sb_gate() { # sb_gate <kind> <baseline path in the tree>
+    local kind=$1 baseline=$WT/$2 rc=0
+    if [[ ! -f $ARCV_OUT/scoreboard.json || ! -f $baseline ]]; then
+      r "| scoreboard ($kind) vs baseline | not compared (no scoreboard or no baseline) | | |"
+      return 0
+    fi
+    "$ci/ci.sh" gate "$baseline" >"$OUT/gate-$kind-$date.txt" 2>&1 || rc=$?
+    case $rc in
+      0) r "| scoreboard ($kind) vs \`$2\` | identical | | |" ;;
+      3) updates+=("$kind:$2")
+         r "| scoreboard ($kind) vs \`$2\` | changed without a regression (baseline updated on the branch) | | \`gate-$kind-$date.txt\` |" ;;
+      *) failed+=("scoreboard regression ($kind)")
+         r "| scoreboard ($kind) vs \`$2\` | **REGRESSION** | | \`gate-$kind-$date.txt\` |" ;;
     esac
+  }
+  export ARCV_OUT=$OUT_ROOT/ci
+  step "scoreboard (ci, no Verilator)" "$OUT/scoreboard-ci-$date.log" "$ci/ci.sh" scoreboard
+  sb_gate ci arcv/ci/scoreboard-baseline.json
+  if [[ -n ${ARCV_VERILATOR:-} ]]; then
+    export ARCV_OUT=$OUT_ROOT/full
+    step "scoreboard (full, with Verilator)" "$OUT/scoreboard-full-$date.log" "$ci/ci.sh" scoreboard --verilator "$ARCV_VERILATOR"
+    sb_gate full arcv/scoreboard/baseline.json
   else
-    r "| scoreboard vs baseline | not compared (no scoreboard or no baseline) | | |"
+    r "| scoreboard (full, with Verilator) | skipped (no ARCV_VERILATOR) | | |"
   fi
   if [[ -n ${ARCV_CORES_HOOK:-} ]]; then
     step "cores lockstep" "$OUT/cores-$date.log" $ARCV_CORES_HOOK "$WT" "$OUT"
@@ -333,11 +349,15 @@ for name in configure build; do
     r "$(grep -n -m 12 -E 'error:|FAILED:|CMake Error' "$f" | cut -c1-300)"; r '```'
   fi
 done
-if [[ -f $OUT/gate-$date.txt ]]; then
-  r ""; r "### Scoreboard against the baseline"; r '```'; r "$(head -80 "$OUT/gate-$date.txt")"; r '```'
-fi
-if [[ -f $ARCV_OUT/scoreboard.md ]]; then
-  r ""; r "<details><summary>Scoreboard</summary>"; r ""; r "$(cat "$ARCV_OUT/scoreboard.md")"; r ""; r "</details>"
+for kind in ci full; do
+  if [[ -f $OUT/gate-$kind-$date.txt ]]; then
+    r ""; r "### Scoreboard ($kind) against its baseline"; r '```'; r "$(head -80 "$OUT/gate-$kind-$date.txt")"; r '```'
+  fi
+done
+sbmd=${OUT_ROOT:-/nonexistent}/full/scoreboard.md
+[[ -f $sbmd ]] || sbmd=${OUT_ROOT:-/nonexistent}/ci/scoreboard.md
+if [[ -f $sbmd ]]; then
+  r ""; r "<details><summary>Scoreboard</summary>"; r ""; r "$(cat "$sbmd")"; r ""; r "</details>"
 fi
 if [[ -f $OUT/cores-$date.log ]]; then
   r ""; r "### Cores"; r '```'; r "$(grep '^CORES: ' "$OUT/cores-$date.log" | cut -c1-200)"; r '```'
@@ -349,9 +369,14 @@ if [[ ${#failed[@]} != 0 ]]; then
 fi
 
 # ------------------------------------------------- 5. push and open the PR ---
-if [[ ${gate_rc:-0} == 3 ]]; then
-  cp "$ARCV_OUT/scoreboard.json" "$WT/arcv/ci/scoreboard-baseline.json"
-  git -C "$WT" commit -q --no-verify -m "[arcv][CI] Update the scoreboard baseline after the upstream merge" -- arcv/ci/scoreboard-baseline.json
+if [[ ${#updates[@]} != 0 ]]; then
+  for u in "${updates[@]}"; do
+    kind=${u%%:*} path=${u#*:}
+    cp "$OUT_ROOT/$kind/scoreboard.json" "$WT/$path"
+    [[ ! -f $WT/${path%.json}.md ]] || cp "$OUT_ROOT/$kind/scoreboard.md" "$WT/${path%.json}.md"
+  done
+  git -C "$WT" add -u -- arcv
+  git -C "$WT" commit -q --no-verify -m "[arcv][CI] Update the scoreboard baselines after the upstream merge"
   head_sha=$(git -C "$WT" rev-parse HEAD)
 fi
 if [[ $behind == 0 ]]; then finish 0 "all green; nothing to merge (--force run of the base)"; fi
