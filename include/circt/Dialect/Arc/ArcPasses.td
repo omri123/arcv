@@ -446,7 +446,11 @@ def PartitionEval : Pass<"arc-partition-eval", "mlir::ModuleOp"> {
     Option<"balanceSlack", "balance-slack", "unsigned", "5",
       "Allowed partition weight above the ideal share, in percent">,
     Option<"relocateStates", "relocate-states", "bool", "true",
-      "Move states written by one partition only into a region of their own">
+      "Move states written by one partition only into a region of their own">,
+    Option<"dumpGraph", "dump-graph", "std::string", "\"\"",
+      "Write the dependency graph of the partitioned block to this file">,
+    Option<"assignmentFile", "assignment-file", "std::string", "\"\"",
+      "Read the unit to partition assignment from this file">
   ];
 }
 

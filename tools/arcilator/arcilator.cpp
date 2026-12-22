@@ -210,6 +210,21 @@ static llvm::cl::opt<unsigned> evalThreadsSlack(
     llvm::cl::desc("Allowed partition imbalance in percent"),
     llvm::cl::init(5), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<std::string> evalThreadsDump(
+    "threads-dump-graph",
+    llvm::cl::desc("Write the partitioning graph to this file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> evalThreadsAssignment(
+    "threads-assignment",
+    llvm::cl::desc("Read the unit to partition assignment from this file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> evalThreadsRelocate(
+    "threads-relocate-states",
+    llvm::cl::desc("Move states into per-partition regions of the storage"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> asyncResetsAsSync(
     "async-resets-as-sync",
     llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
@@ -443,6 +458,9 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
   allocationOpt.evalPartitions = evalThreads;
   allocationOpt.evalPartitionSlack = evalThreadsSlack;
+  allocationOpt.evalPartitionDump = evalThreadsDump;
+  allocationOpt.evalPartitionAssignment = evalThreadsAssignment;
+  allocationOpt.evalPartitionRelocate = evalThreadsRelocate;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }

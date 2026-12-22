@@ -108,6 +108,18 @@ struct ArcStateAllocationOptions
       llvm::cl::desc("Split the clocked part of eval into this many "
                      "concurrently runnable partitions (prototype)"),
       llvm::cl::init(0)};
+  Option<std::string> evalPartitionDump{
+      *this, "eval-partition-dump",
+      llvm::cl::desc("Dump the partitioning graph to this file"),
+      llvm::cl::init("")};
+  Option<std::string> evalPartitionAssignment{
+      *this, "eval-partition-assignment",
+      llvm::cl::desc("Read the unit to partition assignment from this file"),
+      llvm::cl::init("")};
+  Option<bool> evalPartitionRelocate{
+      *this, "eval-partition-relocate",
+      llvm::cl::desc("Relocate states into per-partition regions"),
+      llvm::cl::init(true)};
   Option<unsigned> evalPartitionSlack{
       *this, "eval-partition-slack",
       llvm::cl::desc("Allowed partition imbalance in percent"),

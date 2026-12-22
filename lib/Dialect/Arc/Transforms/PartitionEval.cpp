@@ -44,6 +44,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 #define DEBUG_TYPE "arc-partition-eval"
 
@@ -123,6 +124,30 @@ static bool mutuallyExclusive(Operation *a, Operation *b) {
   return false;
 }
 
+/// A rough estimate of the cost of an operation: one unit per 64 bits of
+/// result (or operand, for operations without results).
+static unsigned opWeight(Operation *op) {
+  if (isa<StorageGetOp, scf::YieldOp>(op) || op->hasTrait<OpTrait::ConstantLike>())
+    return 0;
+  auto words = [](Type type) -> unsigned {
+    if (auto intType = dyn_cast<IntegerType>(type))
+      return (intType.getWidth() + 63) / 64;
+    if (auto width = computeLLVMBitWidth(type))
+      return (*width + 63) / 64;
+    return 1;
+  };
+  unsigned weight = 0;
+  for (auto type : op->getResultTypes())
+    weight += words(type);
+  if (weight == 0)
+    for (auto type : op->getOperandTypes())
+      if (!isa<StateType, MemoryType, StorageType>(type))
+        weight += words(type);
+  if (isa<StateReadOp, StateWriteOp, MemoryReadOp, MemoryWriteOp>(op))
+    weight += 1;
+  return std::max(weight, 1U);
+}
+
 static unsigned countOps(Operation *op) {
   unsigned n = 0;
   op->walk([&](Operation *) { ++n; });
@@ -168,8 +193,8 @@ unsigned PartitionEvalPass::calleeWeight(func::FuncOp fn) {
     if (auto call = dyn_cast<func::CallOp>(op)) {
       if (auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee()))
         n += calleeWeight(callee);
-    } else {
-      ++n;
+    } else if (op != fn.getOperation()) {
+      n += opWeight(op);
     }
   });
   calleeWeights[fn] = n;
@@ -266,7 +291,7 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     unsigned weight = 0;
     llvm::SmallDenseSet<unsigned, 8> depSet;
     top.op->walk<WalkOrder::PreOrder>([&](Operation *op) {
-      ++weight;
+      weight += opWeight(op);
       for (auto operand : op->getOperands()) {
         auto *def = operand.getDefiningOp();
         if (!def)
@@ -390,6 +415,43 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     return added;
   };
 
+  // Optionally dump the dependency graph for an external partitioner. One line
+  // per top-level operation: index, weight, unit flag, group leader (units
+  // only, else -1), then the indices of the operations it uses.
+  if (!dumpGraph.empty()) {
+    std::error_code ec;
+    llvm::raw_fd_ostream dump(dumpGraph, ec);
+    if (ec)
+      return target.emitError("cannot write ") << dumpGraph;
+    for (unsigned i = 0, e = ops.size(); i != e; ++i) {
+      dump << i << " " << ops[i].weight << " " << ops[i].isUnit << " "
+           << (ops[i].isUnit ? int(groups.getLeaderValue(i)) : -1);
+      for (auto dep : ops[i].deps)
+        dump << " " << dep;
+      dump << "\n";
+    }
+  }
+
+  // Optionally read the assignment of units to partitions from a file with
+  // lines "<unit index> <partition>".
+  std::vector<int> preassigned;
+  if (!assignmentFile.empty()) {
+    auto buffer = llvm::MemoryBuffer::getFile(assignmentFile);
+    if (!buffer)
+      return target.emitError("cannot read ") << assignmentFile;
+    preassigned.assign(ops.size(), -1);
+    SmallVector<StringRef> lines;
+    (*buffer)->getBuffer().split(lines, '\n', -1, false);
+    for (auto line : lines) {
+      auto [first, second] = line.trim().split(' ');
+      unsigned index, part;
+      if (first.getAsInteger(10, index) || second.trim().getAsInteger(10, part) ||
+          index >= ops.size() || !ops[index].isUnit || part >= numParts)
+        return target.emitError("bad line in assignment file: ") << line;
+      preassigned[index] = part;
+    }
+  }
+
   double cap = double(totalWeight) / numParts * (1.0 + balanceSlack / 100.0);
   unsigned numGroups = 0;
   SmallVector<unsigned, 8> roots;
@@ -408,7 +470,15 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
       opaque |= ops[member].isOpaque;
     }
     unsigned best = serialPart;
-    if (!opaque) {
+    if (!opaque && !preassigned.empty()) {
+      for (auto member : roots) {
+        if (preassigned[member] < 0 ||
+            (best != serialPart && unsigned(preassigned[member]) != best))
+          return target.emitError(
+              "assignment file misses a unit or splits a group");
+        best = preassigned[member];
+      }
+    } else if (!opaque) {
       uint64_t bestInc = ~0ULL;
       bool bestFits = false;
       for (unsigned p = 0; p < numParts; ++p) {

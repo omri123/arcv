@@ -22,6 +22,8 @@
 //                               ci (default: no pinning)
 //   ARCV_THREAD_SPIN=n          pause iterations before a waiting thread
 //                               starts yielding (default 20000)
+//   ARCV_THREAD_PROF=1          print per-thread busy time and the time the
+//                               calling thread spent waiting in joins at exit
 //
 // One model instance may be evaluated at a time per process (the pool is
 // global and not reentrant). This restriction is prototype-only.
@@ -29,6 +31,7 @@
 //===----------------------------------------------------------------------===//
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -61,6 +64,8 @@ struct alignas(64) Worker {
   PartFn fn = nullptr;
   void *arg = nullptr;
   std::thread thread;
+  uint64_t busyNs = 0;
+  uint64_t calls = 0;
   char pad[64];
 };
 
@@ -69,10 +74,20 @@ struct Pool {
   std::vector<int> cpus;
   unsigned spin = 20000;
   bool mainPinned = false;
+  bool prof = false;
+  uint64_t joinNs = 0, joins = 0;
+
+  static uint64_t now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  }
 
   Pool() {
     if (const char *env = getenv("ARCV_THREAD_SPIN"))
       spin = strtoul(env, nullptr, 10);
+    if (const char *env = getenv("ARCV_THREAD_PROF"))
+      prof = atoi(env) != 0;
     if (const char *env = getenv("ARCV_THREAD_CPUS")) {
       std::string s(env);
       size_t pos = 0;
@@ -93,6 +108,15 @@ struct Pool {
       waitIdle(*w);
       w->state.store(2, std::memory_order_release);
       w->thread.join();
+    }
+    if (prof) {
+      fprintf(stderr, "[arcv-threads] joins %llu, waited %.3f s\n",
+              (unsigned long long)joins, joinNs * 1e-9);
+      for (size_t i = 0; i < workers.size(); ++i)
+        if (workers[i])
+          fprintf(stderr, "[arcv-threads] worker %zu: %llu calls, %.3f s\n",
+                  i, (unsigned long long)workers[i]->calls,
+                  workers[i]->busyNs * 1e-9);
     }
   }
 
@@ -122,7 +146,14 @@ struct Pool {
     for (;;) {
       uint32_t s = w.state.load(std::memory_order_acquire);
       if (s == 1) {
-        w.fn(w.arg);
+        if (prof) {
+          uint64_t t0 = now();
+          w.fn(w.arg);
+          w.busyNs += now() - t0;
+          ++w.calls;
+        } else {
+          w.fn(w.arg);
+        }
         w.state.store(0, std::memory_order_release);
         n = 0;
         continue;
@@ -169,9 +200,14 @@ extern "C" void arcv_par_spawn(void *storage, PartFn fn, uint32_t index) {
 
 extern "C" void arcv_par_join(void *) {
   Pool &p = pool();
+  uint64_t t0 = p.prof ? Pool::now() : 0;
   for (auto &w : p.workers)
     if (w)
       p.waitIdle(*w);
+  if (p.prof) {
+    p.joinNs += Pool::now() - t0;
+    ++p.joins;
+  }
 }
 
 extern "C" void arcv_par_copy(void *storage, uint32_t dst, uint32_t src,
