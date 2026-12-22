@@ -301,6 +301,10 @@ built-in greedy assignment on the largest block.
   §6.2.)
 - The numbers agree with an independent estimate made earlier on the `hw`-level netlist of the
   same design with different weights (3.2 / 9.7 / 18.8% at 4 / 8 / 16).
+- Not every design can be cut. Snitch has 15 units (its register file is one array-typed state)
+  whose cones share nearly all logic: the greedy assignment replicates 72% at 2 partitions.
+  Such designs must stay serial (v1: automatic fallback), and state granularity (array
+  registers as memories) decides whether they can be partitioned at all.
 - At 16 partitions balance (1.43) is the larger loss: single cones are too big. Splitting heavy
   cones (replicating more) or a unit finer than a merged `if` tree is the remedy.
 - The fine-grained critical path is 0.3% of the work on BOOM mega: the RTL itself limits neither
@@ -317,7 +321,8 @@ built-in greedy assignment on the largest block.
   dhrystone, memcpy, multiply; 15k–464k cycles each) with the reference cycle counts:
   Rocket small at 2 and 4 partitions, BOOM small at 2, 4 and 8, BOOM mega at 1, 2, 4, 8 and 16,
   with fused clock blocks and with only the largest block partitioned, with hypergraph, greedy
-  and profile-guided assignments, with and without state relocation.
+  and profile-guided assignments, with and without state relocation. Snitch (SystemVerilog
+  through `circt-verilog`) passes at 2 partitions on three programs.
 - **ISA suite in lockstep** (riscv-tests rv64ui/um/ua/uc, 86 tests): 86 of 86 pass on Rocket small
   at 4 partitions, BOOM small at 4 and BOOM mega at 4 and 8.
 - **Timing runs.** Every run of every variant in §6 simulated exactly the cycle count of the
