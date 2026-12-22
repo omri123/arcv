@@ -15,7 +15,8 @@
 // CHECK: arc.alloc_state %arg0 {offset = 448 : i32}
 
 // CHECK-LABEL: func.func @m_eval(
-// CHECK: [[EN:%.+]] = arc.state_read %{{.+}} : <i1>
+// CHECK: arc.state_read %{{.+}} : <i1>
+// CHECK-NEXT: [[EN:%.+]] = arc.state_read %{{.+}} : <i1>
 // CHECK-NEXT: scf.if
 // Live-in values are spilled before the partitions start.
 // CHECK-NEXT: [[SPILL:%.+]] = arc.storage.get %arg0[1280]
