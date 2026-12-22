@@ -198,6 +198,13 @@ struct ModuleLowering {
   /// The phases in which a state element on a clock with the given earliest
   /// update rank reads the leaves of a value. See `getStateInputPhases`.
   DenseMap<std::pair<Value, unsigned>, unsigned> stateInputPhases;
+  /// The nonzero clock ranks of the state elements and memory write ports of
+  /// the module, computed on first use. See `getDerivedClockRanks`.
+  std::optional<SmallVector<unsigned>> derivedClockRanks;
+  /// Reads of the old contents of a memory at an address lowered for a state
+  /// element on a clock of the given rank, made before the memory is written.
+  /// See `OpLowering::lower(MemoryOp)`.
+  DenseMap<std::pair<Operation *, unsigned>, Value> oldContentsReads;
 
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable)
       : moduleOp(moduleOp), builder(moduleOp), allocBuilder(moduleOp),
@@ -222,6 +229,8 @@ struct ModuleLowering {
   unsigned getStateClockRank(Value clock);
   unsigned getContentsInputPhase(MemoryReadPortOp op, unsigned clockRank);
   unsigned getStateInputPhases(Value value, unsigned clockRank);
+  ArrayRef<unsigned> getDerivedClockRanks();
+  bool needsOldContentsRead(MemoryReadPortOp op, unsigned clockRank);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -551,6 +560,9 @@ enum SamplePhase : unsigned {
   /// The value depends on both kinds of leaves through an op that cannot be
   /// recomputed from leaves read in different phases.
   SampleOpaque = 4,
+  /// The value depends on a memory read port (only tracked by
+  /// `getStateInputPhases`).
+  SampleMemoryRead = 8,
 };
 
 /// A rank that is never reached: the value never changes.
@@ -960,10 +972,14 @@ unsigned ModuleLowering::getStateInputPhases(Value value, unsigned clockRank) {
       for (auto operand : getOperands(current))
         phases |= stateInputPhases.lookup({operand, clockRank});
       if (auto readOp = dyn_cast_or_null<MemoryReadPortOp>(op)) {
+        // Old contents at an address with leaves read new can only be read
+        // before the memory is written, which `lower(MemoryOp)` does for
+        // addresses without nested memory reads (`needsOldContentsRead`).
         unsigned contents = getContentsInputPhase(readOp, clockRank);
-        if ((phases & SampleNew) && contents == SampleOld)
+        if ((phases & SampleNew) && contents == SampleOld &&
+            (phases & SampleMemoryRead))
           phases |= SampleOpaque;
-        phases |= contents;
+        phases |= contents | SampleMemoryRead;
       } else if ((phases & SampleNew) && (phases & SampleOld) &&
                  !isRecomputable(op)) {
         phases |= SampleOpaque;
@@ -972,6 +988,43 @@ unsigned ModuleLowering::getStateInputPhases(Value value, unsigned clockRank) {
     stateInputPhases[{current, clockRank}] = phases;
   }
   return stateInputPhases.lookup({value, clockRank});
+}
+
+/// The distinct nonzero clock ranks (see `getStateClockRank`) of the state
+/// elements, clocked DPI calls and memory write ports of the module, in
+/// ascending order. Empty for a design with a single clock domain.
+ArrayRef<unsigned> ModuleLowering::getDerivedClockRanks() {
+  if (!derivedClockRanks) {
+    SmallVector<unsigned> ranks;
+    for (auto &op : *moduleOp.getBodyBlock()) {
+      Value clock;
+      if (auto stateOp = dyn_cast<StateOp>(op))
+        clock = stateOp.getClock();
+      else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+        clock = dpiOp.getClock();
+      else if (auto writeOp = dyn_cast<MemoryWritePortOp>(op))
+        clock = writeOp.getClock();
+      if (unsigned rank = getStateClockRank(clock))
+        ranks.push_back(rank);
+    }
+    llvm::sort(ranks);
+    ranks.erase(llvm::unique(ranks), ranks.end());
+    derivedClockRanks = std::move(ranks);
+  }
+  return *derivedClockRanks;
+}
+
+/// Whether a state element on a clock of rank `clockRank` reads the old
+/// contents of the memory behind `op` at an address with leaves read in the
+/// New phase. Such a read has to happen before the memory is written, and is
+/// made by the lowering of the memory (see `lower(MemoryOp)`).
+bool ModuleLowering::needsOldContentsRead(MemoryReadPortOp op,
+                                          unsigned clockRank) {
+  if (getContentsInputPhase(op, clockRank) != SampleOld)
+    return false;
+  unsigned phases = getStateInputPhases(op.getAddress(), clockRank);
+  return (phases & SampleNew) && !(phases & SampleOpaque) &&
+         !(phases & SampleMemoryRead);
 }
 
 /// Get the builder appropriate for the given phase.
@@ -1307,8 +1360,15 @@ LogicalResult OpLowering::lower(MemoryOp op) {
 
   // Ensure all operands are lowered before we lower the memory itself.
   if (initial) {
-    for (auto read : reads)
+    for (auto read : reads) {
       lowerValue(read, Phase::Old);
+      for (unsigned clockRank : module.getDerivedClockRanks()) {
+        if (!module.needsOldContentsRead(read, clockRank))
+          continue;
+        DenseMap<Value, Value> mixedValues;
+        lowerStateInput(read.getAddress(), clockRank, mixedValues);
+      }
+    }
     for (auto write : writes) {
       if (write.getClock())
         lowerValue(write.getClock(), Phase::New);
@@ -1332,6 +1392,21 @@ LogicalResult OpLowering::lower(MemoryOp op) {
     if (!oldValue)
       return failure();
     module.loweredValues[{read, Phase::Old}] = oldValue;
+
+    // A state element on a derived clock may read the old contents at an
+    // address with leaves read in the New phase (see `lowerStateInput`). Read
+    // them here, before the memory is written.
+    for (unsigned clockRank : module.getDerivedClockRanks()) {
+      if (!module.needsOldContentsRead(read, clockRank))
+        continue;
+      DenseMap<Value, Value> mixedValues;
+      auto address =
+          lowerStateInput(read.getAddress(), clockRank, mixedValues);
+      if (!address)
+        return failure();
+      module.oldContentsReads[{read, clockRank}] = MemoryReadOp::create(
+          module.builder, read.getLoc(), state, address);
+    }
   }
 
   // Lower the writes.
@@ -2264,8 +2339,8 @@ Value OpLowering::lowerStateInput(Value value, unsigned clockRank,
     return lowered;
   auto *op = value.getDefiningOp();
 
-  // A memory read port whose contents are read in the New phase (or never
-  // written) at an address whose leaves have their own phases.
+  // A memory read port whose contents are read in their own phase at an
+  // address whose leaves have their own phases.
   if (auto readOp = dyn_cast<MemoryReadPortOp>(op)) {
     auto memOp = readOp.getMemory().getDefiningOp<MemoryOp>();
     if (!memOp) {
@@ -2273,14 +2348,25 @@ Value OpLowering::lowerStateInput(Value value, unsigned clockRank,
         readOp->emitOpError() << "memory must be defined locally";
       return {};
     }
+    bool oldContents =
+        module.getContentsInputPhase(readOp, clockRank) == SampleOld;
+    // Old contents: if the memory has already been lowered, its lowering has
+    // read them at this address before writing the memory.
+    if (oldContents && !initial)
+      if (auto lowered = module.oldContentsReads.lookup({readOp, clockRank}))
+        return mixedValues[value] = lowered;
     auto address = lowerStateInput(readOp.getAddress(), clockRank, mixedValues);
     if (initial) {
-      if (module.getContentsInputPhase(readOp, clockRank) == SampleNew)
+      if (!oldContents)
         addPending(memOp.getOperation(), Phase::New);
       return {};
     }
     if (!address)
       return {};
+    // Old contents and the memory not lowered yet: they are still in storage.
+    assert((!oldContents ||
+            !module.loweredOps.contains({memOp, Phase::New})) &&
+           "old contents no longer in storage");
     auto state = module.getAllocatedState(memOp->getResult(0));
     auto lowered = MemoryReadOp::create(module.builder, readOp.getLoc(), state,
                                         address);

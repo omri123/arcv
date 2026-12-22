@@ -1502,10 +1502,9 @@ hw.module @StateOnGatedClockReadsParentOld(in %clock: !seq.clock, in %a: i42, in
 // A memory write port on a derived clock reads its address, data and enable
 // new where they come from states on the parent clock. A state on the derived
 // clock reads a memory written on the parent clock new (contents and
-// address). A memory written on the derived clock itself is read old, and
-// since its old contents cannot be read at the new address once the memory
-// may have been written, the read port is read old as a whole, address
-// included (known limit; before this change every input was read old).
+// address). A memory written on the derived clock itself is read with its old
+// contents at the new address: the lowering of the memory reads them before
+// writing the memory.
 // CHECK-LABEL: arc.model @MemoryOnDerivedClock
 hw.module @MemoryOnDerivedClock(in %clock: !seq.clock, in %a: i42, in %i: i2, out q: i42, out r: i42) {
   // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
@@ -1514,11 +1513,11 @@ hw.module @MemoryOnDerivedClock(in %clock: !seq.clock, in %a: i42, in %i: i2, ou
   // CHECK-DAG: [[DM:%.+]] = arc.alloc_memory %arg0 {name = "dm"}
   // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
   // CHECK-DAG: [[R:%.+]] = arc.alloc_state %arg0 {name = "r"}
-  // CHECK:      [[OLD_ADDR:%.+]] = arc.state_read [[ADDR]] : <i2>
   // CHECK:      arc.state_write [[CYC]] =
   // CHECK:      arc.state_write [[ADDR]] =
   // CHECK:      arc.memory_write [[PM]]
-  // CHECK:      [[OLD_DR:%.+]] = arc.memory_read [[DM]][[[OLD_ADDR]]]
+  // CHECK:      [[NEW_ADDR0:%.+]] = arc.state_read [[ADDR]] : <i2>
+  // CHECK-NEXT: [[OLD_DR:%.+]] = arc.memory_read [[DM]][[[NEW_ADDR0]]]
   // CHECK:      scf.if
   // CHECK-NEXT:   [[NEW_ADDR:%.+]] = arc.state_read [[ADDR]] : <i2>
   // CHECK-NEXT:   [[NEW_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
@@ -1543,4 +1542,33 @@ hw.module @MemoryOnDerivedClock(in %clock: !seq.clock, in %a: i42, in %i: i2, ou
   %q = arc.state @IdI42Arc(%pr) clock %divClock latency 1 {names = ["q"]} : (i42) -> i42
   %r = arc.state @IdI42Arc(%dr) clock %divClock latency 1 {names = ["r"]} : (i42) -> i42
   hw.output %q, %r : i42, i42
+}
+
+// The old contents of a memory written on the derived clock at an address
+// that itself reads a memory cannot be read before the memory is written in
+// general; such a read port is read old as a whole, address included, as
+// before.
+// CHECK-LABEL: arc.model @MemoryOnDerivedClockNestedRead
+hw.module @MemoryOnDerivedClockNestedRead(in %clock: !seq.clock, in %a: i42, in %i: i2, out r: i42) {
+  // CHECK-DAG: [[ADDR:%.+]] = arc.alloc_state %arg0 {name = "addr"}
+  // CHECK-DAG: [[AM:%.+]] = arc.alloc_memory %arg0 {name = "am"}
+  // CHECK-DAG: [[DM:%.+]] = arc.alloc_memory %arg0 {name = "dm"}
+  // CHECK-DAG: [[R:%.+]] = arc.alloc_state %arg0 {name = "r"}
+  // CHECK:      [[OLD_ADDR:%.+]] = arc.state_read [[ADDR]] : <i2>
+  // CHECK:      [[OLD_A:%.+]] = arc.memory_read [[AM]][[[OLD_ADDR]]]
+  // CHECK:      [[OLD_DR:%.+]] = arc.memory_read [[DM]][[[OLD_A]]]
+  // CHECK:      scf.if
+  // CHECK:        arc.memory_write [[DM]]
+  // CHECK-NEXT:   [[RV:%.+]] = arc.call @IdI42Arc([[OLD_DR]])
+  // CHECK-NEXT:   arc.state_write [[R]] = [[RV]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %addr = arc.state @IdI2Arc(%i) clock %clock latency 1 {names = ["addr"]} : (i2) -> i2
+  %am = arc.memory <4 x i2, i2> {name = "am"}
+  %dm = arc.memory <4 x i42, i2> {name = "dm"}
+  %ar = arc.memory_read_port %am[%addr] : <4 x i2, i2>
+  arc.memory_write_port %dm, @IdI2AndI42Arc(%addr, %a) clock %divClock latency 1 : <4 x i42, i2>, i2, i42
+  %dr = arc.memory_read_port %dm[%ar] : <4 x i42, i2>
+  %r = arc.state @IdI42Arc(%dr) clock %divClock latency 1 {names = ["r"]} : (i42) -> i42
+  hw.output %r : i42
 }
