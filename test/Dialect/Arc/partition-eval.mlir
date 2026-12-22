@@ -24,11 +24,15 @@
 // CHECK: func.call @arcv_par_spawn(%arg0, %{{.+}}, %{{.+}})
 // CHECK-NEXT: func.call @m_eval_part0(%arg0)
 // CHECK-NEXT: func.call @arcv_par_join(%arg0)
+// CHECK-NEXT: }
 // The side effect stays in eval, after the partitions and before the commit,
 // and reads the pre-edge value of `a`.
+// CHECK-NEXT: scf.if
 // CHECK-NEXT: [[A:%.+]] = arc.state_read
 // CHECK-NEXT: func.call @effect([[A]])
+// CHECK-NEXT: }
 // Commit: every partition copies its "next" region over its "current" one.
+// CHECK-NEXT: scf.if
 // CHECK: func.call @arcv_par_spawn(%arg0, %{{.+}}, %{{.+}})
 // CHECK: func.call @arcv_par_copy(%arg0, %c192_i32, %c320_i32, %{{.+}})
 // CHECK-NEXT: func.call @arcv_par_join(%arg0)
@@ -45,13 +49,13 @@
 // Partition 1 owns `b` (shared: written to its "next" slot) and `c` (private:
 // written in place). It reads `a` from partition 0's "current" region.
 // CHECK-LABEL: func.func @m_eval_part1(
-// CHECK: arc.storage.get %arg0[192]
+// CHECK-DAG: arc.storage.get %arg0[192]
+// CHECK-DAG: [[C:%.+]] = arc.storage.get %arg0[448]
 // CHECK: arc.memory_read
 // CHECK: scf.if
 // CHECK-NEXT: [[BNEXT:%.+]] = arc.storage.get %arg0[704]
 // CHECK-NEXT: arc.state_write [[BNEXT]]
-// CHECK: [[C:%.+]] = arc.storage.get %arg0[448]
-// CHECK-NEXT: arc.state_write [[C]]
+// CHECK: arc.state_write [[C]]
 
 // Partition 0 owns `a` and the memory write, which it records in its slots.
 // CHECK-LABEL: func.func @m_eval_part0(

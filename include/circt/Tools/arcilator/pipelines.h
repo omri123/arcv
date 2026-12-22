@@ -116,6 +116,10 @@ struct ArcStateAllocationOptions
       *this, "eval-partition-assignment",
       llvm::cl::desc("Read the unit to partition assignment from this file"),
       llvm::cl::init("")};
+  Option<bool> evalPartitionFuse{
+      *this, "eval-partition-fuse",
+      llvm::cl::desc("Partition all clock blocks as one region"),
+      llvm::cl::init(true)};
   Option<bool> evalPartitionRelocate{
       *this, "eval-partition-relocate",
       llvm::cl::desc("Relocate states into per-partition regions"),

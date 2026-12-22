@@ -220,6 +220,11 @@ static llvm::cl::opt<std::string> evalThreadsAssignment(
     llvm::cl::desc("Read the unit to partition assignment from this file"),
     llvm::cl::init(""), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> evalThreadsFuse(
+    "threads-fuse-blocks",
+    llvm::cl::desc("Partition all clock blocks of eval as one region"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> evalThreadsRelocate(
     "threads-relocate-states",
     llvm::cl::desc("Move states into per-partition regions of the storage"),
@@ -474,6 +479,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   allocationOpt.evalPartitionDump = evalThreadsDump;
   allocationOpt.evalPartitionAssignment = evalThreadsAssignment;
   allocationOpt.evalPartitionRelocate = evalThreadsRelocate;
+  allocationOpt.evalPartitionFuse = evalThreadsFuse;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }

@@ -31,6 +31,7 @@
 
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -78,11 +79,12 @@ struct Resource {
 
 /// A top-level operation of the partitioned block.
 struct TopOp {
-  Operation *op;
+  Operation *op = nullptr;
   bool isUnit = false;
   bool isOpaque = false;
   unsigned weight = 1;
   int part = -1; // units only
+  unsigned blockIdx = 0; // the clock block the operation comes from
   SmallVector<unsigned, 4> deps;   // top-level ops this one uses
   SmallVector<unsigned, 2> reads;  // resource ids
   SmallVector<unsigned, 1> writes; // resource ids
@@ -230,36 +232,131 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
   auto &os = llvm::errs();
 
   //===--------------------------------------------------------------------===//
-  // Find the block to partition: the then-block of the largest top-level if.
+  // Find the region to partition. Candidates are the top-level `scf.if`s of
+  // eval (the clock blocks). If possible all of them are fused into one
+  // region; otherwise only the largest one is partitioned.
 
-  scf::IfOp target;
-  unsigned targetSize = 0, totalSize = 0;
-  for (auto &op : evalFn.getBody().front()) {
+  Value storageArg = evalFn.getArgument(0);
+  Block *evalBlock = &evalFn.getBody().front();
+  SmallVector<scf::IfOp> blocks;
+  scf::IfOp largest;
+  unsigned largestSize = 0, totalSize = 0, targetSize = 0;
+  for (auto &op : *evalBlock) {
     unsigned n = countOps(&op);
     totalSize += n;
     auto ifOp = dyn_cast<scf::IfOp>(&op);
     if (!ifOp || ifOp.getNumResults() != 0 || !ifOp.getElseRegion().empty())
       continue;
-    if (n > targetSize) {
-      targetSize = n;
-      target = ifOp;
+    blocks.push_back(ifOp);
+    if (n > largestSize) {
+      largestSize = n;
+      largest = ifOp;
     }
   }
-  if (!target)
+  if (!largest)
     return success();
-  Block *block = &target.getThenRegion().front();
-  Value storageArg = evalFn.getArgument(0);
+
+  // Fusing is valid if running all blocks "at once" from the state before the
+  // first block is the same as running them in order:
+  // - no block reads a state or memory written by an earlier block;
+  // - the operations between the blocks (edge detectors of the later clocks)
+  //   can be moved in front of the first block: they read nothing an earlier
+  //   block writes and write nothing an earlier block accesses.
+  auto canFuse = [&]() {
+    if (!fuseBlocks || blocks.size() < 2)
+      return false;
+    llvm::SmallDenseSet<unsigned> readBefore, writtenBefore;
+    bool ok = true;
+    for (Operation *op = blocks.front(); op; op = op->getNextNode()) {
+      bool isBlock = llvm::is_contained(blocks, dyn_cast<scf::IfOp>(op));
+      llvm::SmallDenseSet<unsigned> reads, writes;
+      op->walk([&](Operation *nested) {
+        Value handle;
+        bool isWrite = false;
+        if (auto read = dyn_cast<StateReadOp>(nested))
+          handle = read.getState();
+        else if (auto read = dyn_cast<MemoryReadOp>(nested))
+          handle = read.getMemory();
+        else if (auto write = dyn_cast<StateWriteOp>(nested))
+          handle = write.getState(), isWrite = true;
+        else if (auto write = dyn_cast<MemoryWriteOp>(nested))
+          handle = write.getMemory(), isWrite = true;
+        else {
+          // Between blocks only pure operations may be moved.
+          if (isBlock)
+            return;
+          if (auto call = dyn_cast<func::CallOp>(nested)) {
+            auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee());
+            if (!callee || !isPureCallee(callee))
+              ok = false;
+          } else if (!isPure(nested)) {
+            ok = false;
+          }
+          return;
+        }
+        auto getOp = handle.getDefiningOp<StorageGetOp>();
+        if (!getOp)
+          ok = false;
+        else
+          (isWrite ? writes : reads).insert(getOp.getOffset());
+      });
+      for (auto offset : reads)
+        if (writtenBefore.contains(offset))
+          ok = false;
+      if (!isBlock)
+        for (auto offset : writes)
+          if (writtenBefore.contains(offset) || readBefore.contains(offset))
+            ok = false;
+      if (isBlock) {
+        readBefore.insert(reads.begin(), reads.end());
+        writtenBefore.insert(writes.begin(), writes.end());
+      }
+      if (!ok || op == blocks.back().getOperation())
+        break;
+    }
+    return ok;
+  };
+  if (canFuse()) {
+    // Move the operations between the blocks in front of the first block.
+    for (Operation *op = blocks.front()->getNextNode();
+         op != blocks.back().getOperation();) {
+      auto *next = op->getNextNode();
+      if (!llvm::is_contained(blocks, dyn_cast<scf::IfOp>(op)))
+        op->moveBefore(blocks.front());
+      op = next;
+    }
+  } else {
+    blocks.assign(1, largest);
+  }
+  scf::IfOp target = largest; // for diagnostics
+  auto inRegion = [&](Operation *op) {
+    return llvm::any_of(blocks,
+                        [&](scf::IfOp block) { return block->isAncestor(op); });
+  };
+  // The distinct block conditions. Partition functions test them only if
+  // there is more than one.
+  SmallVector<Value> conditions;
+  for (auto block : blocks)
+    if (!llvm::is_contained(conditions, block.getCondition()))
+      conditions.push_back(block.getCondition());
+  bool needGuards = conditions.size() > 1;
 
   //===--------------------------------------------------------------------===//
   // Collect the top-level operations, their dependencies and their accesses.
 
   std::vector<TopOp> ops;
   DenseMap<Operation *, unsigned> topIndex;
-  for (auto &op : *block) {
-    if (op.hasTrait<OpTrait::IsTerminator>())
-      continue;
-    topIndex[&op] = ops.size();
-    ops.push_back(TopOp{&op});
+  for (unsigned k = 0, e = blocks.size(); k != e; ++k) {
+    targetSize += countOps(blocks[k]);
+    for (auto &op : blocks[k].getThenRegion().front()) {
+      if (op.hasTrait<OpTrait::IsTerminator>())
+        continue;
+      topIndex[&op] = ops.size();
+      TopOp top;
+      top.op = &op;
+      top.blockIdx = k;
+      ops.push_back(top);
+    }
   }
 
   llvm::MapVector<unsigned, Resource> resources; // by offset
@@ -731,25 +828,44 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
       return result;
     };
 
+    // First materialize everything the partition needs from outside of the
+    // region, then clone its operations, block by block.
+    auto included = [&](unsigned i) {
+      return !(ops[i].isUnit && unsigned(ops[i].part) != p);
+    };
     for (auto i : member[p].set_bits()) {
-      auto *op = ops[i].op;
-      if (ops[i].isUnit && unsigned(ops[i].part) != p)
+      if (!included(i))
         continue;
-      op->walk([&](Operation *nested) {
+      if (needGuards)
+        materialize(blocks[ops[i].blockIdx].getCondition());
+      ops[i].op->walk([&](Operation *nested) {
         for (auto operand : nested->getOperands()) {
           if (mapping.contains(operand))
             continue;
           auto *def = operand.getDefiningOp();
-          // Values defined inside the partitioned block are either mapped
-          // already (top-level) or get mapped by the clone (nested).
-          if (def && block->getParentOp()->isAncestor(def))
+          // Values defined inside the region are mapped when their defining
+          // operation is cloned.
+          if (def && inRegion(def))
             continue;
           materialize(operand);
         }
       });
-      auto *clone = b.clone(*op, mapping);
+    }
+    int currentBlock = -1;
+    OpBuilder body = b;
+    for (auto i : member[p].set_bits()) {
+      if (!included(i))
+        continue;
+      if (needGuards && int(ops[i].blockIdx) != currentBlock) {
+        currentBlock = ops[i].blockIdx;
+        auto ifOp = scf::IfOp::create(
+            b, loc, mapping.lookup(blocks[currentBlock].getCondition()),
+            false);
+        body = ifOp.getThenBodyBuilder();
+      }
+      auto *clone = body.clone(*ops[i].op, mapping);
       if (ops[i].isUnit)
-        redirectWrites(op, clone, newStorage);
+        redirectWrites(ops[i].op, clone, newStorage);
     }
     func::ReturnOp::create(b, loc);
   }
@@ -776,7 +892,22 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     top.op->erase();
   }
 
-  builder.setInsertionPointToStart(block);
+  // The dispatch goes in front of the first block and the commit behind the
+  // last one, both under "any block condition holds". What is left of the
+  // blocks themselves is the serial residual.
+  builder.setInsertionPoint(blocks.front());
+  Value anyCondition = conditions.front();
+  if (needGuards)
+    anyCondition = comb::OrOp::create(builder, loc, conditions, false);
+  auto dispatchIf = scf::IfOp::create(builder, loc, anyCondition, false);
+  builder.setInsertionPointAfter(blocks.back());
+  auto commitIf = scf::IfOp::create(builder, loc, anyCondition, false);
+  for (auto block : blocks)
+    if (block.getThenRegion().front().empty() ||
+        block.getThenRegion().front().front().hasTrait<OpTrait::IsTerminator>())
+      block.erase();
+
+  builder = dispatchIf.getThenBodyBuilder();
   for (auto &[value, offset] : spills)
     StateWriteOp::create(builder, loc,
                          getSlot(builder, storageArg, offset, value.getType()),
@@ -810,11 +941,8 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
   if (numParts > 1)
     func::CallOp::create(builder, loc, joinFn, ValueRange{storageArg});
 
-  // Commit at the end of the block.
-  if (!block->empty() && block->back().hasTrait<OpTrait::IsTerminator>())
-    builder.setInsertionPoint(&block->back());
-  else
-    builder.setInsertionPointToEnd(block);
+  // Commit.
+  builder = commitIf.getThenBodyBuilder();
   auto copyFn = declare(
       "arcv_par_copy",
       builder.getFunctionType({storageArg.getType(), i32, i32, i32}, {}));
@@ -891,8 +1019,8 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     if (partFnSet.contains(&fnOp))
       continue;
     fnOp.walk([&](StateWriteOp write) {
-      if (target->isAncestor(write))
-        return;
+      // Writes that remain in the region (the serial residual) have been
+      // redirected already and do not refer to a shadowed state any more.
       auto getOp = write.getState().getDefiningOp<StorageGetOp>();
       if (getOp && shadowed.count(getOp.getOffset()))
         outsideWrites.push_back(write);
