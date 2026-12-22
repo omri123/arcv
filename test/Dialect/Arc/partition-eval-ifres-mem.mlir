@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --arc-partition-eval=partitions=3 2>/dev/null | FileCheck %s
+// RUN: circt-opt %s --arc-partition-eval="partitions=3 min-speedup=0" 2>/dev/null | FileCheck %s
 
 // A unit whose result is used by other units stays serial together with its
 // users.

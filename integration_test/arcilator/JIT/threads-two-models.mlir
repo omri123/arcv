@@ -1,9 +1,9 @@
 // Two models in one module: the partitioning of one must not touch the other.
 
 // RUN: arcilator %s --run --jit-entry=main > %t.serial
-// RUN: arcilator %s --threads=1 --run --jit-entry=main > %t.par1
-// RUN: arcilator %s --threads=2 --run --jit-entry=main > %t.par2
-// RUN: arcilator %s --threads=3 --run --jit-entry=main > %t.par3
+// RUN: arcilator %s --threads=1 --threads-min-speedup=0 --run --jit-entry=main > %t.par1
+// RUN: arcilator %s --threads=2 --threads-min-speedup=0 --run --jit-entry=main > %t.par2
+// RUN: arcilator %s --threads=3 --threads-min-speedup=0 --run --jit-entry=main > %t.par3
 // RUN: diff %t.serial %t.par1
 // RUN: diff %t.serial %t.par2
 // RUN: diff %t.serial %t.par3

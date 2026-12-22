@@ -746,6 +746,23 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     ops[groups.getLeaderValue(unit)].part = best;
   }
 
+  // Stay serial if the partition cannot pay off: the heaviest partition plus
+  // the serial residual bound the time of the region.
+  {
+    uint64_t heaviest = 0;
+    for (unsigned p = 0; p < numParts; ++p)
+      heaviest = std::max(heaviest, load[p]);
+    double predicted =
+        double(totalWeight) / double(heaviest + load[serialPart] + 1);
+    if (numParts > 1 && predicted * 100.0 < minSpeedup) {
+      os << "[arc-partition-eval] model " << modelOp.getName()
+         << ": not partitioned, predicted speedup "
+         << llvm::format("%.2f", predicted) << " at " << numParts
+         << " partitions is below the threshold\n";
+      return success();
+    }
+  }
+
   //===--------------------------------------------------------------------===//
   // Determine which resources are read and written by which partitions.
 

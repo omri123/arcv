@@ -303,8 +303,9 @@ built-in greedy assignment on the largest block.
   same design with different weights (3.2 / 9.7 / 18.8% at 4 / 8 / 16).
 - Not every design can be cut. Snitch has 15 units (its register file is one array-typed state)
   whose cones share nearly all logic: the greedy assignment replicates 72% at 2 partitions.
-  Such designs must stay serial (v1: automatic fallback), and state granularity (array
-  registers as memories) decides whether they can be partitioned at all.
+  The pass leaves such a model serial (predicted speedup of the clocked logic, total weight ÷
+  heaviest partition plus serial residual, below 1.3; `--threads-min-speedup`). State
+  granularity (array registers as memories) decides whether they can be partitioned at all.
 - At 16 partitions balance (1.43) is the larger loss: single cones are too big. Splitting heavy
   cones (replicating more) or a unit finer than a merged `if` tree is the remedy.
 - The fine-grained critical path is 0.3% of the work on BOOM mega: the RTL itself limits neither
@@ -472,8 +473,8 @@ moved states are not updated (tracing with `--threads` is refused); blocks with 
 read-after-write, serial operations that take a state or storage handle, and live-in values
 without a bit width are refused, not handled; a register poked from outside (through the state
 file offsets) between evals is overwritten by the next commit unless its "next" copy is written
-too; the serial
-fallback for small designs is missing; profiling hooks and the `--threads-*` debugging options
+too; the serial fallback is a static
+prediction that knows nothing about dispatch cost or design size; profiling hooks and the `--threads-*` debugging options
 are not a stable interface.
 
 | Stage | Content | Exit |

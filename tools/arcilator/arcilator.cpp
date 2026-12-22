@@ -220,6 +220,12 @@ static llvm::cl::opt<std::string> evalThreadsAssignment(
     llvm::cl::desc("Read the unit to partition assignment from this file"),
     llvm::cl::init(""), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> evalThreadsMinSpeedup(
+    "threads-min-speedup",
+    llvm::cl::desc("Leave a model serial if the predicted speedup of its "
+                   "clocked logic (in percent) is below this value"),
+    llvm::cl::init(130), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> evalThreadsFuse(
     "threads-fuse-blocks",
     llvm::cl::desc("Partition all clock blocks of eval as one region"),
@@ -480,6 +486,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   allocationOpt.evalPartitionAssignment = evalThreadsAssignment;
   allocationOpt.evalPartitionRelocate = evalThreadsRelocate;
   allocationOpt.evalPartitionFuse = evalThreadsFuse;
+  allocationOpt.evalPartitionMinSpeedup = evalThreadsMinSpeedup;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }

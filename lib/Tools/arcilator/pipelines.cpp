@@ -148,6 +148,7 @@ void circt::populateArcStateAllocationPipeline(
     partitionOpts.assignmentFile = options.evalPartitionAssignment;
     partitionOpts.relocateStates = options.evalPartitionRelocate;
     partitionOpts.fuseBlocks = options.evalPartitionFuse;
+    partitionOpts.minSpeedup = options.evalPartitionMinSpeedup;
     pm.addPass(arc::createPartitionEval(partitionOpts));
   }
   if (options.splitFuncsThreshold.getNumOccurrences()) {

@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --arc-partition-eval=partitions=2 2>/dev/null | FileCheck %s
+// RUN: circt-opt %s --arc-partition-eval="partitions=2 min-speedup=0" 2>/dev/null | FileCheck %s
 
 // Two clock blocks that do not depend on each other are partitioned as one
 // region: one dispatch and one commit for both, and the partition functions

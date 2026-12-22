@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --arc-partition-eval=partitions=2 2>/dev/null | FileCheck %s
+// RUN: circt-opt %s --arc-partition-eval="partitions=2 min-speedup=0" 2>/dev/null | FileCheck %s
 
 // Units that write the same state stay in one partition, also when the
 // group is first seen at a unit that is not its representative.

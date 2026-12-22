@@ -5,9 +5,9 @@
 // RUN: split-file %s %t
 // RUN: %host_cc %t/lib.c --shared -o %t/lib.so
 // RUN: arcilator %t/dut.mlir --run --jit-entry=main --shared-libs=%t/lib.so > %t.serial
-// RUN: arcilator %t/dut.mlir --threads=1 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par1
-// RUN: arcilator %t/dut.mlir --threads=2 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par2
-// RUN: arcilator %t/dut.mlir --threads=3 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par3
+// RUN: arcilator %t/dut.mlir --threads=1 --threads-min-speedup=0 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par1
+// RUN: arcilator %t/dut.mlir --threads=2 --threads-min-speedup=0 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par2
+// RUN: arcilator %t/dut.mlir --threads=3 --threads-min-speedup=0 --run --jit-entry=main --shared-libs=%t/lib.so > %t.par3
 // RUN: diff %t.serial %t.par1
 // RUN: diff %t.serial %t.par2
 // RUN: diff %t.serial %t.par3

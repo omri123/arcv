@@ -116,6 +116,10 @@ struct ArcStateAllocationOptions
       *this, "eval-partition-assignment",
       llvm::cl::desc("Read the unit to partition assignment from this file"),
       llvm::cl::init("")};
+  Option<unsigned> evalPartitionMinSpeedup{
+      *this, "eval-partition-min-speedup",
+      llvm::cl::desc("Minimum predicted speedup (percent) for partitioning"),
+      llvm::cl::init(130)};
   Option<bool> evalPartitionFuse{
       *this, "eval-partition-fuse",
       llvm::cl::desc("Partition all clock blocks as one region"),

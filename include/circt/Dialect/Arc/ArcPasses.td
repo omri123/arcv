@@ -447,6 +447,9 @@ def PartitionEval : Pass<"arc-partition-eval", "mlir::ModuleOp"> {
       "Allowed partition weight above the ideal share, in percent">,
     Option<"relocateStates", "relocate-states", "bool", "true",
       "Move states written by one partition only into a region of their own">,
+    Option<"minSpeedup", "min-speedup", "unsigned", "130",
+      "Leave the model serial if the predicted speedup of the clocked logic, "
+      "in percent, is below this value">,
     Option<"fuseBlocks", "fuse-blocks", "bool", "true",
       "Partition all clock blocks of eval as one region when that is valid">,
     Option<"dumpGraph", "dump-graph", "std::string", "\"\"",

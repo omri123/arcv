@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --arc-partition-eval=partitions=2 2>/dev/null | FileCheck %s
+// RUN: circt-opt %s --arc-partition-eval="partitions=2 min-speedup=0" 2>/dev/null | FileCheck %s
 
 // The model: registers `a`, `b`, `c` and a memory, all updated on one clock.
 //   a <= a + 1                (read by the cones of `b`, the memory write and the call)

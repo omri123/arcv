@@ -1,4 +1,4 @@
-// RUN: circt-opt %s --arc-partition-eval=partitions=2 --verify-diagnostics --split-input-file
+// RUN: circt-opt %s --arc-partition-eval="partitions=2 min-speedup=0" --verify-diagnostics --split-input-file
 
 arc.model @m io !hw.modty<input clk : i1> storageBytes 32 eval @m_eval {
 ^bb0(%arg0: !arc.storage):
