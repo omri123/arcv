@@ -285,6 +285,9 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
 `eval()` (case `clocks_steady`).
 
 - `$time` reads the context time; unit and precision follow the sources (section 3.1).
+- A process resumed by a clock edge sees the values that registers on that clock had
+  before the edge, as with Verilator: `$display`, conditions and assertions in a clocked
+  process print and test pre-edge values (cases `display_edge`, `counter`).
 - `eventsPending()` / `nextTimeSlot()` are mapped to Arc's "next wake-up" slot. Delays in
   an `initial` block driven this way give Verilator's result (case `delays`).
 - `final()` calls the model's final function.
@@ -296,8 +299,7 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
 
 Differences from Verilator in this area that the driver cannot remove (each with its
 case in section 9): the first `eval()` sees clock edges that Verilator does not;
-`$display` in a clocked process prints values from after the clock edge; `$error` and
-failing assertions do not stop the run; text printed by the model is not interleaved
+`$error` and failing assertions do not stop the run; text printed by the model is not interleaved
 with the application's.
 
 ### 4.5 Tracing
@@ -705,16 +707,22 @@ cases are in `arcv/test/cases/` and run as expected failures.
 
 | # | Difference | Smallest example | Verilator | arcv | Case | Owner |
 |---|---|---|---|---|---|---|
-| 1 | `$display`/`$write` in a clocked process print register values from **after** the clock edge | `always_ff @(posedge clk) cyc <= cyc + 1;` and `always @(posedge clk) $display("cyc=%0d", cyc);` | `cyc=0`, `cyc=1`, … | `cyc=1`, `cyc=2`, … | `display_edge`, `counter`, `formats` | Processes |
-| 2 | `$error` and a failing immediate assertion do not stop the simulation, and `--no-assert` does not disable assertions | `always @(posedge clk) assert (d != 8'd3) else $error("d is three");` | prints `%Error: …: Assertion failed in …`, then `Verilog $stop`, exit status 1 | prints `Error: d is three` without a newline, continues, exit status 0. **A self-checking test that fails under Verilator can pass here.** | `errors` | Processes / Types and tasks |
-| 3 | The first `eval()` sees clock edges. Verilator takes the clock value at the first `eval()` as the previous value; arcilator's previous value starts at 0 | (a) `always_ff @(negedge clk) qn <= d;` with `clk=0; d=0x11; eval();` (b) `always_ff @(posedge clk) qp <= d;` with `clk=1; d=0x11; eval();` | (a) `qn=0x00` (b) `qp=0x00` | (a) `qn=0x11`: a falling edge at the usual start with the clock low; (b) `qp=0x11` | `first_eval_low`, `first_eval_high`, `clocks`, `clocks_high` | State (needs an arcilator entry point that seeds the previous clock values) |
-| 4 | Operations whose result is X in the standard give other two-state values | `a / 0`; `arr[idx]` with `idx` out of range; `a[13]` of an 8-bit `a` | 0; 0; 1 in the case's first such vector | the dividend; another element's value; 0 | `xvalues` | Types and tasks |
-| 5 | `--x-assign 1`, `--x-assign unique`, and `--x-initial unique` with `+verilator+rand+reset` have no effect | `assign y = sel ? a : 'x;` | all ones, or random | 0; the driver prints a warning for these option values | none (the default, `--x-assign fast`, is in `xvalues`) | Types and tasks |
-| 6 | Model output is not interleaved with the application's output when standard output is a file or a pipe: the Arc runtime writes through its own buffer | harness `printf` between `eval()` calls of a design that prints | lines in program order | the model's lines are grouped; the output of a `final` block comes last | `formats` | Compat (needs a flush entry point in the Arc runtime) |
-| 7 | Formatting: `%0t` is zero-padded to 20 digits; after a `%-5d` in the same format string Verilator prints the following `%x` and `%o` without leading zeros, arcv pads them to the value's width | `$display("t=%0t", $time)`; `$display("[%-5d] [%x] [%o]", q, cyc, q)` with a 32-bit `cyc` = 4 and an 8-bit `q` = 28 | `t=0`; `[28   ] [4] [34]` | `t=00000000000000000000`; `[28   ] [00000004] [034]` | `formats` | Types and tasks |
+| 1 | `$error` and a failing immediate assertion do not stop the simulation, and `--no-assert` does not disable assertions | `always @(posedge clk) assert (d != 8'd3) else $error("d is three");` | prints `%Error: …: Assertion failed in …`, then `Verilog $stop`, exit status 1 | prints `Error: d is three` without a newline, continues, exit status 0. **A self-checking test that fails under Verilator can pass here.** | `errors` | Processes / Types and tasks |
+| 2 | The first `eval()` sees clock edges. Verilator takes the clock value at the first `eval()` as the previous value; arcilator's previous value starts at 0 | (a) `always_ff @(negedge clk) qn <= d;` with `clk=0; d=0x11; eval();` (b) `always_ff @(posedge clk) qp <= d;` with `clk=1; d=0x11; eval();` | (a) `qn=0x00` (b) `qp=0x00` | (a) `qn=0x11`: a falling edge at the usual start with the clock low; (b) `qp=0x11` | `first_eval_low`, `first_eval_high`, `clocks`, `clocks_high` | State (needs an arcilator entry point that seeds the previous clock values) |
+| 3 | Operations whose result is X in the standard give other two-state values | `a / 0`; `arr[idx]` with `idx` out of range; `a[13]` of an 8-bit `a` | 0; 0; 1 in the case's first such vector | the dividend; another element's value; 0 | `xvalues` | Types and tasks |
+| 4 | `--x-assign 1`, `--x-assign unique`, and `--x-initial unique` with `+verilator+rand+reset` have no effect | `assign y = sel ? a : 'x;` | all ones, or random | 0; the driver prints a warning for these option values | none (the default, `--x-assign fast`, is in `xvalues`) | Types and tasks |
+| 5 | Model output is not interleaved with the application's output when standard output is a file or a pipe: the Arc runtime writes through its own buffer | harness `printf` between `eval()` calls of a design that prints | lines in program order | the model's lines are grouped; the output of a `final` block comes last | `formats` | Compat (needs a flush entry point in the Arc runtime) |
+| 6 | Formatting: `%0t` is zero-padded to 20 digits; after a `%-5d` in the same format string Verilator prints the following `%x` and `%o` without leading zeros, arcv pads them to the value's width | `$display("t=%0t", $time)`; `$display("[%-5d] [%x] [%o]", q, cyc, q)` with a 32-bit `cyc` = 4 and an 8-bit `q` = 28 | `t=0`; `[28   ] [4] [34]` | `t=00000000000000000000`; `[28   ] [00000004] [034]` | `formats` | Types and tasks |
 
-The usual lockstep comparison of a core does not meet 1, 2, 4 and 6 (no prints, no
-divisions by zero in the benchmarks) and meets 3 only if the first `eval()` is compared.
+The usual lockstep comparison of a core does not meet 1, 3 and 5 (no prints, no
+divisions by zero in the benchmarks) and meets 2 only if the first `eval()` is compared.
+
+`$display`/`$write` in a clocked process used to print register values from after the
+clock edge (`cyc=1`, `cyc=2`, … for `always @(posedge clk) $display("cyc=%0d", cyc);`
+next to `always_ff @(posedge clk) cyc <= cyc + 1;`, where Verilator prints `cyc=0`,
+`cyc=1`, …). Arc now samples the arguments of a clocked process before the edge, and the
+cases `display_edge` and `counter` pass; `formats` prints the same values as Verilator
+and still fails only on 5 and 6.
 That is why Snitch and Ibex are identical while these cases are not.
 
 ### 9.2 Differences in trace files

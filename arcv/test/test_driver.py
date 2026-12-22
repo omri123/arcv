@@ -279,7 +279,8 @@ def vcd_timescale(path):
 
 # Reasons for expected failures: differences from Verilator that are not in the
 # driver.  Each is described, with its case, in compat-design.md section 9.
-POST_EDGE = "$display in a clocked process prints values from after the clock edge"
+OUTPUT = ("model output is not interleaved with the application's, and %0t, %x and %o "
+          "are padded differently")
 FIRST_EVAL = "the first eval() sees clock edges that Verilator does not"
 ERRORS = "$error and failing assertions do not stop the simulation"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
@@ -299,9 +300,8 @@ class Case:
 
 
 ALL_CASES = [
-    # The fixture of the build and trace tests.  Its $display shows the
-    # post-edge difference; the final values are right.
-    Case("counter", "counter", "counter", xfail=POST_EDGE),
+    # The fixture of the build and trace tests.
+    Case("counter", "counter", "counter"),
     Case("counter_final", "counter", "counter", lines=slice(-2, None)),
     Case("counter_trace", "counter", "counter", flags=["--trace"], lines=slice(-2, None), vcd=True),
     # Ports of 1 to 200 bits, signed, offset and big-endian ranges.
@@ -312,8 +312,8 @@ ALL_CASES = [
     Case("clocks_high", "clocks", "c", args=["1"], xfail=FIRST_EVAL),
     Case("first_eval_low", "first_eval", "n", xfail=FIRST_EVAL),
     Case("first_eval_high", "first_eval", "n", args=["1"], xfail=FIRST_EVAL),
-    Case("display_edge", "display_edge", "p", xfail=POST_EDGE),
-    Case("formats", "formats", "f", xfail=POST_EDGE),
+    Case("display_edge", "display_edge", "p"),
+    Case("formats", "formats", "f", xfail=OUTPUT),
     Case("errors", "errors", "e", xfail=ERRORS),
     Case("xvalues", "xvalues", "x", xfail=XVALUES),
     # Delays driven through eventsPending() / nextTimeSlot().
