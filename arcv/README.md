@@ -26,6 +26,8 @@ keep merges from upstream simple:
     `circt-verilog` + `arcilator`, with Verilator as the reference.
   - `tools/case-fuzz/`: differential fuzzer for the lowering of case
     statements.
+  - `driver/arcv`: the Verilator-compatible command (phase-0 spike);
+    `test/`: its tests; `docs/compat-design.md`: design note.
 - `.github/workflows/arcv-*.yml`: CI of the fork.
 
 Changes to CIRCT itself (ImportVerilog, the Moore, LLHD, Sim and Arc dialects,
