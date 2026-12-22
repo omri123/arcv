@@ -369,6 +369,120 @@ static bool isPureSystemSubroutine(const slang::ast::SystemSubroutine &callee) {
 }
 
 namespace {
+/// A visitor that finds the static variables of a subroutine that carry a value
+/// from one call to the next: those that may be read before the call has
+/// assigned them. It follows the body in execution order and tracks the
+/// variables that are assigned on every path so far. Assignments in a branch
+/// or a loop body only count within it, and an initializer in the declaration
+/// of a static variable does not count, since it is executed once only.
+struct StaticStateVisitor
+    : public slang::ast::ASTVisitor<StaticStateVisitor,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  const slang::ast::SubroutineSymbol &subroutine;
+  SmallPtrSet<const slang::ast::VariableSymbol *, 8> assigned;
+  SmallPtrSet<const slang::ast::VariableSymbol *, 8> &stateful;
+
+  StaticStateVisitor(
+      const slang::ast::SubroutineSymbol &subroutine,
+      SmallPtrSet<const slang::ast::VariableSymbol *, 8> &stateful)
+      : subroutine(subroutine), stateful(stateful) {}
+
+  /// Return the variable if the symbol is a static variable of the subroutine.
+  const slang::ast::VariableSymbol *
+  getStaticLocal(const slang::ast::Symbol &symbol) {
+    const auto *var = symbol.as_if<slang::ast::VariableSymbol>();
+    if (!var || var->lifetime == slang::ast::VariableLifetime::Automatic ||
+        var == subroutine.returnValVar ||
+        var->kind == slang::ast::SymbolKind::FormalArgument)
+      return nullptr;
+    for (const auto *scope = var->getParentScope(); scope;
+         scope = scope->asSymbol().getParentScope())
+      if (&scope->asSymbol() == &subroutine)
+        return var;
+    return nullptr;
+  }
+
+  /// A static variable that is read before it is assigned carries state.
+  void handle(const slang::ast::NamedValueExpression &expr) {
+    if (const auto *var = getStaticLocal(expr.symbol))
+      if (!assigned.contains(var))
+        stateful.insert(var);
+  }
+
+  /// A plain assignment to a whole variable assigns it after the right-hand
+  /// side has been evaluated. Any other assignment also reads its target.
+  void handle(const slang::ast::AssignmentExpression &expr) {
+    if (!expr.isCompound())
+      if (const auto *named =
+              expr.left().as_if<slang::ast::NamedValueExpression>()) {
+        expr.right().visit(*this);
+        if (const auto *var = getStaticLocal(named->symbol))
+          assigned.insert(var);
+        return;
+      }
+    visitDefault(expr);
+  }
+
+  /// The initializers of a `for` loop are executed once before the loop; its
+  /// condition, steps, and body may not be executed at all.
+  void handle(const slang::ast::ForLoopStatement &stmt) {
+    for (const auto *var : stmt.loopVars) {
+      if (const auto *init = var->getInitializer())
+        init->visit(*this);
+      assigned.insert(var);
+    }
+    for (const auto *init : stmt.initializers)
+      init->visit(*this);
+    auto saved = assigned;
+    if (stmt.stopExpr)
+      stmt.stopExpr->visit(*this);
+    for (const auto *step : stmt.steps)
+      step->visit(*this);
+    stmt.body.visit(*this);
+    assigned = std::move(saved);
+  }
+
+  /// Sequential statements assign in order. Assignments in any other
+  /// statement (branches, loops) only count within that statement.
+  template <typename T>
+  std::enable_if_t<std::is_base_of_v<slang::ast::Statement, T>>
+  handle(const T &stmt) {
+    using slang::ast::StatementKind;
+    switch (stmt.kind) {
+    case StatementKind::List:
+    case StatementKind::Block:
+    case StatementKind::ExpressionStatement:
+    case StatementKind::VariableDeclaration:
+    case StatementKind::Return:
+      this->visitDefault(stmt);
+      break;
+    default: {
+      auto saved = assigned;
+      this->visitDefault(stmt);
+      assigned = std::move(saved);
+      break;
+    }
+    }
+  }
+};
+} // namespace
+
+/// Check whether a static variable of a subroutine carries a value from one
+/// call of the subroutine to the next, because it may be read before the call
+/// has assigned it.
+bool Context::isStatefulStaticLocal(
+    const slang::ast::SubroutineSymbol &subroutine,
+    const slang::ast::VariableSymbol &var) {
+  auto [it, inserted] = statefulStaticLocals.try_emplace(&subroutine);
+  if (inserted) {
+    StaticStateVisitor visitor(subroutine, it->second);
+    subroutine.getBody().visit(visitor);
+  }
+  return statefulStaticLocals.find(&subroutine)->second.contains(&var);
+}
+
+namespace {
 /// A visitor that determines whether evaluating an expression or executing the
 /// body of a subroutine may have an effect besides producing a value: writes to
 /// variables that outlive the evaluation, calls of subroutines that have such
@@ -390,15 +504,17 @@ struct SideEffectVisitor
                     const slang::ast::SubroutineSymbol *subroutine = nullptr)
       : context(context), subroutine(subroutine) {}
 
-  /// Check whether a symbol is an argument, the return value, or an automatic
-  /// variable of the subroutine being visited.
+  /// Check whether a symbol is an argument, the return value, an automatic
+  /// variable, or a static variable that does not carry state from one call to
+  /// the next, of the subroutine being visited.
   bool isLocal(const slang::ast::Symbol &symbol) {
     if (!subroutine)
       return false;
     if (const auto *var = symbol.as_if<slang::ast::VariableSymbol>())
       if (var->lifetime != slang::ast::VariableLifetime::Automatic &&
           var != subroutine->returnValVar &&
-          var->kind != slang::ast::SymbolKind::FormalArgument)
+          var->kind != slang::ast::SymbolKind::FormalArgument &&
+          context.isStatefulStaticLocal(*subroutine, *var))
         return false;
     for (const auto *scope = symbol.getParentScope(); scope;
          scope = scope->asSymbol().getParentScope())
@@ -2249,10 +2365,17 @@ struct RvalueExprVisitor : public ExprVisitor {
 
   /// Handle calls.
   Value visit(const slang::ast::CallExpression &expr) {
-    // Try to materialize constant values directly.
-    auto constant = context.evaluateConstant(expr);
-    if (auto value = context.materializeConstant(constant, *expr.type, loc))
-      return value;
+    // Try to materialize constant values directly. Slang ignores the system
+    // tasks in the body of a function when it evaluates a call as a constant
+    // (IEEE 1800-2017 § 13.4.3), and starts from the initial values of its
+    // static variables, so this is limited to calls without side effects: a
+    // call of a function that prints or that keeps state in a static variable
+    // must be executed even if its arguments are constant.
+    if (!context.mayHaveSideEffects(expr)) {
+      auto constant = context.evaluateConstant(expr);
+      if (auto value = context.materializeConstant(constant, *expr.type, loc))
+        return value;
+    }
 
     return std::visit(
         [&](auto &subroutine) { return visitCall(expr, subroutine); },

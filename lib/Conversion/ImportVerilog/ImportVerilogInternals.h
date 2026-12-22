@@ -420,6 +420,11 @@ struct Context {
   /// Check whether calling a subroutine may have side effects.
   bool mayHaveSideEffects(const slang::ast::SubroutineSymbol &subroutine);
 
+  /// Check whether a static variable of a subroutine carries a value from one
+  /// call of the subroutine to the next.
+  bool isStatefulStaticLocal(const slang::ast::SubroutineSymbol &subroutine,
+                             const slang::ast::VariableSymbol &var);
+
   /// Helper function to convert a value to its "truthy" boolean value.
   Value convertToBool(Value value);
 
@@ -594,6 +599,12 @@ struct Context {
     /// `sideEffectAnalysisStack` of a subroutine that it depends on.
     unsigned dependsOn = 0;
   };
+
+  /// The static variables of a subroutine that carry a value from one call to
+  /// the next. See `isStatefulStaticLocal`.
+  DenseMap<const slang::ast::SubroutineSymbol *,
+           SmallPtrSet<const slang::ast::VariableSymbol *, 8>>
+      statefulStaticLocals;
 
   /// The side-effect analysis of the subroutines seen so far.
   DenseMap<const slang::ast::SubroutineSymbol *, SubroutineSideEffects>
