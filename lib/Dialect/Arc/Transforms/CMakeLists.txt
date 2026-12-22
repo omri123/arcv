@@ -26,6 +26,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   MergeTaps.cpp
   MuxToControlFlow.cpp
   OutlineArcs.cpp
+  PartitionEval.cpp
   PrintCostModel.cpp
   RemoveI0Types.cpp
   ResolveXMRRef.cpp

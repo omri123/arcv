@@ -430,6 +430,24 @@ def SimplifyVariadicOps : Pass<"arc-simplify-variadic-ops", "mlir::ModuleOp"> {
   ];
 }
 
+def PartitionEval : Pass<"arc-partition-eval", "mlir::ModuleOp"> {
+  let summary = "Split the clocked part of eval into concurrent partitions";
+  let description = [{
+    Prototype of the arcv threads spike. Splits the largest clocked block of
+    each model's eval function into `partitions` functions that can run on
+    separate threads, with replication of shared pure logic, shadow slots for
+    states crossing partitions, and a serial commit.
+  }];
+  let dependentDialects = ["mlir::func::FuncDialect", "mlir::scf::SCFDialect",
+                           "mlir::arith::ArithDialect", "hw::HWDialect"];
+  let options = [
+    Option<"numPartitions", "partitions", "unsigned", "0",
+      "Number of partitions (0 disables the pass)">,
+    Option<"balanceSlack", "balance-slack", "unsigned", "5",
+      "Allowed partition weight above the ideal share, in percent">
+  ];
+}
+
 def SplitFuncs : Pass<"arc-split-funcs", "mlir::ModuleOp"> {
   let summary = "Split large funcs into multiple smaller funcs";
   let dependentDialects = ["mlir::func::FuncDialect"];

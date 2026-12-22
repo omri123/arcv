@@ -198,6 +198,18 @@ static llvm::cl::opt<unsigned> splitFuncsThreshold(
         "Split large MLIR functions that occur above the given size threshold"),
     llvm::cl::ValueOptional, llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> evalThreads(
+    "threads",
+    llvm::cl::desc("Split the clocked part of eval into this many partitions "
+                   "that run on separate threads (prototype; needs the arcv "
+                   "threads runtime)"),
+    llvm::cl::init(0), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<unsigned> evalThreadsSlack(
+    "threads-balance-slack",
+    llvm::cl::desc("Allowed partition imbalance in percent"),
+    llvm::cl::init(5), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> asyncResetsAsSync(
     "async-resets-as-sync",
     llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
@@ -429,6 +441,8 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
 
   ArcStateAllocationOptions allocationOpt;
   allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
+  allocationOpt.evalPartitions = evalThreads;
+  allocationOpt.evalPartitionSlack = evalThreadsSlack;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }

@@ -103,6 +103,15 @@ struct ArcStateAllocationOptions
       llvm::cl::desc("Split large MLIR functions that occur above the given "
                      "size threshold"),
       llvm::cl::ValueOptional};
+  Option<unsigned> evalPartitions{
+      *this, "eval-partitions",
+      llvm::cl::desc("Split the clocked part of eval into this many "
+                     "concurrently runnable partitions (prototype)"),
+      llvm::cl::init(0)};
+  Option<unsigned> evalPartitionSlack{
+      *this, "eval-partition-slack",
+      llvm::cl::desc("Allowed partition imbalance in percent"),
+      llvm::cl::init(5)};
   Option<bool> insertTraceTaps{
       *this, "trace-taps",
       llvm::cl::desc("Insert trace instrumentation for observed values"),

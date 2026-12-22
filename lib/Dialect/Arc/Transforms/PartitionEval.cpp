@@ -1,0 +1,801 @@
+//===- PartitionEval.cpp --------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// PROTOTYPE (arcv threads spike). Splits the body of the largest clocked
+// `scf.if` of a model's eval function into N partition functions that can run
+// concurrently, in the style of replication-aided partitioning (RepCut):
+//
+// - A "unit" is a top-level operation of the clocked body with a side effect
+//   (state write, memory write, or an `scf.if` containing such). Every unit is
+//   assigned to exactly one partition. Pure operations (including state and
+//   memory reads) are replicated into every partition whose units need them.
+// - A state that is written by one partition and read by another is written
+//   to a shadow slot instead; the shadow is copied back after all partitions
+//   have finished ("commit"). Memory writes are deferred the same way.
+// - Values computed outside the clocked body and used inside it are passed
+//   through spill slots in the model storage.
+// - Operations with other side effects stay in the eval function and run
+//   serially, in their original order, after the partitions and before the
+//   commit.
+//
+// The eval function calls `arcv_par_spawn(storage, fn, index)` for partitions
+// 1..N-1, runs partition 0 itself, and then calls `arcv_par_join(storage)`.
+// These two functions are provided by `arcv/threads/arcv_threads.cpp`.
+//
+//===----------------------------------------------------------------------===//
+
+#include "circt/Dialect/Arc/ArcOps.h"
+#include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Pass/Pass.h"
+#include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/EquivalenceClasses.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
+
+#define DEBUG_TYPE "arc-partition-eval"
+
+namespace circt {
+namespace arc {
+#define GEN_PASS_DEF_PARTITIONEVAL
+#include "circt/Dialect/Arc/ArcPasses.h.inc"
+} // namespace arc
+} // namespace circt
+
+using namespace mlir;
+using namespace circt;
+using namespace arc;
+
+namespace {
+
+/// A state or memory in the model storage, identified by its byte offset.
+struct Resource {
+  unsigned offset;
+  Type type; // StateType or MemoryType
+  bool isMemory;
+  /// Partitions reading the resource (bit N is the serial residual).
+  uint64_t readers = 0;
+  /// Partitions writing the resource.
+  uint64_t writers = 0;
+  /// Offset of the shadow slot, if the state is shadowed.
+  std::optional<unsigned> shadowOffset;
+  /// Unit indices that write the resource.
+  SmallVector<unsigned, 1> writerUnits;
+};
+
+/// A top-level operation of the partitioned block.
+struct TopOp {
+  Operation *op;
+  bool isUnit = false;
+  bool isOpaque = false;
+  unsigned weight = 1;
+  int part = -1; // units only
+  SmallVector<unsigned, 4> deps;   // top-level ops this one uses
+  SmallVector<unsigned, 2> reads;  // resource ids
+  SmallVector<unsigned, 1> writes; // resource ids
+};
+
+struct PartitionEvalPass
+    : public arc::impl::PartitionEvalBase<PartitionEvalPass> {
+  using arc::impl::PartitionEvalBase<PartitionEvalPass>::PartitionEvalBase;
+  void runOnOperation() override;
+  LogicalResult partition(ModelOp modelOp, func::FuncOp evalFn);
+
+  bool isPureCallee(func::FuncOp fn);
+  unsigned calleeWeight(func::FuncOp fn);
+
+  DenseMap<Operation *, bool> pureCallees;
+  DenseMap<Operation *, unsigned> calleeWeights;
+  SymbolTable *symbolTable;
+};
+} // namespace
+
+/// Check whether two operations are in different regions of a common
+/// ancestor operation, i.e. at most one of them executes.
+static bool mutuallyExclusive(Operation *a, Operation *b) {
+  SmallDenseMap<Operation *, Region *, 8> chain;
+  for (auto *region = a->getParentRegion(); region;
+       region = region->getParentOp()->getParentRegion()) {
+    chain[region->getParentOp()] = region;
+    if (!region->getParentOp()->getBlock())
+      break;
+  }
+  for (auto *region = b->getParentRegion(); region;
+       region = region->getParentOp()->getParentRegion()) {
+    auto it = chain.find(region->getParentOp());
+    if (it != chain.end())
+      return it->second != region;
+    if (!region->getParentOp()->getBlock())
+      break;
+  }
+  return false;
+}
+
+static unsigned countOps(Operation *op) {
+  unsigned n = 0;
+  op->walk([&](Operation *) { ++n; });
+  return n;
+}
+
+bool PartitionEvalPass::isPureCallee(func::FuncOp fn) {
+  auto it = pureCallees.find(fn);
+  if (it != pureCallees.end())
+    return it->second;
+  bool pure = !fn.isExternal();
+  pureCallees[fn] = false; // recursion guard
+  if (pure) {
+    for (auto type : fn.getFunctionType().getInputs())
+      if (isa<StorageType, ContextType>(type))
+        pure = false;
+    fn.walk([&](Operation *op) {
+      if (op == fn.getOperation() || !pure)
+        return;
+      if (auto call = dyn_cast<func::CallOp>(op)) {
+        auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee());
+        if (!callee || !isPureCallee(callee))
+          pure = false;
+        return;
+      }
+      if (op->hasTrait<OpTrait::IsTerminator>())
+        return;
+      if (!isPure(op))
+        pure = false;
+    });
+  }
+  pureCallees[fn] = pure;
+  return pure;
+}
+
+unsigned PartitionEvalPass::calleeWeight(func::FuncOp fn) {
+  auto it = calleeWeights.find(fn);
+  if (it != calleeWeights.end())
+    return it->second;
+  calleeWeights[fn] = 1;
+  unsigned n = 0;
+  fn.walk([&](Operation *op) {
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+      if (auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee()))
+        n += calleeWeight(callee);
+    } else {
+      ++n;
+    }
+  });
+  calleeWeights[fn] = n;
+  return n;
+}
+
+void PartitionEvalPass::runOnOperation() {
+  if (numPartitions == 0)
+    return;
+  if (numPartitions > 62) {
+    getOperation().emitError("at most 62 partitions are supported");
+    return signalPassFailure();
+  }
+  SymbolTable table(getOperation());
+  symbolTable = &table;
+  SmallVector<ModelOp> models(getOperation().getOps<ModelOp>());
+  for (auto modelOp : models) {
+    auto evalRef = modelOp.getEvalFnAttr();
+    if (!evalRef)
+      continue;
+    auto evalFn = table.lookup<func::FuncOp>(evalRef.getValue());
+    if (!evalFn)
+      continue;
+    if (failed(partition(modelOp, evalFn)))
+      return signalPassFailure();
+  }
+}
+
+LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
+                                           func::FuncOp evalFn) {
+  unsigned numParts = numPartitions;
+  unsigned serialPart = numParts; // index of the serial residual
+  auto &os = llvm::errs();
+
+  //===--------------------------------------------------------------------===//
+  // Find the block to partition: the then-block of the largest top-level if.
+
+  scf::IfOp target;
+  unsigned targetSize = 0, totalSize = 0;
+  for (auto &op : evalFn.getBody().front()) {
+    unsigned n = countOps(&op);
+    totalSize += n;
+    auto ifOp = dyn_cast<scf::IfOp>(&op);
+    if (!ifOp || ifOp.getNumResults() != 0 || !ifOp.getElseRegion().empty())
+      continue;
+    if (n > targetSize) {
+      targetSize = n;
+      target = ifOp;
+    }
+  }
+  if (!target)
+    return success();
+  Block *block = &target.getThenRegion().front();
+  Value storageArg = evalFn.getArgument(0);
+
+  //===--------------------------------------------------------------------===//
+  // Collect the top-level operations, their dependencies and their accesses.
+
+  std::vector<TopOp> ops;
+  DenseMap<Operation *, unsigned> topIndex;
+  for (auto &op : *block) {
+    if (op.hasTrait<OpTrait::IsTerminator>())
+      continue;
+    topIndex[&op] = ops.size();
+    ops.push_back(TopOp{&op});
+  }
+
+  llvm::MapVector<unsigned, Resource> resources; // by offset
+  std::vector<Resource *> resourceList;
+  DenseMap<unsigned, unsigned> resourceIds;
+  auto getResource = [&](Value handle) -> std::optional<unsigned> {
+    auto getOp = handle.getDefiningOp<StorageGetOp>();
+    if (!getOp || getOp.getStorage() != storageArg)
+      return {};
+    unsigned offset = getOp.getOffset();
+    auto [it, inserted] = resourceIds.try_emplace(offset, resourceIds.size());
+    if (inserted) {
+      Resource res;
+      res.offset = offset;
+      res.type = handle.getType();
+      res.isMemory = isa<MemoryType>(handle.getType());
+      resources.insert({offset, res});
+    }
+    return it->second;
+  };
+
+  bool failedAccess = false;
+  unsigned numNewReads = 0;
+  DenseMap<unsigned, SmallVector<Operation *, 2>> priorWrites;
+
+  for (unsigned i = 0, e = ops.size(); i != e; ++i) {
+    auto &top = ops[i];
+    bool hasEffect = false;
+    unsigned weight = 0;
+    llvm::SmallDenseSet<unsigned, 8> depSet;
+    top.op->walk<WalkOrder::PreOrder>([&](Operation *op) {
+      ++weight;
+      for (auto operand : op->getOperands()) {
+        auto *def = operand.getDefiningOp();
+        if (!def)
+          continue;
+        auto it = topIndex.find(def);
+        if (it != topIndex.end() && it->second != i)
+          if (depSet.insert(it->second).second)
+            top.deps.push_back(it->second);
+      }
+      auto access = [&](Value handle, bool isWrite) {
+        auto id = getResource(handle);
+        if (!id) {
+          if (!failedAccess)
+            op->emitError("partitioning: access to a state that is not a "
+                          "direct storage slot");
+          failedAccess = true;
+          return;
+        }
+        if (isWrite) {
+          top.writes.push_back(*id);
+          priorWrites[*id].push_back(op);
+          hasEffect = true;
+        } else {
+          top.reads.push_back(*id);
+          auto it = priorWrites.find(*id);
+          if (it != priorWrites.end() &&
+              llvm::any_of(it->second, [&](Operation *write) {
+                return !mutuallyExclusive(write, op);
+              }))
+            if (numNewReads++ < 5)
+              op->emitWarning("partitioning: read after write of the same "
+                              "state within the clocked block");
+        }
+      };
+      if (auto read = dyn_cast<StateReadOp>(op))
+        return access(read.getState(), false);
+      if (auto read = dyn_cast<MemoryReadOp>(op))
+        return access(read.getMemory(), false);
+      if (auto write = dyn_cast<StateWriteOp>(op))
+        return access(write.getState(), true);
+      if (auto write = dyn_cast<MemoryWriteOp>(op))
+        return access(write.getMemory(), true);
+      if (isa<scf::IfOp, scf::YieldOp>(op))
+        return;
+      if (auto call = dyn_cast<func::CallOp>(op)) {
+        auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee());
+        if (callee && isPureCallee(callee)) {
+          weight += calleeWeight(callee);
+          return;
+        }
+        top.isOpaque = true;
+        return;
+      }
+      if (op->getNumRegions() != 0 || !isPure(op))
+        top.isOpaque = true;
+    });
+    top.weight = weight;
+    top.isUnit = hasEffect || top.isOpaque;
+  }
+  if (failedAccess)
+    return failure();
+  if (numNewReads != 0)
+    return target.emitError("partitioning: ")
+           << numNewReads
+           << " reads follow a write of the same state within the clocked "
+              "block; this is not supported by the prototype";
+
+  resourceList.resize(resources.size());
+  for (auto &[offset, res] : resources)
+    resourceList[resourceIds[offset]] = &res;
+
+  //===--------------------------------------------------------------------===//
+  // Group units that must stay together: writers of the same state.
+
+  llvm::EquivalenceClasses<unsigned> groups;
+  std::vector<unsigned> unitList;
+  uint64_t totalWeight = 0;
+  for (unsigned i = 0, e = ops.size(); i != e; ++i) {
+    totalWeight += ops[i].weight;
+    if (!ops[i].isUnit)
+      continue;
+    unitList.push_back(i);
+    groups.insert(i);
+    for (auto id : ops[i].writes)
+      resourceList[id]->writerUnits.push_back(i);
+  }
+  for (auto *res : resourceList)
+    if (!res->isMemory)
+      for (auto unit : res->writerUnits)
+        groups.unionSets(res->writerUnits.front(), unit);
+
+  //===--------------------------------------------------------------------===//
+  // Assign unit groups to partitions. Greedy: a group goes to the partition
+  // for which it adds the least new (not yet replicated) work, among the
+  // partitions that stay below the balance cap.
+
+  std::vector<llvm::BitVector> member(numParts + 1,
+                                      llvm::BitVector(ops.size()));
+  std::vector<uint64_t> load(numParts + 1, 0);
+  std::vector<unsigned> stamp(ops.size(), 0);
+  unsigned epoch = 0;
+  SmallVector<unsigned, 64> worklist;
+
+  // Visit the ops in the cone of `roots` that are not yet in `part`, and
+  // return their weight. If `commit` is set they are added to the partition.
+  auto addCone = [&](ArrayRef<unsigned> roots, unsigned part, bool commit) {
+    ++epoch;
+    uint64_t added = 0;
+    worklist.assign(roots.begin(), roots.end());
+    while (!worklist.empty()) {
+      unsigned i = worklist.pop_back_val();
+      if (stamp[i] == epoch || member[part].test(i))
+        continue;
+      stamp[i] = epoch;
+      added += ops[i].weight;
+      if (commit)
+        member[part].set(i);
+      for (auto dep : ops[i].deps)
+        worklist.push_back(dep);
+    }
+    return added;
+  };
+
+  double cap = double(totalWeight) / numParts * (1.0 + balanceSlack / 100.0);
+  unsigned numGroups = 0;
+  SmallVector<unsigned, 8> roots;
+  for (auto unit : unitList) {
+    if (groups.getLeaderValue(unit) != unit &&
+        ops[groups.getLeaderValue(unit)].part != -1) {
+      ops[unit].part = ops[groups.getLeaderValue(unit)].part;
+      continue;
+    }
+    // First unit of its group (in program order): place the whole group.
+    ++numGroups;
+    roots.clear();
+    bool opaque = false;
+    for (auto member : groups.members(unit)) {
+      roots.push_back(member);
+      opaque |= ops[member].isOpaque;
+    }
+    unsigned best = serialPart;
+    if (!opaque) {
+      uint64_t bestInc = ~0ULL;
+      bool bestFits = false;
+      for (unsigned p = 0; p < numParts; ++p) {
+        uint64_t inc = addCone(roots, p, false);
+        bool fits = load[p] + inc <= cap;
+        bool better;
+        if (fits != bestFits)
+          better = fits;
+        else if (fits)
+          better = inc < bestInc || (inc == bestInc && load[p] < load[best]);
+        else
+          better = load[p] + inc < load[best] + bestInc;
+        if (best == serialPart || better) {
+          best = p;
+          bestInc = inc;
+          bestFits = fits;
+        }
+      }
+    }
+    load[best] += addCone(roots, best, true);
+    for (auto member : roots)
+      ops[member].part = best;
+    // The leader may not be the first unit in program order; remember the
+    // assignment on the leader as well.
+    ops[groups.getLeaderValue(unit)].part = best;
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Determine which resources are read and written by which partitions.
+
+  for (unsigned p = 0; p <= numParts; ++p) {
+    for (auto i : member[p].set_bits()) {
+      for (auto id : ops[i].reads)
+        resourceList[id]->readers |= 1ULL << p;
+      for (auto id : ops[i].writes)
+        resourceList[id]->writers |= 1ULL << p;
+    }
+  }
+
+  // Storage allocation for the new slots.
+  unsigned storageBytes = *modelOp.getStorageBytes();
+  auto allocBytes = [&](unsigned numBytes) {
+    storageBytes = llvm::alignToPowerOf2(
+        storageBytes, llvm::bit_ceil(std::min(numBytes, 16U)));
+    unsigned offset = storageBytes;
+    storageBytes += numBytes;
+    return offset;
+  };
+  auto alignCacheLine = [&]() {
+    // The model state starts 24 bytes into the allocation; keep groups of
+    // slots on separate 64 byte blocks relative to the state start.
+    storageBytes = llvm::alignTo(storageBytes, 64);
+  };
+
+  // Shadow slots, grouped by writing partition.
+  unsigned numShadowed = 0, shadowBytes = 0;
+  for (unsigned p = 0; p <= numParts; ++p) {
+    alignCacheLine();
+    for (auto *res : resourceList) {
+      if (res->isMemory || res->writers != (1ULL << p))
+        continue;
+      if ((res->readers & ~res->writers) == 0)
+        continue;
+      unsigned bytes = cast<StateType>(res->type).getByteWidth();
+      res->shadowOffset = allocBytes(bytes);
+      ++numShadowed;
+      shadowBytes += bytes;
+    }
+  }
+  for (auto *res : resourceList)
+    if (!res->isMemory && llvm::popcount(res->writers) > 1)
+      return target.emitError("partitioning: state written by two partitions");
+
+  //===--------------------------------------------------------------------===//
+  // Rewrite helpers.
+
+  OpBuilder builder(evalFn.getContext());
+  auto loc = target.getLoc();
+  auto i1 = builder.getI1Type();
+
+  struct DeferredWrite {
+    unsigned memOffset;
+    Type memType;
+    unsigned addrOffset, dataOffset, validOffset;
+    Type addrType, dataType;
+  };
+  std::vector<DeferredWrite> deferred;
+  // Memory write ops are numbered in program order so that the commit applies
+  // them in the original order regardless of the partition they ran in.
+  DenseMap<Operation *, unsigned> memWriteIndex;
+  for (auto &top : ops)
+    top.op->walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (auto write = dyn_cast<MemoryWriteOp>(op)) {
+        auto *res = resourceList[*getResource(write.getMemory())];
+        if (llvm::popcount(res->readers | res->writers) <= 1)
+          return;
+        memWriteIndex[op] = deferred.size();
+        DeferredWrite d;
+        d.memOffset = res->offset;
+        d.memType = res->type;
+        d.addrType = write.getAddress().getType();
+        d.dataType = write.getData().getType();
+        deferred.push_back(d);
+      }
+    });
+  for (unsigned p = 0; p <= numParts; ++p) {
+    alignCacheLine();
+    for (auto &top : ops) {
+      if (!top.isUnit || unsigned(top.part) != p)
+        continue;
+      top.op->walk<WalkOrder::PreOrder>([&](Operation *op) {
+        auto it = memWriteIndex.find(op);
+        if (it == memWriteIndex.end())
+          return;
+        auto &d = deferred[it->second];
+        d.dataOffset =
+            allocBytes(StateType::get(d.dataType).getByteWidth());
+        d.addrOffset =
+            allocBytes(StateType::get(d.addrType).getByteWidth());
+        d.validOffset = allocBytes(1);
+      });
+    }
+  }
+
+  auto getSlot = [&](OpBuilder &b, Value storage, unsigned offset,
+                     Type innerType) -> Value {
+    return StorageGetOp::create(b, loc, StateType::get(innerType), storage,
+                                b.getI32IntegerAttr(offset));
+  };
+
+  // Redirect the writes below `root` (a clone that lives in function with
+  // storage value `storage`) to shadow slots and deferred memory writes.
+  // `orig` is the corresponding original operation.
+  auto redirectWrites = [&](Operation *orig, Operation *root, Value storage) {
+    SmallVector<Operation *, 8> origWrites, newWrites;
+    orig->walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (isa<StateWriteOp, MemoryWriteOp>(op))
+        origWrites.push_back(op);
+    });
+    root->walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (isa<StateWriteOp, MemoryWriteOp>(op))
+        newWrites.push_back(op);
+    });
+    assert(origWrites.size() == newWrites.size());
+    for (unsigned i = 0, e = origWrites.size(); i != e; ++i) {
+      OpBuilder b(newWrites[i]);
+      if (auto write = dyn_cast<StateWriteOp>(origWrites[i])) {
+        auto *res = resourceList[*getResource(write.getState())];
+        if (!res->shadowOffset)
+          continue;
+        auto newWrite = cast<StateWriteOp>(newWrites[i]);
+        newWrite.getStateMutable().assign(
+            getSlot(b, storage, *res->shadowOffset,
+                    cast<StateType>(res->type).getType()));
+        continue;
+      }
+      auto it = memWriteIndex.find(origWrites[i]);
+      if (it == memWriteIndex.end())
+        continue;
+      auto &d = deferred[it->second];
+      auto newWrite = cast<MemoryWriteOp>(newWrites[i]);
+      StateWriteOp::create(b, loc,
+                           getSlot(b, storage, d.dataOffset, d.dataType),
+                           newWrite.getData());
+      StateWriteOp::create(b, loc,
+                           getSlot(b, storage, d.addrOffset, d.addrType),
+                           newWrite.getAddress());
+      StateWriteOp::create(b, loc, getSlot(b, storage, d.validOffset, i1),
+                           hw::ConstantOp::create(b, loc, APInt(1, 1)));
+      newWrite.erase();
+    }
+  };
+
+  //===--------------------------------------------------------------------===//
+  // Emit the partition functions.
+
+  alignCacheLine();
+  llvm::MapVector<Value, unsigned> spills; // live-in value -> slot offset
+  auto fnType = builder.getFunctionType({storageArg.getType()}, {});
+  SmallVector<func::FuncOp> partFns;
+  for (unsigned p = 0; p < numParts; ++p) {
+    builder.setInsertionPointAfter(evalFn);
+    auto fn = func::FuncOp::create(
+        builder, loc, (evalFn.getName() + "_part" + Twine(p)).str(), fnType);
+    partFns.push_back(fn);
+    auto *entry = fn.addEntryBlock();
+    Value newStorage = entry->getArgument(0);
+    OpBuilder b = OpBuilder::atBlockEnd(entry);
+    IRMapping mapping;
+    mapping.map(storageArg, newStorage);
+
+    // Materialize a value defined outside of the partitioned block.
+    std::function<Value(Value)> materialize = [&](Value value) -> Value {
+      if (auto mapped = mapping.lookupOrNull(value))
+        return mapped;
+      auto *def = value.getDefiningOp();
+      Value result;
+      if (def && (isa<StorageGetOp>(def) || matchPattern(def, m_Constant()))) {
+        for (auto operand : def->getOperands())
+          materialize(operand);
+        b.clone(*def, mapping);
+        return mapping.lookup(value);
+      }
+      // Pass the value through a spill slot.
+      auto stateType = StateType::get(value.getType());
+      auto it = spills.find(value);
+      if (it == spills.end())
+        it = spills.insert({value, allocBytes(stateType.getByteWidth())}).first;
+      result = StateReadOp::create(
+          b, loc, getSlot(b, newStorage, it->second, value.getType()));
+      mapping.map(value, result);
+      return result;
+    };
+
+    for (auto i : member[p].set_bits()) {
+      auto *op = ops[i].op;
+      if (ops[i].isUnit && unsigned(ops[i].part) != p)
+        continue;
+      op->walk([&](Operation *nested) {
+        for (auto operand : nested->getOperands()) {
+          if (mapping.contains(operand))
+            continue;
+          auto *def = operand.getDefiningOp();
+          // Values defined inside the partitioned block are either mapped
+          // already (top-level) or get mapped by the clone (nested).
+          if (def && block->getParentOp()->isAncestor(def))
+            continue;
+          materialize(operand);
+        }
+      });
+      auto *clone = b.clone(*op, mapping);
+      if (ops[i].isUnit)
+        redirectWrites(op, clone, newStorage);
+    }
+    func::ReturnOp::create(b, loc);
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Rewrite the eval function: spill, dispatch, serial residual, commit.
+
+  // Redirect writes of the serial residual and erase everything that has been
+  // moved into a partition.
+  for (auto &top : ops)
+    if (top.isUnit && unsigned(top.part) == serialPart)
+      redirectWrites(top.op, top.op, storageArg);
+  unsigned numSerialOps = 0;
+  for (unsigned i = ops.size(); i-- > 0;) {
+    auto &top = ops[i];
+    if (top.isUnit && unsigned(top.part) == serialPart) {
+      ++numSerialOps;
+      continue;
+    }
+    if (!top.isUnit && !top.op->use_empty()) {
+      ++numSerialOps;
+      continue;
+    }
+    top.op->erase();
+  }
+
+  builder.setInsertionPointToStart(block);
+  for (auto &[value, offset] : spills)
+    StateWriteOp::create(builder, loc,
+                         getSlot(builder, storageArg, offset, value.getType()),
+                         value);
+
+  auto declare = [&](StringRef name, FunctionType type) {
+    if (auto fn = symbolTable->lookup<func::FuncOp>(name))
+      return fn;
+    OpBuilder b(evalFn);
+    auto fn = func::FuncOp::create(b, loc, name, type);
+    fn.setPrivate();
+    symbolTable->insert(fn);
+    return fn;
+  };
+  auto i32 = builder.getI32Type();
+  auto spawnFn = declare(
+      "arcv_par_spawn",
+      builder.getFunctionType({storageArg.getType(), fnType, i32}, {}));
+  auto joinFn = declare("arcv_par_join",
+                        builder.getFunctionType({storageArg.getType()}, {}));
+  for (unsigned p = 1; p < numParts; ++p) {
+    auto fnPtr = func::ConstantOp::create(
+        builder, loc, fnType,
+        FlatSymbolRefAttr::get(partFns[p].getSymNameAttr()));
+    auto index = arith::ConstantOp::create(
+        builder, loc, builder.getI32IntegerAttr(p));
+    func::CallOp::create(builder, loc, spawnFn,
+                         ValueRange{storageArg, fnPtr, index});
+  }
+  func::CallOp::create(builder, loc, partFns[0], ValueRange{storageArg});
+  if (numParts > 1)
+    func::CallOp::create(builder, loc, joinFn, ValueRange{storageArg});
+
+  // Commit at the end of the block.
+  if (!block->empty() && block->back().hasTrait<OpTrait::IsTerminator>())
+    builder.setInsertionPoint(&block->back());
+  else
+    builder.setInsertionPointToEnd(block);
+  for (auto *res : resourceList) {
+    if (!res->shadowOffset)
+      continue;
+    auto inner = cast<StateType>(res->type).getType();
+    auto value = StateReadOp::create(
+        builder, loc, getSlot(builder, storageArg, *res->shadowOffset, inner));
+    StateWriteOp::create(builder, loc,
+                         getSlot(builder, storageArg, res->offset, inner),
+                         value);
+  }
+  for (auto &d : deferred) {
+    auto validSlot = getSlot(builder, storageArg, d.validOffset, i1);
+    auto valid = StateReadOp::create(builder, loc, validSlot);
+    auto ifOp = scf::IfOp::create(builder, loc, valid, false);
+    OpBuilder b = ifOp.getThenBodyBuilder();
+    auto addr = StateReadOp::create(
+        b, loc, getSlot(b, storageArg, d.addrOffset, d.addrType));
+    auto data = StateReadOp::create(
+        b, loc, getSlot(b, storageArg, d.dataOffset, d.dataType));
+    auto mem = StorageGetOp::create(b, loc, d.memType, storageArg,
+                                    b.getI32IntegerAttr(d.memOffset));
+    MemoryWriteOp::create(b, loc, mem, addr, data);
+    StateWriteOp::create(b, loc, validSlot,
+                         hw::ConstantOp::create(b, loc, APInt(1, 0)));
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Keep shadow slots equal to their state outside of the partitioned block:
+  // every other write to a shadowed state also writes the shadow.
+
+  DenseMap<unsigned, Resource *> shadowed;
+  for (auto *res : resourceList)
+    if (res->shadowOffset)
+      shadowed[res->offset] = res;
+  SmallVector<StateWriteOp> outsideWrites;
+  llvm::SmallPtrSet<Operation *, 8> partFnSet;
+  for (auto fn : partFns)
+    partFnSet.insert(fn);
+  for (auto &fnOp : *getOperation().getBody()) {
+    if (partFnSet.contains(&fnOp))
+      continue;
+    fnOp.walk([&](StateWriteOp write) {
+      if (target->isAncestor(write))
+        return;
+      auto getOp = write.getState().getDefiningOp<StorageGetOp>();
+      if (getOp && shadowed.count(getOp.getOffset()))
+        outsideWrites.push_back(write);
+    });
+  }
+  for (auto write : outsideWrites) {
+    auto getOp = write.getState().getDefiningOp<StorageGetOp>();
+    auto *res = shadowed[getOp.getOffset()];
+    OpBuilder b(write);
+    StateWriteOp::create(b, write.getLoc(),
+                         getSlot(b, getOp.getStorage(), *res->shadowOffset,
+                                 cast<StateType>(res->type).getType()),
+                         write.getValue());
+  }
+
+  alignCacheLine();
+  modelOp.setStorageBytes(storageBytes);
+
+  //===--------------------------------------------------------------------===//
+  // Report.
+
+  uint64_t sumLoad = 0, maxLoad = 0;
+  for (unsigned p = 0; p < numParts; ++p) {
+    sumLoad += load[p];
+    maxLoad = std::max(maxLoad, load[p]);
+  }
+  os << "[arc-partition-eval] model " << modelOp.getName() << ": eval "
+     << totalSize << " ops, partitioned block " << targetSize << " ops ("
+     << ops.size() << " top-level, " << unitList.size() << " units in "
+     << numGroups << " groups), weight " << totalWeight << "\n";
+  os << "[arc-partition-eval]   partitions " << numParts << ": loads";
+  for (unsigned p = 0; p < numParts; ++p)
+    os << " " << load[p];
+  os << "; serial residual " << load[serialPart] << " (" << numSerialOps
+     << " top-level ops)\n";
+  os << "[arc-partition-eval]   replication "
+     << llvm::format("%.1f%%", 100.0 * (double(sumLoad + load[serialPart]) /
+                                        double(totalWeight) -
+                                        1.0))
+     << ", heaviest/ideal "
+     << llvm::format("%.2f", double(maxLoad) * numParts / double(totalWeight))
+     << ", shadowed states " << numShadowed << " (" << shadowBytes
+     << " bytes), deferred memory writes " << deferred.size()
+     << ", spilled live-ins " << spills.size() << ", outside writes mirrored "
+     << outsideWrites.size() << ", storage " << *modelOp.getStorageBytes()
+     << " bytes\n";
+  return success();
+}

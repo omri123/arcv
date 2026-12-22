@@ -138,6 +138,14 @@ void circt::populateArcStateAllocationPipeline(
     pm.nest<arc::ModelOp>().addPass(arc::createAllocateState(allocStateOpts));
   }
   pm.addPass(arc::createExtractModelFunctions());
+  if (options.evalPartitions != 0) {
+    pm.addPass(createCSEPass());
+    pm.addPass(arc::createArcCanonicalizer());
+    arc::PartitionEvalOptions partitionOpts;
+    partitionOpts.numPartitions = options.evalPartitions;
+    partitionOpts.balanceSlack = options.evalPartitionSlack;
+    pm.addPass(arc::createPartitionEval(partitionOpts));
+  }
   if (options.splitFuncsThreshold.getNumOccurrences()) {
     pm.addPass(arc::createSplitFuncs({options.splitFuncsThreshold}));
   }
