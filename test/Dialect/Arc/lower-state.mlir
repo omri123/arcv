@@ -1055,3 +1055,78 @@ hw.module @CoroutineReadsOldCoroutineResult(in %clock: !seq.clock, in %a: i42, o
   arc.coroutine.instance @DummyCoroutine(%2) sensitive [false] : (i42) -> i42
   hw.output %0 : i42
 }
+
+// A coroutine argument that combines a state updating together with the
+// divided clock and a state clocked by the divided clock reads each in its own
+// phase: the new value of the former and the old value of the latter. This
+// corresponds to `wire mix = q0 + q1; always @(posedge div) $display(mix)`.
+// CHECK-LABEL: arc.model @CoroutineSamplesMixedCone
+hw.module @CoroutineSamplesMixedCone(in %clock: !seq.clock, in %a: i42) {
+  // CHECK-DAG: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
+  // CHECK-DAG: [[DIV:%.+]] = arc.alloc_state %arg0 {name = "div"}
+  // CHECK-DAG: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
+  // CHECK:      arc.call @IdI42Arc
+  // CHECK-NEXT: arc.state_write [[Q0]]
+  // CHECK:      [[NEW_Q0:%.+]] = arc.state_read [[Q0]] : <i42>
+  // CHECK-NEXT: [[OLD_Q1:%.+]] = arc.state_read [[Q1]] : <i42>
+  // CHECK-NEXT: [[MIX:%.+]] = comb.add [[NEW_Q0]], [[OLD_Q1]] : i42
+  // CHECK-NEXT: [[A:%.+]] = arc.state_read %in_a : <i42>
+  // CHECK-NEXT: [[OLD_Q1_2:%.+]] = arc.state_read [[Q1]] : <i42>
+  // CHECK-NEXT: [[MIX2:%.+]] = comb.xor [[MIX]], [[A]], [[OLD_Q1_2]] : i42
+  // CHECK:      arc.coroutine.call @SampleCoroutine3({{%.+}}, {{%.+}}, {{%.+}}, [[MIX]], [[MIX2]])
+  // CHECK:      arc.call @IdI42Arc
+  // CHECK-NEXT: arc.state_write [[Q1]]
+  %q0 = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q0"]} : (i42) -> i42
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %q1 = arc.state @IdI42Arc(%a) clock %divClock latency 1 {names = ["q1"]} : (i42) -> i42
+  %mix = comb.add %q0, %q1 : i42
+  %mix2 = comb.xor %mix, %a, %q1 : i42
+  arc.coroutine.instance @SampleCoroutine3(%div, %mix, %mix2) sensitive [true, false, false] : (i1, i42, i42) -> ()
+}
+
+arc.define @IdI1Arc(%arg0: i1) -> i1 {
+  arc.output %arg0 : i1
+}
+
+// Known limit: the update rank of a clock is the maximum over its fan-in, not
+// the rank at which it changes first. A gated clock `clk & en`, with `en` a
+// state, has rank 1 although it rises together with `clk`, so a coroutine
+// resumed by it reads states on `clk` in the New phase, like before the phases
+// were distinguished. Verilator reads their old value.
+// CHECK-LABEL: arc.model @CoroutineOnGatedClock
+hw.module @CoroutineOnGatedClock(in %clock: !seq.clock, in %a: i42, in %en_in: i1) {
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK:      arc.call @IdI42Arc
+  // CHECK-NEXT: arc.state_write [[Q]]
+  // CHECK:      [[NEW_Q:%.+]] = arc.state_read [[Q]] : <i42>
+  // CHECK:      arc.coroutine.call @SampleCoroutine2({{%.+}}, {{%.+}}, {{%.+}}, [[NEW_Q]])
+  %clk = seq.from_clock %clock
+  %en = arc.state @IdI1Arc(%en_in) clock %clock latency 1 {names = ["en"]} : (i1) -> i1
+  %gclk = comb.and %clk, %en : i1
+  %gclk42 = comb.replicate %gclk : (i1) -> i42
+  %q = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q"]} : (i42) -> i42
+  arc.coroutine.instance @SampleCoroutine2(%gclk42, %q) sensitive [true, false] : (i42, i42) -> ()
+}
+
+// Known limit: a coroutine sensitive to several events is resumed at the
+// highest rank among them. `always @(posedge clk or posedge div)`, with `div` a
+// state on `clk`, reads the states on `clk` in the New phase also when it is
+// resumed by `clk` alone. Verilator reads their old value at such edges.
+// CHECK-LABEL: arc.model @CoroutineOnTwoEvents
+hw.module @CoroutineOnTwoEvents(in %clock: !seq.clock, in %a: i42) {
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK:      arc.call @IdI42Arc
+  // CHECK-NEXT: arc.state_write [[Q]]
+  // CHECK:      [[NEW_Q:%.+]] = arc.state_read [[Q]] : <i42>
+  // CHECK:      arc.coroutine.call @SampleCoroutine4({{%.+}}, {{%.+}}, {{%.+}}, {{%.+}}, [[NEW_Q]])
+  %clk = seq.from_clock %clock
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %q = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q"]} : (i42) -> i42
+  arc.coroutine.instance @SampleCoroutine4(%clk, %div, %q) sensitive [true, true, false] : (i1, i1, i42) -> ()
+}
+arc.coroutine.define @SampleCoroutine4(%arg0: i1, %arg1: i1, %arg2: i42) -> (i3, i64) {
+  %mask = hw.constant 1 : i3
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i3, i64
+}

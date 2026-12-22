@@ -8,22 +8,24 @@
 //   always_ff @(posedge clk) div <= ~div;
 //   always_ff @(posedge div) cnt <= cnt + 1;
 //   always @(posedge clk) $display("clk: cyc=%0d next=%0d", cyc, cyc + 1);
-//   always @(posedge div) $display("div: cyc=%0d cnt=%0d", cyc, cnt);
+//   wire [7:0] mix = cyc + cnt;
+//   always @(posedge div) $display("div: cyc=%0d cnt=%0d mix=%0d", cyc, cnt, mix);
 //
 // The process on `clk` runs before the registers on `clk` change, and prints
 // the values from before the clock edge. The process on `div` is resumed by the
 // update of the register `div`: it sees the new value of `cyc`, which updates
 // together with `div`, and the old value of `cnt`, which is clocked by `div`.
-// It prints after the process on `clk`.
+// It prints after the process on `clk`. The value `mix` is computed from both
+// registers, and combines the new value of `cyc` with the old value of `cnt`.
 
 // CHECK:      clk: cyc=0 next=1
-// CHECK-NEXT: div: cyc=1 cnt=0
+// CHECK-NEXT: div: cyc=1 cnt=0 mix=1
 // CHECK-NEXT: clk: cyc=1 next=2
 // CHECK-NEXT: clk: cyc=2 next=3
-// CHECK-NEXT: div: cyc=3 cnt=1
+// CHECK-NEXT: div: cyc=3 cnt=1 mix=4
 // CHECK-NEXT: clk: cyc=3 next=4
 // CHECK-NEXT: clk: cyc=4 next=5
-// CHECK-NEXT: div: cyc=5 cnt=2
+// CHECK-NEXT: div: cyc=5 cnt=2 mix=7
 // CHECK-NEXT: clk: cyc=5 next=6
 // CHECK-NOT:  {{.+}}
 
@@ -35,6 +37,7 @@ hw.module @top(in %clk : i1) {
   %div_cyc = sim.fmt.literal "div: cyc="
   %next = sim.fmt.literal " next="
   %cnt = sim.fmt.literal " cnt="
+  %mix_lit = sim.fmt.literal " mix="
 
   %clock = seq.to_clock %clk
   %cyc_next = comb.add %cyc, %c1_i8 : i8
@@ -44,6 +47,7 @@ hw.module @top(in %clk : i1) {
   %div_clock = seq.to_clock %div
   %cnt_next = comb.add %cnt_q, %c1_i8 : i8
   %cnt_q = seq.compreg %cnt_next, %div_clock : i8
+  %mix = comb.add %cyc, %cnt_q : i8
 
   // Listed first, but resumed later than the process below.
   llhd.process {
@@ -57,7 +61,8 @@ hw.module @top(in %clk : i1) {
   ^print:
     %0 = sim.fmt.dec %cyc specifierWidth 0 : i8
     %1 = sim.fmt.dec %cnt_q specifierWidth 0 : i8
-    %2 = sim.fmt.concat (%div_cyc, %0, %cnt, %1, %nl)
+    %3 = sim.fmt.dec %mix specifierWidth 0 : i8
+    %2 = sim.fmt.concat (%div_cyc, %0, %cnt, %1, %mix_lit, %3, %nl)
     sim.proc.print %2
     cf.br ^wait
   }

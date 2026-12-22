@@ -125,6 +125,8 @@ struct OpLowering {
   Value lowerValue(seq::FromImmutableOp op, OpResult result, Phase phase);
   Value lowerValue(llhd::SignalOp op, OpResult result, Phase phase);
   Value lowerValue(llhd::ProbeOp op, OpResult result, Phase phase);
+  Value lowerSampledValue(Value value, unsigned wakeRank,
+                          DenseMap<Value, Value> &mixedValues);
 
   void addPending(Value value, Phase phase);
   void addPending(Operation *op, Phase phase);
@@ -184,6 +186,9 @@ struct ModuleLowering {
 
   /// The update ranks computed so far. See `getUpdateRank`.
   DenseMap<Value, unsigned> updateRanks;
+  /// The sample phases computed so far, for a value and the wake rank of the
+  /// coroutine reading it. See `getSamplePhases`.
+  DenseMap<std::pair<Value, unsigned>, unsigned> samplePhases;
 
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable)
       : moduleOp(moduleOp), builder(moduleOp), allocBuilder(moduleOp),
@@ -195,6 +200,7 @@ struct ModuleLowering {
   Value detectPosedge(Value clock);
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
+  unsigned getSamplePhases(Value value, unsigned wakeRank);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -523,6 +529,93 @@ unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
     if (sensitive)
       rank = std::max(rank, getUpdateRank(arg));
   return rank;
+}
+
+/// Flags returned by `getSamplePhases`.
+enum SamplePhase : unsigned {
+  /// The value depends on a leaf that a coroutine reads in the New phase.
+  SampleNew = 1,
+  /// The value depends on a leaf that a coroutine reads in the Old phase.
+  SampleOld = 2,
+  /// The value depends on both kinds of leaves through an op that cannot be
+  /// recomputed from leaves read in different phases.
+  SampleOpaque = 4,
+};
+
+/// Whether `op` is a leaf of the values a coroutine samples: an op whose result
+/// is read from storage and therefore has a distinct Old and New value.
+static bool isSampleLeaf(Operation *op) {
+  if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+    return bool(dpiOp.getClock());
+  return isa<StateOp, MemoryReadPortOp, CoroutineInstanceOp, llhd::ProbeOp,
+             llhd::SignalOp>(op);
+}
+
+/// Whether `op` produces the same value in all phases.
+static bool isPhaseInvariant(Operation *op) {
+  return isa<InstanceOp, seq::InitialOp>(op);
+}
+
+/// Whether a coroutine argument computed by `op` can be recomputed from
+/// operands that were read in different phases.
+static bool isRecomputable(Operation *op) {
+  return op->getNumRegions() == 0 && mlir::isMemoryEffectFree(op) &&
+         !isSampleLeaf(op) && !isPhaseInvariant(op);
+}
+
+/// Determine in which phases a coroutine resumed at `wakeRank` reads the
+/// leaves of the fan-in cone of `value`. A leaf is read in the Old phase if its
+/// update rank is higher than `wakeRank`, and in the New phase otherwise.
+/// Module inputs, instance outputs and initial values read the same in all
+/// phases and do not count, and neither do coroutine results and signal probes
+/// that are not read in the Old phase. Returns a combination of `SamplePhase`
+/// flags.
+unsigned ModuleLowering::getSamplePhases(Value value, unsigned wakeRank) {
+  auto getOperands = [](Value value) -> ValueRange {
+    auto *op = value.getDefiningOp();
+    if (!op || isSampleLeaf(op) || isPhaseInvariant(op))
+      return {};
+    return op->getOperands();
+  };
+
+  // Do a post-order traversal with an explicit stack, since chains of
+  // combinational logic can be deep.
+  SmallVector<std::pair<Value, bool>> worklist;
+  worklist.push_back({value, false});
+  while (!worklist.empty()) {
+    auto [current, visited] = worklist.pop_back_val();
+    if (!visited) {
+      // Insert a preliminary empty set, which is what cycles observe.
+      if (!samplePhases.insert({{current, wakeRank}, 0}).second)
+        continue;
+      worklist.push_back({current, true});
+      for (auto operand : getOperands(current))
+        if (!samplePhases.contains({operand, wakeRank}))
+          worklist.push_back({operand, false});
+      continue;
+    }
+    unsigned phases = 0;
+    auto *op = current.getDefiningOp();
+    if (op && isSampleLeaf(op)) {
+      // Results of coroutines and probes of signals that settle no later than
+      // the wake-up event do not count as New leaves: they are read in the
+      // phase of the rest of the cone, or in the New phase if the cone is
+      // mixed. A coroutine that reads its own result through logic on a state
+      // that settles later thus keeps reading the old value of its result,
+      // which avoids a combinational loop through the coroutine.
+      if (getUpdateRank(current) > wakeRank)
+        phases = SampleOld;
+      else if (!isa<CoroutineInstanceOp, llhd::ProbeOp, llhd::SignalOp>(op))
+        phases = SampleNew;
+    } else {
+      for (auto operand : getOperands(current))
+        phases |= samplePhases.lookup({operand, wakeRank});
+      if ((phases & SampleNew) && (phases & SampleOld) && !isRecomputable(op))
+        phases |= SampleOpaque;
+    }
+    samplePhases[{current, wakeRank}] = phases;
+  }
+  return samplePhases.lookup({value, wakeRank});
 }
 
 /// Get the builder appropriate for the given phase.
@@ -1028,14 +1121,21 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   // the time the coroutine is resumed and are sampled in the New phase. A
   // coroutine without sensitivities is resumed by the passage of time only and
   // is treated like one that is sensitive to the module inputs.
+  //
+  // The phase is chosen for each leaf of an argument's fan-in cone, not for the
+  // argument as a whole: an argument computed from a state element that settles
+  // later and from one that settles together with the wake-up event combines
+  // the old value of the former with the new value of the latter. See
+  // `lowerSampledValue`.
   unsigned wakeRank = module.getWakeRank(op);
+  DenseMap<Value, Value> mixedValues;
   SmallVector<Value> inputs;
   for (auto [input, sensitive] :
        llvm::zip(op.getArgs(), op.getSensitivityMask())) {
-    auto inputPhase = Phase::New;
-    if (!sensitive && module.getUpdateRank(input) > wakeRank)
-      inputPhase = Phase::Old;
-    inputs.push_back(lowerValue(input, inputPhase));
+    if (sensitive)
+      inputs.push_back(lowerValue(input, Phase::New));
+    else
+      inputs.push_back(lowerSampledValue(input, wakeRank, mixedValues));
   }
   if (initial)
     return success();
@@ -1688,6 +1788,47 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   if (!state)
     return {};
   return StateReadOp::create(module.getBuilder(phase), result.getLoc(), state);
+}
+
+/// Lower a value read by a coroutine that is resumed at update rank
+/// `wakeRank`. Each leaf of the value's fan-in cone is read in the Old phase if
+/// it settles later than the wake-up event, and in the New phase otherwise (see
+/// `ModuleLowering::getSamplePhases`). Values whose leaves are all read in the
+/// same phase are lowered in that phase. Combinational ops that mix leaves of
+/// both phases are cloned with operands lowered accordingly; the clones are
+/// recorded in `mixedValues`, which is local to one coroutine instance. If a
+/// mixed cone passes through an op that cannot be cloned this way, the value is
+/// read in the New phase as a whole, which is the behavior for all arguments
+/// before the phases were distinguished.
+Value OpLowering::lowerSampledValue(Value value, unsigned wakeRank,
+                                    DenseMap<Value, Value> &mixedValues) {
+  unsigned phases = module.getSamplePhases(value, wakeRank);
+  if (phases & SampleOpaque || !(phases & SampleOld))
+    return lowerValue(value, Phase::New);
+  if (!(phases & SampleNew))
+    return lowerValue(value, Phase::Old);
+
+  // The value mixes leaves of both phases. It is computed by a recomputable op
+  // since leaves and phase invariant values never have both flags set.
+  if (auto lowered = mixedValues.lookup(value))
+    return lowered;
+  auto *op = value.getDefiningOp();
+  assert(op && isRecomputable(op));
+  IRMapping mapping;
+  bool anyFailed = false;
+  for (auto operand : op->getOperands()) {
+    auto lowered = lowerSampledValue(operand, wakeRank, mixedValues);
+    if (!lowered)
+      anyFailed = true;
+    mapping.map(operand, lowered);
+  }
+  if (initial || anyFailed)
+    return {};
+  auto *clonedOp = module.builder.clone(*op, mapping);
+  for (auto [result, clonedResult] :
+       llvm::zip(op->getResults(), clonedOp->getResults()))
+    mixedValues[result] = clonedResult;
+  return mixedValues.lookup(value);
 }
 
 // NOLINTEND(misc-no-recursion)
