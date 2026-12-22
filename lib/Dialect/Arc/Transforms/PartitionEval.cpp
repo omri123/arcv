@@ -152,7 +152,7 @@ static bool mutuallyExclusive(Operation *a, Operation *b) {
        region = region->getParentOp()->getParentRegion()) {
     auto it = chain.find(region->getParentOp());
     if (it != chain.end())
-      return it->second != region;
+      return it->second != region && isa<scf::IfOp>(region->getParentOp());
     if (!region->getParentOp()->getBlock())
       break;
   }
@@ -326,6 +326,9 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
                                            func::FuncOp evalFn) {
   unsigned numParts = numPartitions;
   unsigned serialPart = numParts; // index of the serial residual
+  if (modelOp.getTraceTapsAttr())
+    return modelOp.emitError("partitioning: tracing is not supported together "
+                             "with threads");
   auto &os = llvm::errs();
 
   //===--------------------------------------------------------------------===//
@@ -475,7 +478,7 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     return it->second;
   };
 
-  bool failedAccess = false;
+  bool failedAccess = false, unsupported = false;
   unsigned numNewReads = 0;
   DenseMap<unsigned, SmallVector<Operation *, 2>> priorWrites;
 
@@ -537,11 +540,39 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
           return;
         }
         top.isOpaque = true;
+      } else if (op->getNumRegions() != 0 || !isPure(op)) {
+        top.isOpaque = true;
+      } else {
         return;
       }
-      if (op->getNumRegions() != 0 || !isPure(op))
-        top.isOpaque = true;
+      // A serial operation that can reach the model state through a handle
+      // has accesses this analysis does not see.
+      for (auto type : op->getOperandTypes())
+        if (isa<StorageType, StateType, MemoryType, ContextType>(type) &&
+            !unsupported) {
+          op->emitError("partitioning: operation with side effects takes a "
+                        "state or storage handle");
+          unsupported = true;
+        }
     });
+    // Values that come from outside of the region are passed through spill
+    // slots, which need a type with a known bit width.
+    top.op->walk([&](Operation *op) {
+      for (auto operand : op->getOperands()) {
+        auto *def = operand.getDefiningOp();
+        if (!def || inRegion(def) || isa<StorageGetOp>(def) ||
+            matchPattern(def, m_Constant()))
+          continue;
+        if (!computeLLVMBitWidth(operand.getType()) && !unsupported) {
+          op->emitError("partitioning: value of type ")
+              << operand.getType() << " crosses into the clock block";
+          unsupported = true;
+        }
+      }
+    });
+    // A unit whose results are used elsewhere cannot be moved on its own.
+    if (hasEffect && top.op->getNumResults() != 0)
+      top.isOpaque = true;
     // An operation that uses the result of a serial operation (for example
     // the state that stores the result of a DPI call) has to stay serial too.
     for (auto dep : top.deps)
@@ -550,7 +581,7 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     top.weight = weight;
     top.isUnit = hasEffect || top.isOpaque;
   }
-  if (failedAccess)
+  if (failedAccess || unsupported)
     return failure();
   if (numNewReads != 0)
     return target.emitError("partitioning: ")
@@ -665,8 +696,8 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
   unsigned numGroups = 0;
   SmallVector<unsigned, 8> roots;
   for (auto unit : unitList) {
-    if (groups.getLeaderValue(unit) != unit &&
-        ops[groups.getLeaderValue(unit)].part != -1) {
+    // The leader of a group carries the group's partition once it is placed.
+    if (ops[groups.getLeaderValue(unit)].part != -1) {
       ops[unit].part = ops[groups.getLeaderValue(unit)].part;
       continue;
     }
@@ -1119,13 +1150,14 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     if (res->shadowOffset)
       shadowed[res->offset] = res;
   SmallVector<StateWriteOp> outsideWrites;
-  llvm::SmallPtrSet<Operation *, 8> partFnSet;
-  for (auto fn : partFns)
-    partFnSet.insert(fn);
-  for (auto &fnOp : *getOperation().getBody()) {
-    if (partFnSet.contains(&fnOp))
-      continue;
-    fnOp.walk([&](StateWriteOp write) {
+  // Only this model's functions refer to this model's storage layout.
+  SmallVector<Operation *, 4> modelFns = {evalFn.getOperation()};
+  for (auto ref : {modelOp.getInitialFnAttr(), modelOp.getFinalFnAttr()})
+    if (ref)
+      if (auto fn = symbolTable->lookup<func::FuncOp>(ref.getValue()))
+        modelFns.push_back(fn);
+  for (auto *fnOp : modelFns) {
+    fnOp->walk([&](StateWriteOp write) {
       // Writes that remain in the region (the serial residual) have been
       // redirected already and do not refer to a shadowed state any more.
       auto getOp = write.getState().getDefiningOp<StorageGetOp>();
@@ -1145,11 +1177,14 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
 
   // Apply the relocation to every access in the module and to the layout
   // recorded in the model.
-  getOperation()->walk([&](StorageGetOp getOp) {
-    auto it = relocation.find(getOp.getOffset());
-    if (it != relocation.end() && !isa<MemoryType>(getOp.getType()))
-      getOp.setOffset(it->second);
-  });
+  for (auto fn : partFns)
+    modelFns.push_back(fn);
+  for (auto *fnOp : modelFns)
+    fnOp->walk([&](StorageGetOp getOp) {
+      auto it = relocation.find(getOp.getOffset());
+      if (it != relocation.end() && !isa<MemoryType>(getOp.getType()))
+        getOp.setOffset(it->second);
+    });
   for (auto &op : modelOp.getBodyBlock()) {
     if (isa<AllocMemoryOp>(op))
       continue;
