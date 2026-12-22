@@ -32,6 +32,7 @@
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/HW/HWTypes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -125,13 +126,17 @@ static bool mutuallyExclusive(Operation *a, Operation *b) {
 }
 
 /// A rough estimate of the cost of an operation: one unit per 64 bits of
-/// result (or operand, for operations without results).
+/// result (or operand, for operations without results). Arrays are built and
+/// indexed in memory, element by element.
 static unsigned opWeight(Operation *op) {
-  if (isa<StorageGetOp, scf::YieldOp>(op) || op->hasTrait<OpTrait::ConstantLike>())
+  if (isa<StorageGetOp, scf::YieldOp>(op) ||
+      op->hasTrait<OpTrait::ConstantLike>())
     return 0;
   auto words = [](Type type) -> unsigned {
     if (auto intType = dyn_cast<IntegerType>(type))
       return (intType.getWidth() + 63) / 64;
+    if (auto arrayType = dyn_cast<hw::ArrayType>(type))
+      return arrayType.getNumElements() + 1;
     if (auto width = computeLLVMBitWidth(type))
       return (*width + 63) / 64;
     return 1;
@@ -145,6 +150,8 @@ static unsigned opWeight(Operation *op) {
         weight += words(type);
   if (isa<StateReadOp, StateWriteOp, MemoryReadOp, MemoryWriteOp>(op))
     weight += 1;
+  if (isa<hw::ArrayGetOp>(op))
+    weight += 2;
   return std::max(weight, 1U);
 }
 
