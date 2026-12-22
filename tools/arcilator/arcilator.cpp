@@ -198,6 +198,44 @@ static llvm::cl::opt<unsigned> splitFuncsThreshold(
         "Split large MLIR functions that occur above the given size threshold"),
     llvm::cl::ValueOptional, llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> evalThreads(
+    "threads",
+    llvm::cl::desc("Split the clocked part of eval into this many partitions "
+                   "that run on separate threads (prototype; needs the arcv "
+                   "threads runtime)"),
+    llvm::cl::init(0), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<unsigned> evalThreadsSlack(
+    "threads-balance-slack",
+    llvm::cl::desc("Allowed partition imbalance in percent"),
+    llvm::cl::init(5), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> evalThreadsDump(
+    "threads-dump-graph",
+    llvm::cl::desc("Write the partitioning graph to this file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<std::string> evalThreadsAssignment(
+    "threads-assignment",
+    llvm::cl::desc("Read the unit to partition assignment from this file"),
+    llvm::cl::init(""), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<unsigned> evalThreadsMinSpeedup(
+    "threads-min-speedup",
+    llvm::cl::desc("Leave a model serial if the predicted speedup of its "
+                   "clocked logic (in percent) is below this value"),
+    llvm::cl::init(130), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> evalThreadsFuse(
+    "threads-fuse-blocks",
+    llvm::cl::desc("Partition all clock blocks of eval as one region"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> evalThreadsRelocate(
+    "threads-relocate-states",
+    llvm::cl::desc("Move states into per-partition regions of the storage"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> asyncResetsAsSync(
     "async-resets-as-sync",
     llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
@@ -329,6 +367,13 @@ static void bindExecutionEngineSymbol(llvm::orc::SymbolMap &symbolMap,
                                   llvm::JITSymbolFlags::Exported};
 }
 
+// arcv: thread runtime entry points (arcv/threads/arcv_threads.cpp).
+extern "C" {
+void arcv_par_spawn(void *storage, void (*fn)(void *), uint32_t index);
+void arcv_par_join(void *storage);
+void arcv_par_copy(void *storage, uint32_t dst, uint32_t src, uint32_t size);
+}
+
 static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
   auto &runtimeCallbacks = runtime::getArcRuntimeAPICallbacks();
   executionEngine.registerSymbols([&](llvm::orc::MangleAndInterner interner) {
@@ -364,6 +409,12 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameSwapTraceBuffer,
                               runtimeCallbacks.fnSwapTraceBuffer);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_spawn",
+                              &arcv_par_spawn);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_join",
+                              &arcv_par_join);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_copy",
+                              &arcv_par_copy);
     return symbolMap;
   });
 }
@@ -429,6 +480,13 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
 
   ArcStateAllocationOptions allocationOpt;
   allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
+  allocationOpt.evalPartitions = evalThreads;
+  allocationOpt.evalPartitionSlack = evalThreadsSlack;
+  allocationOpt.evalPartitionDump = evalThreadsDump;
+  allocationOpt.evalPartitionAssignment = evalThreadsAssignment;
+  allocationOpt.evalPartitionRelocate = evalThreadsRelocate;
+  allocationOpt.evalPartitionFuse = evalThreadsFuse;
+  allocationOpt.evalPartitionMinSpeedup = evalThreadsMinSpeedup;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }
