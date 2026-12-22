@@ -522,9 +522,13 @@ static bool isDeclaredIn(const Symbol &symbol, const SubroutineSymbol &func) {
 Summary CasePlanner::analyzeCall(const CallExpression &call) {
   Summary effects;
   if (call.isSystemCall()) {
+    // Only system subroutines and built-in methods on the explicit list of
+    // pure ones (shared with the side-effect analysis) are followed. Anything
+    // else may write storage the analysis does not see: `$random(seed)`
+    // writes `seed`, `q.push_back(x)` or `a.sort()` modify their receiver.
     const auto &info =
         std::get<CallExpression::SystemCallInfo>(call.subroutine);
-    if (info.subroutine->hasOutputArgs)
+    if (!Context::isPureSystemSubroutine(*info.subroutine))
       effects.inexact = true;
     return effects;
   }

@@ -854,3 +854,86 @@ module LaterItemWrite(input logic [1:0] s, input logic [3:0] i,
     endcase
   end
 endmodule
+
+// -----
+
+// System calls and built-in methods are followed only if they are on the
+// explicit list of pure ones that the side-effect analysis uses. `$random`
+// with a seed writes the seed, and array and queue methods may modify their
+// receiver (here `push_back`; `sort` and the like are not lowered yet): such
+// an item keeps the priority chain.
+// CHECK-LABEL: func.func private @RandomSeed(
+function automatic int RandomSeed(logic [1:0] x);
+  int seed, y;
+  seed = 5;
+  y = 0;
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  // CHECK-NOT: moore.or
+  // CHECK: return
+  unique case (x)
+    2'd0: void'($random(seed));
+    2'd1: y = seed;
+  endcase
+  return y;
+endfunction
+
+// CHECK-LABEL: func.func private @RandomSeedAssigned(
+function automatic int RandomSeedAssigned(logic [1:0] x);
+  int seed, y;
+  seed = 5;
+  y = 0;
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  // CHECK-NOT: moore.or
+  // CHECK: return
+  unique case (x)
+    2'd0: y = $urandom(seed);
+    2'd1: y = seed;
+  endcase
+  return y;
+endfunction
+
+// CHECK-LABEL: func.func private @QueueMethod(
+function automatic int QueueMethod(logic [1:0] x);
+  int q[$];
+  int y;
+  y = 0;
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  // CHECK-NOT: moore.or
+  // CHECK: return
+  unique case (x)
+    2'd0: q.push_back(1);
+    2'd1: y = q.size();
+  endcase
+  return y;
+endfunction
+
+// A pure system function is followed: parallel.
+// CHECK-LABEL: func.func private @PureSystemFunction(
+function automatic int PureSystemFunction(logic [1:0] x, logic [7:0] v);
+  int y;
+  y = 0;
+  // CHECK: moore.case_eq
+  // CHECK: moore.case_eq
+  // CHECK: moore.or
+  // CHECK: return
+  unique case (x)
+    2'd0: y = $countones(v);
+    2'd1: y = $clog2(v);
+    default: y = 1;
+  endcase
+  return y;
+endfunction
+
+module SystemCalls(input logic [1:0] x, input logic [7:0] v,
+                   output int a, b, c, e);
+  assign a = RandomSeed(x);
+  assign b = RandomSeedAssigned(x);
+  assign c = QueueMethod(x);
+  assign e = PureSystemFunction(x, v);
+endmodule

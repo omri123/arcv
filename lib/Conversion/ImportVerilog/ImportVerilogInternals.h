@@ -426,6 +426,12 @@ struct Context {
   /// it is observable whether the expression has been evaluated or not.
   bool mayHaveSideEffects(const slang::ast::Expression &expr);
 
+  /// Check whether calling a built-in system subroutine or method is free of
+  /// side effects, by an explicit list: anything not listed (printing, random
+  /// generators with a seed argument, array and queue methods that modify
+  /// their receiver, user-defined system subroutines) is not.
+  static bool isPureSystemSubroutine(const slang::ast::SystemSubroutine &callee);
+
   /// Check whether calling a subroutine may have side effects.
   bool mayHaveSideEffects(const slang::ast::SubroutineSymbol &subroutine);
 

@@ -250,7 +250,8 @@ static void ensureDescendingOrder(RangeT &range, const slang::ast::Type &type) {
 /// called on, nor advances some hidden state (random generators, files). The
 /// list is explicit, such that system subroutines not listed here, including
 /// user-defined ones, count as having side effects.
-static bool isPureSystemSubroutine(const slang::ast::SystemSubroutine &callee) {
+bool Context::isPureSystemSubroutine(
+    const slang::ast::SystemSubroutine &callee) {
   if (callee.kind != slang::ast::SubroutineKind::Function ||
       callee.hasOutputArgs)
     return false;
@@ -596,7 +597,7 @@ struct SideEffectVisitor
     const auto &callee =
         *std::get<slang::ast::CallExpression::SystemCallInfo>(expr.subroutine)
              .subroutine;
-    if (!isPureSystemSubroutine(callee))
+    if (!Context::isPureSystemSubroutine(callee))
       found = true;
     else
       visitDefault(expr);
