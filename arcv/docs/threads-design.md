@@ -1,7 +1,9 @@
 # Multi-threaded arcilator: design note (threads spike)
 
-*Status: phase-0 spike, 2026-12-22. The prototype described here is on branch `threads/spike`.
-It is correct on the designs tested but it is a prototype; §8 lists what is prototype-only.*
+*Status: phase-0 spike, 2026-12-22, corrected after independent review. The prototype described
+here is on branch `threads/spike`, a reference branch that is not meant to be merged; phase 1
+rebuilds from its analysis. It is correct on the designs tested but it is a prototype; §8 lists
+what is prototype-only.*
 
 Goal of the threads track: `arcilator` models that run one simulation on several threads and
 scale at least as well as `verilator --threads`. This note records how arcilator evaluates a
@@ -11,7 +13,7 @@ the architecture we recommend, what it asks of the other tracks, and the plan.
 ## 0. Summary
 
 - **Recommendation.** Partition the logic of the clock edges by *state-write cones with
-  replication* (the RepCut idea), give every partition its own region of the state buffer, and
+  replication* (the RepCut idea [1]), give every partition its own region of the state buffer, and
   run an edge in two phases: all partitions *evaluate* concurrently from the pre-edge state,
   then every partition *commits* its own next-state region. No partition ever waits for another
   inside a phase. Everything with an effect outside the state buffer (prints, DPI calls,
@@ -39,13 +41,17 @@ the architecture we recommend, what it asks of the other tracks, and the plan.
   2 / 4 / 8 threads on BOOM mega (1.27× at one thread), 1.77× / 0.88× / 0.58× on the two-core
   BOOM mega (1.46×), 0.79× / 0.62× / 0.68× on BOOM small (0.46×) and 0.87× / 1.15× on Rocket
   (0.71×).
-- **What limits the prototype** (BOOM mega, §6.3): at 8 threads the partitions together need the
-  same CPU time as Verilator's 8 threads (5.2 s against at most 5.3 s on one program), but the
-  slowest partition takes 1.30× the mean because the static cost estimate is wrong by ±30% per
-  partition; 16% of the wall time is serial (logic outside the clock blocks, per-eval spills);
-  joins cost 7%. At 4 threads Verilator additionally needs less CPU per cycle than arcilator
-  (its single-threaded model is cache-bound and gets faster when split; arcilator's much less).
-  None of the three is inherent in the architecture.
+- **What limits the prototype** (BOOM mega, §6.3): at 8 threads the slowest partition takes
+  1.30× the mean because the static cost estimate is wrong by ±30% per partition; 16% of the
+  wall time is serial (logic outside the clock blocks, per-eval spills); joins cost 7%.
+  Verilator also needs less CPU per cycle once its model is split: its single-threaded model is
+  cache-bound and its total CPU falls by more than a third from 1 to 4 threads, while
+  arcilator's partitions need 17% less than its single-threaded model. How much of the gap at
+  8 threads is balance and serial work, and how much is CPU efficiency, is **not settled** by
+  these measurements (Verilator's CPU inside mtasks was not measured); phase 1 opens with that
+  measurement (§8).
+- **Measured on a 32-core server; an 8-core development machine gives the same direction with
+  much more noise** (§6.4). All server numbers are from one machine and one day.
 
 ## 1. How arcilator evaluates a cycle today
 
@@ -150,13 +156,13 @@ How Verilator 5.054 does it, from its sources (`V3OrderParallel.cpp`,
 
 - The fine-grained logic graph of the `nba` region is coarsened by greedy edge and sibling merges
   that minimise the critical path, until the best merge would exceed 60% of the ideal per-thread
-  share (or until at most 50 mtasks per thread remain). Costs are static instruction-count
-  estimates.
+  share. A cap of 50 mtasks per thread forces more merging: while more remain, the limit is
+  raised by 20% and merging continues. Costs are static instruction-count estimates.
 - Data hazards are removed by *ordering edges* only: per variable, writers are chained and
   readers bracketed between them, assuming every write is a read-modify-write. No variable is
   duplicated.
 - Mtasks are packed onto threads by list scheduling, with a 30% "sandbag" on cross-thread
-  completion times because cost estimates are off by up to ±60%. The result is a fully static
+  completion times because cost estimates are, in the words of the source, typically off by ±60%. The result is a fully static
   per-thread sequence. At run time a thread spin-waits on the progress word of the producing
   thread before an mtask with a cross-thread dependency.
 - Variables are sorted by the set of mtasks that write them, each group cache-line aligned.
@@ -165,8 +171,9 @@ How Verilator 5.054 does it, from its sources (`V3OrderParallel.cpp`,
   mtask-id order (deterministic, but not the serial order); `$fwrite` is not queued; DPI imports
   that are not declared pure are serialised with each other by graph edges; `$random` is
   per-thread.
-- A model whose triggered logic is below a static cost threshold runs its mtasks serially on the
-  calling thread.
+- The serial fallback is decided on every eval: if the static cost of the logic triggered in
+  this eval is below a threshold (80,000 cost units), the mtasks run serially on the calling
+  thread.
 
 On the Arc IR the same design would schedule arcs (or statements of the clock block) as tasks
 with dependency edges, keep single copies of all logic and of all state, and add ordering edges
@@ -356,15 +363,28 @@ built-in greedy assignment on the largest block.
 
 ## 6. Measurements
 
-**Setup.** Cloud server: AMD EPYC 9R14, 32 physical cores without SMT, 1 MB L2 per core, four
-groups of 8 cores sharing 32 MB L3; nothing else running; threads pinned to distinct cores of
-one L3 group (two groups for 16 threads). Benchmark drivers with eval timers off; 5 repetitions,
-variants interleaved per repetition; the tables give the geometric mean over five programs
-(median, qsort, dhrystone, memcpy, multiply) of the per-program median speed in simulated kHz.
-Verilator 5.054 is built as a throughput model (`-O3 --x-assign fast --x-initial fast
---no-assert`, clang `-O3`); arcilator models are `opt -O3 | llc -O3` (Rocket) and
-`opt -O1 | llc -O3` (BOOM). Partitions come from the hypergraph partitioner unless noted. The
-driver calls eval three times per cycle; one of them sees the clock edge.
+**Setup.** A 32-core server (no SMT, 1 MB L2 per core, four groups of 8 cores each sharing an
+L3). Benchmark drivers with eval timers off; 5 repetitions, variants interleaved per repetition;
+the tables give the geometric mean over five programs (median, qsort, dhrystone, memcpy,
+multiply) of the per-program median speed in simulated kHz. Verilator 5.054 is built as a
+throughput model (`-O3 --x-assign fast --x-initial fast --no-assert`, clang `-O3`); arcilator
+models are `opt -O3 | llc -O3` (Rocket) and `opt -O1 | llc -O3` (BOOM). Partitions come from the
+hypergraph partitioner unless noted. The driver calls eval three times per cycle; one of them
+sees the clock edge.
+
+- **What else ran on the server.** Three sessions. In the first two, the BOOM mega campaign ran
+  on cores 8–23 while the BOOM small and Rocket campaigns ran at the same time on cores 24–31
+  (another L3 group); in the second session short profiling runs also used cores 24–31 during
+  the BOOM mega campaign. Nothing else ran. The single-threaded repetitions of BOOM mega are
+  the same whether or not they overlapped with the other campaign, so the effect appears to be
+  nil, but the campaigns were not exclusive. The two-core campaign (third session) ran alone.
+- **Pinning differs between the simulators.** Every run is restricted to its cores with
+  `taskset` (one L3 group; two groups for 16 threads). The arcilator runtime additionally pins
+  each of its threads to one core of the set. Verilator skips its own thread placement when the
+  affinity is already restricted, so its threads float within the set. This can only hurt
+  Verilator, slightly.
+- **Sessions.** Tables in §6.1 are from the second session (BOOM mega, BOOM small, Rocket) and
+  the third (two cores), except where a row says otherwise.
 
 ### 6.1 Scaling
 
@@ -375,7 +395,7 @@ driver calls eval three times per cycle; one of them sees the clock edge.
 | 4 threads | 41.08 | 3.69× | 74.60 | 8.53× | 0.55 |
 | 4 threads, profile feedback | 43.44 | 3.90× | | | 0.58 |
 | 8 threads | 66.50 | 5.98× | 110.62 | 12.65× | 0.60 |
-| 16 threads (two L3 groups) | 47.46 | 4.27× | 51.4 (spread 99%) | 5.9× | 0.9 |
+| 16 threads (two L3 groups); Verilator from the first session, not the same session as arcilator | 47.46 | 4.27× | 51.4 (spread 99%) | 5.9× | 0.9 |
 
 | BOOM small | arcilator kHz | vs. 1 thread | Verilator kHz | vs. 1 thread | arcilator ÷ Verilator |
 |---|---:|---:|---:|---:|---:|
@@ -417,8 +437,8 @@ at 16 threads. Per-program speedups are within ±2% of the geometric mean for ar
 
 | Change | 4 threads | 8 threads | Note |
 |---|---:|---:|---|
-| Fusing all clock blocks into one region (against largest block only) | 35.08 → 41.08 kHz (+17%) | 58.96 → 66.50 (+13%) | removes most serial work |
-| Profile feedback on partition weights | 41.08 → 43.44 (+6%) after two iterations | no gain in two iterations | on the largest-block variant: +14% and +13% after one and two iterations |
+| Fusing all clock blocks into one region (against largest block only) | 35.08 → 41.08 kHz (+17%) | 58.96 → 66.50 (+13%) | removes most serial work. BOOM mega only: on BOOM small at 4 threads the fused build is slower (133.83 kHz with the largest block only, first session, against 124.70 fused, second session; its fused 4-way partition is balanced to 1.14 against 1.09); at 2 threads fusion helps there (96.96 → 109.21) and at 8 it makes no difference (166.26 → 167.71) |
+| Profile feedback on partition weights | 41.08 → 43.44 (+6%) after two iterations | no gain in two iterations | on the largest-block variant: +14% and +13% after one and two iterations. On the development machine the same profile-guided 4-thread build is slower than the plain one (38.04 against 39.70 kHz, within that machine's noise) |
 | Hypergraph partitioner instead of greedy (replication 3.3% against 13.3%) | 35.43 → 35.13 (±0) | | largest-block variant |
 | Private states in per-partition regions instead of their original place | 34.67 → 35.01 (+1%) | 58.72 → 59.05 (+1%) | states crossing partitions are in separate regions in both |
 | One partition (new layout, no threads) against the unmodified model | 11.14 → 11.53 (+4%) | | cost of the scheme itself is negative |
@@ -433,7 +453,7 @@ correction and does not converge reliably; it shows how much balance is worth.
 | seconds | arcilator 1 thread | 2 | 4 | 8 | Verilator 1 | 4 | 8 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | wall | 6.54 | 3.48 | 1.77 | 1.10 | 8.17 | 1.04 | 0.69 |
-| CPU in partitions, all threads | | 5.76 | 5.21 | 5.21 | | ≤ 4.07 | ≤ 5.33 |
+| CPU in partitions, all threads (arcilator: sum of measured busy times; Verilator: not measured, threads × wall is an upper bound that includes spinning and serial work) | | 5.76 | 5.21 | 5.21 | | < 4.07 | < 5.33 |
 | slowest partition | | 3.27 | 1.55 | 0.84 | | | |
 | mean partition (= perfectly balanced) | | 2.88 | 1.30 | 0.65 | | | |
 | calling thread outside the parallel region | | 0.15 | 0.15 | 0.17 | | | |
@@ -447,16 +467,22 @@ correction and does not converge reliably; it shows how much balance is worth.
   14% and 25%.
 - **Joins.** Two dispatch/join rounds cost about 1.1 µs per cycle, 4–7% of the wall time.
 - **CPU efficiency.** Splitting reduces arcilator's CPU time from 6.3 s to 5.2 s (−17%, despite
-  replication). Verilator's falls from 8.1 s to at most 4.1 s at 4 threads. At 8 threads both
-  need about 5.2 s; a perfectly balanced arcilator model with no serial part would take 0.65 s
-  against Verilator's 0.69 s.
+  replication). Verilator's CPU inside mtasks was not measured. Threads × wall bounds it at
+  4.07 s (4 threads) and 5.33 s (8), down from 8.1 s single-threaded, but that bound includes
+  the time its threads spin and its serial work; an independent `perf stat` run on another
+  machine found its total CPU cycles falling by 38% from 1 to 4 threads, spinning included. If
+  its threads are busy about half the time at 8 threads, as an earlier measurement on another
+  machine found (46–48% utilisation), its mtasks need roughly 2.5–2.7 s, half of arcilator's
+  5.2 s. So the 8-thread gap is probably CPU efficiency as well as balance and serial work; the
+  split between them has to be measured (`verilator --prof-exec`, per-partition profile) and is
+  the first task of phase 1.
 - **False sharing.** Not visible once the states that cross partitions have regions of their
   own (§6.2, private-state relocation: 1%).
 
-### 6.4 Laptop (8 cores, WSL2), indicative
+### 6.4 Development machine (8 cores), indicative
 
-Same builds and protocol on an 8-core laptop under WSL2 (threads on distinct physical cores; 8
-threads use all of them), inside a reserved measurement slot. Spread between repetitions is up to
+Same builds and protocol on an 8-core development machine with SMT (threads on distinct
+physical cores; 8 threads use all of them), with nothing else running. Spread between repetitions is up to
 107%, so these only confirm the direction.
 
 | kHz | arcilator 1 / 2 / 4 / 8 threads | vs. 1 thread | Verilator 1 / 2 / 4 / 8 | vs. 1 thread |
@@ -467,7 +493,9 @@ threads use all of them), inside a reserved measurement slot. Spread between rep
 | Rocket small | 569.97 / 620.21 / 743.89 | 1.09× / 1.31× | 769.19 / 777.04 / 711.10 | 1.01× / 0.92× |
 
 What should be re-measured on a quiet machine when the design changes: every number in §6.1–6.3;
-on the laptop only differences of 2× or more are meaningful.
+on the development machine only differences of 2× or more are meaningful. An independent
+repetition there gave 13.83 / 35.80 kHz for arcilator at 1 / 4 threads on BOOM mega (2.59×)
+and 10.51 / 64.33 for Verilator.
 
 ## 7. Recommended architecture and what it requires
 
@@ -491,7 +519,7 @@ on the laptop only differences of 2× or more are meaningful.
 | DPI | Imports run on the calling thread by default. A `pure` import (or a `--threads-dpi`-style switch) may be evaluated inside partitions and may be replicated, so it must be free of effects and reentrant | Same policy as Verilator's default |
 | Runtime API (`ArcRuntime`, compat `Vtop`) | `eval()` is called from one thread; the thread pool belongs to the model instance (or `VerilatedContext`) and is created with it; `ARCV_THREAD_*` settings map to `--threads`/context options. Runtime functions callable from generated code are either serial-only or documented thread-safe | The prototype's pool is global and supports one instance |
 | State layout | Offsets are not in creation order and may change with `--threads`; consumers use the model info (JSON / generated header), never assumed offsets. The storage must be allocated 64-byte aligned. Reserve the right to move states between regions | Regions per partition; false sharing |
-| External writes to state (`force`/deposit, VPI put, save/restore, `$readmemh`, the compat layer's signal setters) | Write through a runtime helper that updates *current* and *next* (or call a "sync shadows" hook afterwards). Save/restore snapshots the whole buffer, which includes the shadows | Invariant next == current outside evaluation |
+| External writes to state: pokes between evals (through the state file or header offsets, VPI put, the compat layer's signal setters), random initial state written over the whole buffer, DPI *export* functions that write state, `force`/`release`, partial save/restore, `$readmemh` | Every such write must keep *next* equal to *current*. Known silent difference in the prototype: a register with a mux enable that another register reads, poked by the driver between evals, keeps the poked value in the serial model until its next enabled write, but reverts at the next edge with `--threads=2` (350 of 600 observed values differ over 200 half steps in the reviewer's reproducer); nothing detects it. Options for v1, to be decided with the State and Compat tracks: commit only the states written in the edge (dirty bits), which removes the hazard; or mark shadowed slots in the model info and route every runtime and compat setter through one helper that writes both copies. `force` has to persist across commits, so it belongs inside the model, not in a runtime helper. Whole-buffer save/restore is safe because it includes the shadows | Invariant next == current outside evaluation |
 | Memories | Writes inside a partitioned block are deferred and applied in program order, so several writers to one word behave as in the serial model. New memory features (init, `$readmemh`, multi-port, masks, async read) keep reads and writes as `arc.memory_read`/`arc.memory_write` on a slot | The partitioner resolves accesses by slot |
 | Tracing | Trace from committed state after the edge (or per-partition trace buffers merged by tap index), not from a shared buffer appended by state writes | R7; prototype ignores trace taps |
 | Clocks, latches, async resets, derived clocks | State updates stay inside a block guarded by one edge condition, reading pre-edge values. A state written under two different conditions in one eval, or a read of a just-written state inside a block, must be visible to the partitioner (it refuses today) | The cone cut is only valid for "all read old" blocks |
@@ -513,20 +541,29 @@ are not a stable interface.
 
 | Stage | Content | Exit |
 |---|---|---|
-| **v1** (phase 1) | Built-in multilevel hypergraph partitioner (or Mt-KaHyPar as an optional dependency); thread pool inside `ArcRuntime`, per instance, aligned storage, sleeping when idle; serial residual with ordered prints, `$finish`, DPI policy, each tested end to end; lit tests per analysis case; trace taps; `Vtop` option plumbing; refuse-or-serial fallback for every unsupported shape | >1× at 4 threads on BOOM mega, cycle-identical, in CI; no slowdown on small designs |
-| **v2** (phase 2) | Balance from measured costs (per-operation profile or a calibrated cost model, then repartition; or more partitions than threads, packed onto threads by measured time); cone splitting above 8 partitions; epilogue and pass-through logic in the parallel region; spills replaced by direct reads where legal; per-partition code quality (function splitting, layout) together with the Speed track; activity skipping per partition; SMT- and cache-topology-aware pinning | within 20% of Verilator at 4–8 threads on BOOM mega on a quiet server |
+| **v1** (phase 1) | *Opens with a measured go/no-go* on the two hypotheses this note rests on: that balance and the serial part explain the gap to Verilator at 8 threads, and that both can be fixed (Verilator `--prof-exec` for its CPU inside mtasks, a per-partition and per-operation profile of the arcilator model, on a quiet machine). Then: built-in multilevel hypergraph partitioner (or Mt-KaHyPar as an optional dependency); partition-aware layout inside `AllocateState` instead of relocation after it; thread pool inside `ArcRuntime`, per instance, with an in-use check, aligned storage, sleeping when idle; the external-write rule of §7; serial residual with ordered prints, `$finish`, DPI policy, each tested end to end; trace taps; `Vtop` option plumbing; per-model serial fallback with a remark for every unsupported shape (today: hard errors), so that `--threads` can be switched on across a regression suite; reports as remarks or statistics instead of unconditional output. **CI gates:** a ThreadSanitizer job (instrumented model and runtime in lockstep) and a differential fuzzer (random designs, serial against `--threads=N`, all state compared after every eval) | BOOM mega at 4 threads faster than the *single-threaded arcilator model of the same commit* (>1×), cycle-identical, in CI; no slowdown on small designs; TSan and fuzzer gates green |
+| **v2** (phase 2) | (scope set by the go/no-go) Balance from measured costs (per-operation profile or a calibrated cost model, then repartition; or more partitions than threads, packed onto threads by measured time); cone splitting above 8 partitions; epilogue and pass-through logic in the parallel region; spills replaced by direct reads where legal; per-partition code quality (function splitting, layout) together with the Speed track; activity skipping per partition; SMT- and cache-topology-aware pinning | within 20% of Verilator at 4–8 threads on BOOM mega on a quiet server |
 | **v3** | Task graph for logic that is not register-bounded; several model instances; interaction with timed processes | parity or better at 16+ threads; multi-core SoCs |
 
 ## 9. Risks and open questions
 
 | Risk or question | Evidence so far | Mitigation |
 |---|---|---|
+| The gap to Verilator at 8 threads may be mostly CPU efficiency of the generated code, not balance and serial work | Verilator's CPU inside mtasks was not measured; an estimate from its utilisation puts it at half of arcilator's (§6.3) | Go/no-go measurement at the start of phase 1; if confirmed, the threads goal depends on the Speed track more than on partitioning |
 | Parity with Verilator at 4 threads needs single-thread work, not only threading | Verilator needs ≤ 4.1 s CPU on 4 threads where arcilator's partitions need 5.2 s; on BOOM small arcilator is 0.46× at one thread | Speed track items (control flow for muxes, lazy evaluation, code size) count directly towards the threads goal |
 | Static cost model: ±30% per partition | §6.3; crude profile feedback gives +6–14% but does not converge | Per-operation profiling (sampled program counters mapped to operations) or calibration against measured partitions; Verilator has the same problem and ships PGO for it |
 | Serial fraction grows with thread count | 16% at 8 threads | Move the epilogue into the region; skip it on evals without input changes (Speed track: triggered evaluation) |
 | Designs where clock blocks cannot be fused, or with reads of new values inside a block (derived clocks, latches, multi-phase logic) | Not seen on Rocket and BOOM; the pass falls back to the largest block or refuses | Sequence regions (one dispatch per group of blocks); handle "read new" by ordering inside one partition |
 | Heavy use of side effects (testbench-style `$display` in clocked code) makes the serial residual large | Not measured: no design in the set prints | Per-partition effect buffers merged in program order, if profiles ask for it |
-| Why arcilator's code gains only 17% from being split while Verilator's gains 2× | Not investigated (no performance counters on the cloud machine) | Profile partition functions with hardware counters on bare metal; compare instruction counts and cache misses per partition |
+| Why arcilator's code gains only 17% from being split while Verilator's gains much more | Not investigated (no performance counters on the server) | Profile partition functions with hardware counters on bare metal; compare instruction counts and cache misses per partition |
 | Memory-heavy designs: all memory writes are applied serially | 37–94 write ports on BOOM, cheap | Per-partition memory ownership when one partition holds all accesses of a memory |
 | 16 threads and beyond | Slower than 8 for both simulators across two L3 groups; balance 1.43 | Topology-aware placement; finer units; measure on a machine with one large shared L3 |
-| Numbers come from one machine | Laptop numbers (§6.4) are noisy | Re-measure in CI's measurement tier when the partitioner is built in |
+| Numbers come from one machine | The development machine's numbers (§6.4) are noisy | Re-measure in CI's measurement tier when the partitioner is built in |
+
+## References
+
+[1] Haoyuan Wang and Scott Beamer. *RepCut: Superlinear Parallel RTL Simulation with
+Replication-Aided Partitioning.* ASPLOS 2023. The cone partitioning with replication, the
+hypergraph formulation and the partitioner (`rcp`) used for the measurements come from this
+work; the two-phase commit by partition-owned regions, the serial residual and the fusion of
+clock blocks are specific to this prototype.
