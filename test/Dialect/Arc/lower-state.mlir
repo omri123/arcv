@@ -1130,3 +1130,88 @@ arc.coroutine.define @SampleCoroutine4(%arg0: i1, %arg1: i1, %arg2: i42) -> (i3,
   %never = hw.constant -1 : i64
   arc.coroutine.halt %mask, %never : i3, i64
 }
+
+arc.define @IdI2Arc(%arg0: i2) -> i2 {
+  arc.output %arg0 : i2
+}
+arc.coroutine.define @SampleCoroutineMem(%arg0: i1, %arg1: i42, %arg2: i42, %arg3: i42, %arg4: i42, %arg5: i42) -> (i6, i64) {
+  %mask = hw.constant 1 : i6
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i6, i64
+}
+
+// Memory read ports read by a coroutine on a divided clock. The contents of a
+// memory take the phase given by the clocks of its write ports, the address
+// takes the phases of its own leaves: `cnt` is a state on `clock`, which
+// updates together with `div` and is read new, `k` is a state on `div` and
+// read old.
+// CHECK-LABEL: arc.model @CoroutineSamplesMemory
+hw.module @CoroutineSamplesMemory(in %clock: !seq.clock, in %a: i2, in %b: i42) {
+  // CHECK-DAG: [[CNT:%.+]] = arc.alloc_state %arg0 {name = "cnt"}
+  // CHECK-DAG: [[K:%.+]] = arc.alloc_state %arg0 {name = "k"}
+  // CHECK-DAG: [[MEM1:%.+]] = arc.alloc_memory %arg0 {name = "mem1"}
+  // CHECK-DAG: [[MEM2:%.+]] = arc.alloc_memory %arg0 {name = "mem2"}
+  // CHECK:      arc.state_write [[CNT]]
+  // CHECK:      arc.memory_write [[MEM1]]
+  // CHECK:      [[CNT0:%.+]] = arc.state_read [[CNT]] : <i2>
+  // CHECK-NEXT: [[R0:%.+]] = arc.memory_read [[MEM1]][[[CNT0]]]
+  // CHECK-NEXT: [[CNT1:%.+]] = arc.state_read [[CNT]] : <i2>
+  // CHECK-NEXT: [[OLD_K:%.+]] = arc.state_read [[K]] : <i2>
+  // CHECK-NEXT: [[MIX:%.+]] = comb.xor [[CNT1]], [[OLD_K]]
+  // CHECK-NEXT: [[R1:%.+]] = arc.memory_read [[MEM1]][[[MIX]]]
+  // CHECK-NEXT: [[A0:%.+]] = arc.state_read %in_a : <i2>
+  // CHECK-NEXT: [[R2:%.+]] = arc.memory_read [[MEM1]][[[A0]]]
+  // CHECK-NEXT: [[CNT2:%.+]] = arc.state_read [[CNT]] : <i2>
+  // CHECK-NEXT: [[R3:%.+]] = arc.memory_read [[MEM2]][[[CNT2]]]
+  // CHECK-NEXT: [[A1:%.+]] = arc.state_read %in_a : <i2>
+  // CHECK-NEXT: [[R4:%.+]] = arc.memory_read [[MEM2]][[[A1]]]
+  // CHECK:      arc.coroutine.call @SampleCoroutineMem({{%.+}}, {{%.+}}, {{%.+}}, [[R0]], [[R1]], [[R2]], [[R3]], [[R4]])
+  // CHECK-DAG:  arc.state_write [[K]]
+  // CHECK-DAG:  arc.memory_write [[MEM2]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %cnt = arc.state @IdI2Arc(%a) clock %clock latency 1 {names = ["cnt"]} : (i2) -> i2
+  %k = arc.state @IdI2Arc(%a) clock %divClock latency 1 {names = ["k"]} : (i2) -> i2
+  %mix = comb.xor %cnt, %k : i2
+  // Written on `clock`: contents read new.
+  %mem1 = arc.memory <4 x i42, i2> {name = "mem1"}
+  arc.memory_write_port %mem1, @IdI2AndI42Arc(%a, %b) clock %clock latency 1 : <4 x i42, i2>, i2, i42
+  // Registered address: all new.
+  %r0 = arc.memory_read_port %mem1[%cnt] : <4 x i42, i2>
+  // Mixed address: new contents, address from new `cnt` and old `k`.
+  %r1 = arc.memory_read_port %mem1[%mix] : <4 x i42, i2>
+  // Input address: all new.
+  %r2 = arc.memory_read_port %mem1[%a] : <4 x i42, i2>
+  // Written on `div`: contents read old.
+  %mem2 = arc.memory <4 x i42, i2> {name = "mem2"}
+  arc.memory_write_port %mem2, @IdI2AndI42Arc(%a, %b) clock %divClock latency 1 : <4 x i42, i2>, i2, i42
+  // Registered address on `clock`: old contents at the new address.
+  %r3 = arc.memory_read_port %mem2[%cnt] : <4 x i42, i2>
+  // Input address: all old.
+  %r4 = arc.memory_read_port %mem2[%a] : <4 x i42, i2>
+  arc.coroutine.instance @SampleCoroutineMem(%div, %r0, %r1, %r2, %r3, %r4) sensitive [true, false, false, false, false, false] : (i1, i42, i42, i42, i42, i42) -> ()
+}
+
+func.func private @UnclockedDpiI42(i42, i42) -> i42
+
+// Fallback: a mixed cone through an op that cannot be recomputed from operands
+// read in different phases (here an unclocked DPI call, which has memory
+// effects) is read in the new phase as a whole, as before the phases were
+// distinguished.
+// CHECK-LABEL: arc.model @CoroutineSamplesOpaqueMixedCone
+hw.module @CoroutineSamplesOpaqueMixedCone(in %clock: !seq.clock, in %a: i42) {
+  // CHECK-DAG: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
+  // CHECK-DAG: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
+  // CHECK:      arc.state_write [[Q1]]
+  // CHECK:      [[NEW_Q0:%.+]] = arc.state_read [[Q0]] : <i42>
+  // CHECK-NEXT: [[NEW_Q1:%.+]] = arc.state_read [[Q1]] : <i42>
+  // CHECK-NEXT: [[DPI:%.+]] = func.call @UnclockedDpiI42([[NEW_Q0]], [[NEW_Q1]])
+  // CHECK:      arc.coroutine.call @SampleCoroutine2({{%.+}}, {{%.+}}, {{%.+}}, [[DPI]])
+  %q0 = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q0"]} : (i42) -> i42
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %div42 = comb.replicate %div : (i1) -> i42
+  %q1 = arc.state @IdI42Arc(%a) clock %divClock latency 1 {names = ["q1"]} : (i42) -> i42
+  %0 = sim.func.dpi.call @UnclockedDpiI42(%q0, %q1) : (i42, i42) -> i42
+  arc.coroutine.instance @SampleCoroutine2(%div42, %0) sensitive [true, false] : (i42, i42) -> ()
+}
