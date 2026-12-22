@@ -980,18 +980,22 @@ module Expressions;
     // CHECK: [[TMP8:%.+]] = moore.extract [[TMP1]] from 6 : i8 -> i1
     // CHECK: [[TMP9:%.+]] = moore.extract [[TMP1]] from 7 : i8 -> i1
     // CHECK: [[TMP10:%.+]] = moore.concat [[TMP2]], [[TMP3]], [[TMP4]], [[TMP5]], [[TMP6]], [[TMP7]], [[TMP8]], [[TMP9]] : (!moore.i1, !moore.i1, !moore.i1, !moore.i1, !moore.i1, !moore.i1, !moore.i1, !moore.i1) -> i8
-    // CHECK: [[TMP11:%.+]] = moore.zext [[TMP10]] : i8 -> i32
+    // CHECK: [[PAD:%.+]] = moore.constant 0 : i24
+    // CHECK: [[TMP11:%.+]] = moore.concat [[TMP10]], [[PAD]] : (!moore.i8, !moore.i24) -> i32
     // CHECK: moore.blocking_assign %a, [[TMP11]] : i32
     a = { << { 8'b0011_0101 }};
     // CHECK: [[TMP1:%.+]] = moore.constant -11 : i6
     // CHECK: [[TMP2:%.+]] = moore.extract [[TMP1]] from 0 : i6 -> i4
     // CHECK: [[TMP3:%.+]] = moore.extract [[TMP1]] from 4 : i6 -> i2
     // CHECK: [[TMP4:%.+]] = moore.concat [[TMP2]], [[TMP3]] : (!moore.i4, !moore.i2) -> i6
-    // CHECK: [[TMP5:%.+]] = moore.zext [[TMP4]] : i6 -> i32
+    // CHECK: [[PAD:%.+]] = moore.constant 0 : i26
+    // CHECK: [[TMP5:%.+]] = moore.concat [[TMP4]], [[PAD]] : (!moore.i6, !moore.i26) -> i32
     // CHECK: moore.blocking_assign %a, [[TMP5]] : i32
     a = { << 4 { 6'b11_0101 }};
-    // CHECK: [[TMP1:%.+]] = moore.constant 53 : i32
-    // CHECK: moore.blocking_assign %a, [[TMP1]] : i32
+    // CHECK: [[TMP1:%.+]] = moore.constant -11 : i6
+    // CHECK: [[PAD:%.+]] = moore.constant 0 : i26
+    // CHECK: [[TMP2:%.+]] = moore.concat [[TMP1]], [[PAD]] : (!moore.i6, !moore.i26) -> i32
+    // CHECK: moore.blocking_assign %a, [[TMP2]] : i32
     a = { >> 4 { 6'b11_0101 }};
     // CHECK: [[TMP1:%.+]] = moore.constant -3 : i4
     // CHECK: [[TMP2:%.+]] = moore.extract [[TMP1]] from 0 : i4 -> i1
@@ -1002,7 +1006,8 @@ module Expressions;
     // CHECK: [[TMP7:%.+]] = moore.extract [[TMP6]] from 0 : i4 -> i2
     // CHECK: [[TMP8:%.+]] = moore.extract [[TMP6]] from 2 : i4 -> i2
     // CHECK: [[TMP9:%.+]] = moore.concat [[TMP7]], [[TMP8]] : (!moore.i2, !moore.i2) -> i4
-    // CHECK: [[TMP10:%.+]] = moore.zext [[TMP9]] : i4 -> i32
+    // CHECK: [[PAD:%.+]] = moore.constant 0 : i28
+    // CHECK: [[TMP10:%.+]] = moore.concat [[TMP9]], [[PAD]] : (!moore.i4, !moore.i28) -> i32
     // CHECK: moore.blocking_assign %a, [[TMP10]] : i32
     a = { << 2 { { << { 4'b1101 }} }};
     // CHECK: [[TMP1:%.+]] = moore.read %a : ref<i32>
@@ -1015,7 +1020,8 @@ module Expressions;
     // CHECK: [[TMP2:%.+]] = moore.read %b : ref<i32>
     // CHECK: [[TMP3:%.+]] = moore.read %c : ref<i32>
     // CHECK: [[TMP4:%.+]] = moore.concat [[TMP1]], [[TMP2]], [[TMP3]] : (!moore.i32, !moore.i32, !moore.i32) -> i96
-    // CHECK: [[TMP5:%.+]] = moore.zext [[TMP4]] : i96 -> i100
+    // CHECK: [[PAD:%.+]] = moore.constant 0 : i4
+    // CHECK: [[TMP5:%.+]] = moore.concat [[TMP4]], [[PAD]] : (!moore.i96, !moore.i4) -> i100
     // CHECK: moore.blocking_assign %dd, [[TMP5]] : i100
     dd = {>>{ a, b, c }};
     // CHECK: [[TMP1:%.+]] = moore.concat_ref %a, %b, %c : (!moore.ref<i32>, !moore.ref<i32>, !moore.ref<i32>) -> ref<i96>
@@ -1023,8 +1029,9 @@ module Expressions;
     // CHECK: moore.blocking_assign [[TMP1]], [[TMP2]] : i96
     {>>{ a, b, c }} = 96'b1;
     // CHECK: [[TMP1:%.+]] = moore.concat_ref %a, %b, %c : (!moore.ref<i32>, !moore.ref<i32>, !moore.ref<i32>) -> ref<i96>
-    // CHECK: [[TMP2:%.+]] = moore.constant 31 : i96
-    // CHECK: moore.blocking_assign [[TMP1]], [[TMP2]] : i96
+    // CHECK: [[TMP2:%.+]] = moore.constant 31 : i100
+    // CHECK: [[TMP3:%.+]] = moore.extract [[TMP2]] from 4 : i100 -> i96
+    // CHECK: moore.blocking_assign [[TMP1]], [[TMP3]] : i96
     {>>{ a, b, c }} = 100'b11111;
     // CHECK: [[TMP1:%.+]] = moore.extract_ref %a from 0 : ref<i32> -> ref<i8>
     // CHECK: [[TMP2:%.+]] = moore.extract_ref %a from 8 : ref<i32> -> ref<i8>
@@ -1034,6 +1041,19 @@ module Expressions;
     // CHECK: [[TMP6:%.+]] = moore.constant 1 : i32
     // CHECK: moore.blocking_assign [[TMP5]], [[TMP6]] : i32
     {<< byte {a}} = 32'b1;
+    // A `>>` stream target takes the most significant bits of a wider source.
+    // CHECK: [[TMP1:%.+]] = moore.concat_ref %a, %b : (!moore.ref<i32>, !moore.ref<i32>) -> ref<i64>
+    // CHECK: [[TMP2:%.+]] = moore.read %dd : ref<i100>
+    // CHECK: [[TMP3:%.+]] = moore.extract [[TMP2]] from 36 : i100 -> i64
+    // CHECK: moore.blocking_assign [[TMP1]], [[TMP3]] : i64
+    {>>{ a, b }} = dd;
+    // A `<<` stream target whose width is a multiple of the slice size keeps
+    // the least significant bits of a wider source.
+    // CHECK: [[TMP5:%.+]] = moore.concat_ref {{.*}} -> ref<i32>
+    // CHECK: [[TMP6:%.+]] = moore.read %dd : ref<i100>
+    // CHECK: [[TMP7:%.+]] = moore.trunc [[TMP6]] : i100 -> i32
+    // CHECK: moore.blocking_assign [[TMP5]], [[TMP7]] : i32
+    {<< byte {a}} = dd;
     // CHECK: [[TMP1:%.+]] = moore.constant 0 : i1
     // CHECK: [[TMP2:%.+]] = moore.concat [[TMP1]] : (!moore.i1) -> i1
     // CHECK: moore.replicate [[TMP2]] : i1 -> i32

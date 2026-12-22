@@ -333,6 +333,15 @@ struct Context {
                                 Type requiredType = {});
   Value convertLvalueExpression(const slang::ast::Expression &expr);
 
+  /// Convert the right-hand side of an assignment to the type `lhsType` of
+  /// its left-hand side. Shared by procedural and continuous assignments.
+  Value convertAssignmentRhs(const slang::ast::AssignmentExpression &expr,
+                             Type lhsType);
+
+  /// Reorder the slices of `value`, an integer, like a `<<` streaming
+  /// concatenation with the given slice size does.
+  Value reorderStreamSlices(Value value, unsigned sliceSize, Location loc);
+
   // Convert an assertion expression AST node to MLIR ops.
   Value convertAssertionExpression(const slang::ast::AssertionExpr &expr,
                                    Location loc);

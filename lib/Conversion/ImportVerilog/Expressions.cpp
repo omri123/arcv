@@ -1551,6 +1551,31 @@ struct RvalueExprVisitor : public ExprVisitor {
     auto type = context.convertType(*expr.type);
     if (!type)
       return {};
+
+    // A streaming concatenation used as the source of an assignment to a wider
+    // target is left-aligned in the target and zero-filled on the right. See
+    // IEEE 1800-2023 § 11.4.14 "Streaming operators". The generic conversion
+    // below would zero-extend on the left instead.
+    if (expr.conversionKind == slang::ast::ConversionKind::StreamingConcat) {
+      auto value = context.convertRvalueExpression(expr.operand());
+      if (!value)
+        return {};
+      auto srcType = dyn_cast<moore::IntType>(value.getType());
+      std::optional<unsigned> dstSize;
+      if (auto dstType = dyn_cast<moore::UnpackedType>(type))
+        dstSize = dstType.getBitSize();
+      if (srcType && dstSize && *dstSize > srcType.getWidth()) {
+        auto padType =
+            moore::IntType::get(context.getContext(),
+                                *dstSize - srcType.getWidth(),
+                                srcType.getDomain());
+        auto pad = moore::ConstantOp::create(builder, loc, padType, 0);
+        value = moore::ConcatOp::create(builder, loc, {value, pad});
+      }
+      return context.materializeConversion(type, value, /*isSigned=*/false,
+                                           loc);
+    }
+
     return context.convertRvalueExpression(expr.operand(), type);
   }
 
@@ -1561,9 +1586,9 @@ struct RvalueExprVisitor : public ExprVisitor {
       return {};
 
     // Determine the right-hand side value of the assignment.
+    auto lhsType = cast<moore::WrapperType>(lhs.getType()).getNestedType();
     context.lvalueStack.push_back(lhs);
-    auto rhs = context.convertRvalueExpression(
-        expr.right(), cast<moore::WrapperType>(lhs.getType()).getNestedType());
+    auto rhs = context.convertAssignmentRhs(expr, lhsType);
     context.lvalueStack.pop_back();
     if (!rhs)
       return {};
@@ -2978,32 +3003,7 @@ struct RvalueExprVisitor : public ExprVisitor {
     if (expr.getSliceSize() == 0) {
       return value;
     }
-
-    auto type = cast<moore::IntType>(value.getType());
-    SmallVector<Value> slicedOperands;
-    auto iterMax = type.getWidth() / expr.getSliceSize();
-    auto remainSize = type.getWidth() % expr.getSliceSize();
-
-    for (size_t i = 0; i < iterMax; i++) {
-      auto extractResultType = moore::IntType::get(
-          context.getContext(), expr.getSliceSize(), type.getDomain());
-
-      auto extracted = moore::ExtractOp::create(builder, loc, extractResultType,
-                                                value, i * expr.getSliceSize());
-      slicedOperands.push_back(extracted);
-    }
-    // Handle other wire
-    if (remainSize) {
-      auto extractResultType = moore::IntType::get(
-          context.getContext(), remainSize, type.getDomain());
-
-      auto extracted =
-          moore::ExtractOp::create(builder, loc, extractResultType, value,
-                                   iterMax * expr.getSliceSize());
-      slicedOperands.push_back(extracted);
-    }
-
-    return moore::ConcatOp::create(builder, loc, slicedOperands);
+    return context.reorderStreamSlices(value, expr.getSliceSize(), loc);
   }
 
   Value visit(const slang::ast::AssertionInstanceExpression &expr) {
@@ -3350,6 +3350,61 @@ Value Context::convertLvalueExpression(const slang::ast::Expression &expr) {
   auto loc = convertLocation(expr.sourceRange);
   return expr.visit(LvalueExprVisitor(*this, loc));
 }
+
+Value Context::convertAssignmentRhs(
+    const slang::ast::AssignmentExpression &expr, Type lhsType) {
+  auto loc = convertLocation(expr.right().sourceRange);
+  auto rhs = convertRvalueExpression(expr.right());
+  if (!rhs)
+    return {};
+
+  // A streaming concatenation used as the target of an assignment takes the
+  // bits it needs from a wider source and drops the rest. See IEEE 1800-2023
+  // § 11.4.14.3 "Streaming concatenation as an assignment target (unpack)".
+  //
+  // For `>>`, the target consumes the most significant bits of the source, as
+  // the standard says. The generic conversion below would keep the least
+  // significant bits instead.
+  //
+  // For `<<` with slice size N and a target of W bits, this follows Verilator
+  // rather than the standard. Verilator assigns `{<<N{source}}`, truncated to
+  // its W most significant bits, to the target as if it were a plain variable.
+  // The standard instead takes the W most significant bits of the source and
+  // assigns them such that streaming the target out again with `{<<N{...}}`
+  // reproduces them. The two agree if N divides W and the source is no wider
+  // than the target. The lvalue of `{<<N{...}}` reorders the value assigned to
+  // it once more, so reorder the selected bits again to undo that. If N
+  // divides W, all of this reduces to taking the W least significant bits of
+  // the source, which the generic conversion does.
+  if (const auto *stream =
+          expr.left().as_if<slang::ast::StreamingConcatenationExpression>()) {
+    auto srcPacked = dyn_cast<moore::PackedType>(rhs.getType());
+    auto srcType =
+        srcPacked ? srcPacked.getSimpleBitVector() : moore::IntType();
+    auto dstSize = cast<moore::UnpackedType>(lhsType).getBitSize();
+    auto sliceSize = stream->getSliceSize();
+    bool takeMSBs = srcType && dstSize && srcType.getWidth() >= *dstSize &&
+                    (sliceSize == 0 ? srcType.getWidth() > *dstSize
+                                    : *dstSize % sliceSize != 0);
+    if (takeMSBs) {
+      rhs = convertToSimpleBitVector(rhs);
+      if (!rhs)
+        return {};
+      if (sliceSize != 0)
+        rhs = reorderStreamSlices(rhs, sliceSize, loc);
+      if (srcType.getWidth() > *dstSize)
+        rhs = moore::ExtractOp::create(
+            builder, loc,
+            moore::IntType::get(getContext(), *dstSize, srcType.getDomain()),
+            rhs, srcType.getWidth() - *dstSize);
+      if (sliceSize != 0)
+        rhs = reorderStreamSlices(rhs, sliceSize, loc);
+    }
+  }
+
+  return materializeConversion(lhsType, rhs, expr.right().type->isSigned(),
+                               loc);
+}
 // NOLINTEND(misc-no-recursion)
 
 /// Helper function to convert a value to its "truthy" boolean value.
@@ -3528,6 +3583,35 @@ Value Context::convertToBool(Value value, Domain domain) {
     return {};
   auto type = moore::IntType::get(getContext(), 1, domain);
   return materializeConversion(type, value, false, value.getLoc());
+}
+
+/// Reorder the slices of an integer like a `<<` streaming concatenation does:
+/// the least significant `sliceSize` bits become the most significant ones,
+/// and so on. A last, narrower slice holds the remaining most significant bits.
+Value Context::reorderStreamSlices(Value value, unsigned sliceSize,
+                                   Location loc) {
+  auto type = cast<moore::IntType>(value.getType());
+  SmallVector<Value> slicedOperands;
+  auto iterMax = type.getWidth() / sliceSize;
+  auto remainSize = type.getWidth() % sliceSize;
+
+  for (size_t i = 0; i < iterMax; i++) {
+    auto extractResultType =
+        moore::IntType::get(getContext(), sliceSize, type.getDomain());
+    auto extracted = moore::ExtractOp::create(builder, loc, extractResultType,
+                                              value, i * sliceSize);
+    slicedOperands.push_back(extracted);
+  }
+  // Handle other wire
+  if (remainSize) {
+    auto extractResultType =
+        moore::IntType::get(getContext(), remainSize, type.getDomain());
+    auto extracted = moore::ExtractOp::create(builder, loc, extractResultType,
+                                              value, iterMax * sliceSize);
+    slicedOperands.push_back(extracted);
+  }
+
+  return moore::ConcatOp::create(builder, loc, slicedOperands);
 }
 
 Value Context::convertToSimpleBitVector(Value value) {

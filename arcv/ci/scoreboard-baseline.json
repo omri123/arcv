@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -140,9 +140,9 @@
    },
    "simulation": {
     "arc_build": 97,
-    "arc_sim": 77,
+    "arc_sim": 78,
     "arc_sim_unchecked": 18,
-    "arc_sim_wrong": 1,
+    "arc_sim_wrong": 0,
     "cv": 181,
     "tests": 257
    },
@@ -1154,13 +1154,10 @@
   "sv-tests/chapter-11/11.4.14.3--unpack_stream_pad-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_sim": "assert failed: (0 == 1)"
-   },
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "wrong",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"

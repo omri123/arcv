@@ -905,8 +905,8 @@ struct ModuleVisitor : public BaseVisitor {
     if (!lhs)
       return failure();
 
-    auto rhs = context.convertRvalueExpression(
-        expr.right(), cast<moore::WrapperType>(lhs.getType()).getNestedType());
+    auto rhs = context.convertAssignmentRhs(
+        expr, cast<moore::WrapperType>(lhs.getType()).getNestedType());
     if (!rhs)
       return failure();
 
