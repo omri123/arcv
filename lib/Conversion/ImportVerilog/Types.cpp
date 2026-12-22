@@ -563,3 +563,69 @@ LogicalResult Context::registerVirtualInterfaceMembers(
 
   return success();
 }
+
+/// Check whether a type is or contains an unpacked struct with a default member
+/// value.
+static bool hasDefaultMemberValues(const slang::ast::Type &type) {
+  const auto &canonical = type.getCanonicalType();
+  if (const auto *array =
+          canonical.as_if<slang::ast::FixedSizeUnpackedArrayType>())
+    return hasDefaultMemberValues(array->elementType);
+  const auto *structType = canonical.as_if<slang::ast::UnpackedStructType>();
+  if (!structType)
+    return false;
+  for (auto &field : structType->membersOfType<slang::ast::FieldSymbol>())
+    if (field.getInitializer() || hasDefaultMemberValues(field.getType()))
+      return true;
+  return false;
+}
+
+FailureOr<Value>
+Context::convertDefaultMemberValues(const slang::ast::Type &type,
+                                    Location loc) {
+  if (!hasDefaultMemberValues(type))
+    return Value{};
+  const auto &canonical = type.getCanonicalType();
+  const auto *structType = canonical.as_if<slang::ast::UnpackedStructType>();
+  if (!structType) {
+    mlir::emitError(loc) << "unsupported: default member values of a struct "
+                            "in an array";
+    return failure();
+  }
+  auto mooreType =
+      dyn_cast_or_null<moore::UnpackedStructType>(convertType(type));
+  if (!mooreType)
+    return failure();
+
+  // Each member is initialized with its default value, or with the default
+  // value of its type.
+  SmallVector<Value> fields;
+  for (auto &field : structType->membersOfType<slang::ast::FieldSymbol>()) {
+    auto fieldType = convertType(field.getType());
+    if (!fieldType)
+      return failure();
+    Value value;
+    if (const auto *init = field.getInitializer()) {
+      value = convertRvalueExpression(*init, fieldType);
+      if (!value)
+        return failure();
+    } else {
+      auto nested = convertDefaultMemberValues(field.getType(), loc);
+      if (failed(nested))
+        return failure();
+      value = *nested;
+      if (!value)
+        value = materializeConstant(field.getType().getDefaultValue(),
+                                    field.getType(), loc);
+      if (!value) {
+        mlir::emitError(loc) << "unsupported: default member values of a "
+                                "struct with a member of type "
+                             << field.getType().toString();
+        return failure();
+      }
+    }
+    fields.push_back(value);
+  }
+  return moore::StructCreateOp::create(builder, loc, mooreType, fields)
+      .getResult();
+}

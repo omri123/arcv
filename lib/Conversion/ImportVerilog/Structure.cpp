@@ -869,6 +869,12 @@ struct ModuleVisitor : public BaseVisitor {
       if (!initial)
         return failure();
       varOp.getInitialMutable().assign(initial);
+    } else {
+      auto initial = context.convertDefaultMemberValues(varNode.getType(), loc);
+      if (failed(initial))
+        return failure();
+      if (*initial)
+        varOp.getInitialMutable().assign(*initial);
     }
 
     return success();

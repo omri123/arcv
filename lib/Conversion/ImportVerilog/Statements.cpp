@@ -381,6 +381,11 @@ struct StmtVisitor {
       initial = context.convertRvalueExpression(*init, type);
       if (!initial)
         return failure();
+    } else {
+      auto defaults = context.convertDefaultMemberValues(var.getType(), loc);
+      if (failed(defaults))
+        return failure();
+      initial = *defaults;
     }
 
     // Collect local temporary variables.

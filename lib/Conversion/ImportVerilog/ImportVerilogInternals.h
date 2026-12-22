@@ -507,6 +507,13 @@ struct Context {
   Value materializeConstant(const slang::ConstantValue &constant,
                             const slang::ast::Type &type, Location loc);
 
+  /// Materialize the initial value of a variable of the given type that has no
+  /// initializer, if the type is an unpacked struct with default member values
+  /// (IEEE 1800-2017 7.2.2). Returns a null value if the type has no default
+  /// member values, and failure if they cannot be materialized.
+  FailureOr<Value> convertDefaultMemberValues(const slang::ast::Type &type,
+                                              Location loc);
+
   /// Convert a list of string literal arguments with formatting specifiers and
   /// arguments to be interpolated into a `!moore.format_string` value. Returns
   /// failure if an error occurs. Returns a null value if the formatted string
