@@ -173,3 +173,9 @@ extern "C" void arcv_par_join(void *) {
     if (w)
       p.waitIdle(*w);
 }
+
+extern "C" void arcv_par_copy(void *storage, uint32_t dst, uint32_t src,
+                              uint32_t size) {
+  __builtin_memcpy(static_cast<char *>(storage) + dst,
+                   static_cast<char *>(storage) + src, size);
+}

@@ -458,29 +458,62 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     return offset;
   };
   auto alignCacheLine = [&]() {
-    // The model state starts 24 bytes into the allocation; keep groups of
-    // slots on separate 64 byte blocks relative to the state start.
-    storageBytes = llvm::alignTo(storageBytes, 64);
+    // Start a new group of slots that shares no cache line with the previous
+    // one, whatever the alignment of the storage allocation is.
+    storageBytes = llvm::alignTo(storageBytes, 64) + 64;
   };
 
-  // Shadow slots, grouped by writing partition.
-  unsigned numShadowed = 0, shadowBytes = 0;
-  for (unsigned p = 0; p <= numParts; ++p) {
-    alignCacheLine();
-    for (auto *res : resourceList) {
-      if (res->isMemory || res->writers != (1ULL << p))
-        continue;
-      if ((res->readers & ~res->writers) == 0)
-        continue;
-      unsigned bytes = cast<StateType>(res->type).getByteWidth();
-      res->shadowOffset = allocBytes(bytes);
-      ++numShadowed;
-      shadowBytes += bytes;
-    }
-  }
+  // Relocate every state written in the partitioned block into a region owned
+  // by the writing partition:
+  // - "private": states read by no other partition, written in place;
+  // - "current"/"next": states read by other partitions. Writes go to the
+  //   "next" copy, and the commit copies the whole "next" region over the
+  //   "current" one.
   for (auto *res : resourceList)
     if (!res->isMemory && llvm::popcount(res->writers) > 1)
       return target.emitError("partitioning: state written by two partitions");
+  DenseMap<unsigned, unsigned> relocation; // old offset -> new offset
+  struct CommitRegion {
+    unsigned current = 0, next = 0, bytes = 0;
+  };
+  std::vector<CommitRegion> commitRegions(numParts + 1);
+  unsigned numShadowed = 0, shadowBytes = 0, numPrivate = 0;
+  for (unsigned p = 0; p <= numParts; ++p) {
+    if (relocateStates) {
+      alignCacheLine();
+      for (auto *res : resourceList) {
+        if (res->isMemory || res->writers != (1ULL << p) ||
+            (res->readers & ~res->writers) != 0)
+          continue;
+        relocation[res->offset] =
+            allocBytes(cast<StateType>(res->type).getByteWidth());
+        ++numPrivate;
+      }
+    }
+    alignCacheLine();
+    auto &region = commitRegions[p];
+    region.current = storageBytes;
+    for (auto *res : resourceList) {
+      if (res->isMemory || res->writers != (1ULL << p) ||
+          (res->readers & ~res->writers) == 0)
+        continue;
+      unsigned bytes = cast<StateType>(res->type).getByteWidth();
+      relocation[res->offset] = allocBytes(bytes);
+      ++numShadowed;
+      shadowBytes += bytes;
+    }
+    region.bytes = storageBytes - region.current;
+    alignCacheLine();
+    region.next = storageBytes;
+    storageBytes += region.bytes;
+    for (auto *res : resourceList) {
+      if (res->isMemory || res->writers != (1ULL << p) ||
+          (res->readers & ~res->writers) == 0)
+        continue;
+      res->shadowOffset =
+          relocation[res->offset] - region.current + region.next;
+    }
+  }
 
   //===--------------------------------------------------------------------===//
   // Rewrite helpers.
@@ -707,16 +740,50 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
     builder.setInsertionPoint(&block->back());
   else
     builder.setInsertionPointToEnd(block);
-  for (auto *res : resourceList) {
-    if (!res->shadowOffset)
+  auto copyFn = declare(
+      "arcv_par_copy",
+      builder.getFunctionType({storageArg.getType(), i32, i32, i32}, {}));
+  auto emitCopy = [&](OpBuilder &b, Value storage, CommitRegion &region) {
+    auto cst = [&](unsigned value) -> Value {
+      return arith::ConstantOp::create(b, loc, b.getI32IntegerAttr(value));
+    };
+    func::CallOp::create(b, loc, copyFn,
+                         ValueRange{storage, cst(region.current),
+                                    cst(region.next), cst(region.bytes)});
+  };
+  SmallVector<func::FuncOp> commitFns(numParts);
+  for (unsigned p = 0; p < numParts; ++p) {
+    if (commitRegions[p].bytes == 0)
       continue;
-    auto inner = cast<StateType>(res->type).getType();
-    auto value = StateReadOp::create(
-        builder, loc, getSlot(builder, storageArg, *res->shadowOffset, inner));
-    StateWriteOp::create(builder, loc,
-                         getSlot(builder, storageArg, res->offset, inner),
-                         value);
+    OpBuilder fb(evalFn.getContext());
+    fb.setInsertionPointAfter(evalFn);
+    auto fn = func::FuncOp::create(
+        fb, loc, (evalFn.getName() + "_commit" + Twine(p)).str(), fnType);
+    auto *entry = fn.addEntryBlock();
+    OpBuilder b = OpBuilder::atBlockEnd(entry);
+    emitCopy(b, entry->getArgument(0), commitRegions[p]);
+    func::ReturnOp::create(b, loc);
+    commitFns[p] = fn;
   }
+  bool anySpawn = false;
+  for (unsigned p = 1; p < numParts; ++p) {
+    if (!commitFns[p])
+      continue;
+    auto fnPtr = func::ConstantOp::create(
+        builder, loc, fnType,
+        FlatSymbolRefAttr::get(commitFns[p].getSymNameAttr()));
+    auto index =
+        arith::ConstantOp::create(builder, loc, builder.getI32IntegerAttr(p));
+    func::CallOp::create(builder, loc, spawnFn,
+                         ValueRange{storageArg, fnPtr, index});
+    anySpawn = true;
+  }
+  if (commitFns[0])
+    emitCopy(builder, storageArg, commitRegions[0]);
+  if (commitRegions[serialPart].bytes != 0)
+    emitCopy(builder, storageArg, commitRegions[serialPart]);
+  if (anySpawn)
+    func::CallOp::create(builder, loc, joinFn, ValueRange{storageArg});
   for (auto &d : deferred) {
     auto validSlot = getSlot(builder, storageArg, d.validOffset, i1);
     auto valid = StateReadOp::create(builder, loc, validSlot);
@@ -766,6 +833,24 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
                          write.getValue());
   }
 
+  // Apply the relocation to every access in the module and to the layout
+  // recorded in the model.
+  getOperation()->walk([&](StorageGetOp getOp) {
+    auto it = relocation.find(getOp.getOffset());
+    if (it != relocation.end() && !isa<MemoryType>(getOp.getType()))
+      getOp.setOffset(it->second);
+  });
+  for (auto &op : modelOp.getBodyBlock()) {
+    if (isa<AllocMemoryOp>(op))
+      continue;
+    auto offset = op.getAttrOfType<IntegerAttr>("offset");
+    if (!offset)
+      continue;
+    auto it = relocation.find(offset.getValue().getZExtValue());
+    if (it != relocation.end())
+      op.setAttr("offset", builder.getI32IntegerAttr(it->second));
+  }
+
   alignCacheLine();
   modelOp.setStorageBytes(storageBytes);
 
@@ -792,7 +877,7 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
                                         1.0))
      << ", heaviest/ideal "
      << llvm::format("%.2f", double(maxLoad) * numParts / double(totalWeight))
-     << ", shadowed states " << numShadowed << " (" << shadowBytes
+     << ", private states " << numPrivate << ", shadowed states " << numShadowed << " (" << shadowBytes
      << " bytes), deferred memory writes " << deferred.size()
      << ", spilled live-ins " << spills.size() << ", outside writes mirrored "
      << outsideWrites.size() << ", storage " << *modelOp.getStorageBytes()

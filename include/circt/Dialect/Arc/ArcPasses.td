@@ -444,7 +444,9 @@ def PartitionEval : Pass<"arc-partition-eval", "mlir::ModuleOp"> {
     Option<"numPartitions", "partitions", "unsigned", "0",
       "Number of partitions (0 disables the pass)">,
     Option<"balanceSlack", "balance-slack", "unsigned", "5",
-      "Allowed partition weight above the ideal share, in percent">
+      "Allowed partition weight above the ideal share, in percent">,
+    Option<"relocateStates", "relocate-states", "bool", "true",
+      "Move states written by one partition only into a region of their own">
   ];
 }
 
