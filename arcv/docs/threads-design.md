@@ -326,8 +326,16 @@ built-in greedy assignment on the largest block.
   clocked DPI calls that print; the output of `--threads=1|2|3` is byte-identical to the
   single-threaded model's.
 - **Unit tests.** `test/Dialect/Arc/partition-eval*.mlir`: shadowing, commit, deferred memory
-  writes, spills, the serial residual, block fusion and its refusal, and the read-after-write
-  diagnostic.
+  writes, spills, the serial residual, block fusion and its refusal, and the diagnostics.
+- **Independent review.** A reviewer who did not write the pass tried to break it: 90 random
+  designs (4–14 registers with enables and resets, memories with several ports, two clocks or a
+  derived clock) at 1, 2, 3 and 5 partitions against the serial model, and 24 of the JIT
+  integration tests at 1–3 partitions, showed no difference. The review found six defects
+  outside what Rocket and BOOM exercise (two models in one module, tracing, serial operations
+  that take a storage handle, a state written by a group of units, a unit with a result,
+  a live-in value without a bit width); all are fixed or refused with a diagnostic and have
+  regression tests (`partition-eval-*.mlir`, `JIT/threads-two-models.mlir`). The code generated
+  for Rocket and BOOM is byte-identical before and after these fixes.
 - `check-circt` passes with the pass in the tree (it is off unless `--threads` is given).
 
 ## 6. Measurements
@@ -455,8 +463,11 @@ LAPTOP-TABLE
 **Prototype-only today:** the good partitions come from an external partitioner through files
 (the built-in assignment is a greedy placeholder); the thread pool is global, supports one model
 instance per process and spins forever; storage alignment is handled by padding; trace taps of
-moved states are not updated (tracing with `--threads` is unsupported); blocks with a
-read-after-write or a state written by two partitions are refused, not handled; the serial
+moved states are not updated (tracing with `--threads` is refused); blocks with a
+read-after-write, serial operations that take a state or storage handle, and live-in values
+without a bit width are refused, not handled; a register poked from outside (through the state
+file offsets) between evals is overwritten by the next commit unless its "next" copy is written
+too; the serial
 fallback for small designs is missing; profiling hooks and the `--threads-*` debugging options
 are not a stable interface.
 
