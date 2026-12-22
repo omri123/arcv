@@ -318,7 +318,8 @@ built-in greedy assignment on the largest block.
   Rocket small at 2 and 4 partitions, BOOM small at 2, 4 and 8, BOOM mega at 1, 2, 4, 8 and 16,
   with fused clock blocks and with only the largest block partitioned, with hypergraph, greedy
   and profile-guided assignments, with and without state relocation.
-- **ISA suite in lockstep** (riscv-tests rv64ui/um/ua/uc, 86 tests): ISA-RESULT
+- **ISA suite in lockstep** (riscv-tests rv64ui/um/ua/uc, 86 tests): 86 of 86 pass on Rocket small
+  at 4 partitions, BOOM small at 4 and BOOM mega at 4 and 8.
 - **Timing runs.** Every run of every variant in §6 simulated exactly the cycle count of the
   single-threaded model.
 - **Order of side effects.** `integration_test/arcilator/JIT/threads.mlir`: a model with two
