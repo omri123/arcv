@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+# Part of the arcv project, under the Apache License v2.0 with LLVM Exceptions.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""Tests of the arcv driver.
+
+  python3 arcv/test/test_driver.py                 # everything that can run
+  python3 arcv/test/test_driver.py CommandLine     # unit tests only (no tools needed)
+
+Differential cases (class Cases): each case in `cases/` is a design and a C++
+harness written against the Verilator model API.  The harness output expected
+from the simulation is in `cases/<id>.expect`; it was recorded from Verilator
+5.054 and is the definition of correct.  A case that arcv does not reproduce
+yet is marked as an expected failure with its reason (see section 9 of
+arcv/docs/compat-design.md); when it starts to pass, the run fails with
+"unexpected success" and the mark has to be removed.
+
+  ARCV_REFERENCE_VERILATOR=/path/to/verilator   also build every case with
+        Verilator and check that the .expect files still match it, and compare
+        waveform files signal by signal.
+  ARCV_RECORD=1 (with the reference)            rewrite the .expect files.
+
+The cases need ARCV_CIRCT_ROOT (or a `build` directory in the source tree) and
+a Verilator runtime (ARCV_VERILATOR_ROOT or VERILATOR_ROOT); they are skipped
+when either is missing.
+"""
+
+import importlib.machinery
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARCV = os.path.normpath(os.path.join(HERE, "..", "driver", "arcv"))
+CASES = os.path.join(HERE, "cases")
+REFERENCE = os.environ.get("ARCV_REFERENCE_VERILATOR")
+RECORD = os.environ.get("ARCV_RECORD") == "1"
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("arcv_driver", ARCV)
+spec = importlib.util.spec_from_loader("arcv_driver", loader)
+arcv = importlib.util.module_from_spec(spec)
+loader.exec_module(arcv)
+
+
+def parse(*argv):
+    opts = arcv.Options()
+    arcv.parse_args(list(argv), opts)
+    return opts
+
+
+def run_arcv(*argv, cwd=None):
+    return subprocess.run([sys.executable, ARCV, *argv], capture_output=True, text=True, cwd=cwd)
+
+
+class CommandLine(unittest.TestCase):
+    def test_single_and_double_dash(self):
+        a = parse("-cc", "-Mdir", "d", "-prefix", "Vx", "-top", "t", "a.v")
+        b = parse("--cc", "--Mdir", "d", "--prefix", "Vx", "--top-module", "t", "a.v")
+        for o in (a, b):
+            self.assertEqual((o.mode, o.mdir, o.prefix, o.top, o.vfiles), ("cc", "d", "Vx", "t", ["a.v"]))
+
+    def test_plusargs_and_joined(self):
+        o = parse("+incdir+a+b", "-Ic", "+define+X=1+Y", "-DZ=2", "-GW=8", "+libext+.v+.sv", "-y", "lib")
+        self.assertEqual(o.incdirs, ["a", "b", "c"])
+        self.assertEqual(o.defines, ["X=1", "Y", "Z=2"])
+        self.assertEqual(o.params, ["W=8"])
+        self.assertEqual(o.libexts, [".v", ".sv"])
+        self.assertEqual(o.libdirs, ["lib"])
+
+    def test_binary_implies(self):
+        o = parse("--binary", "t.sv")
+        self.assertTrue(o.main and o.exe and o.build and o.mode == "cc" and o.timing)
+
+    def test_jobs(self):
+        self.assertEqual(parse("-j", "4", "t.v").jobs, 4)
+        o = parse("-j", "t.v")
+        self.assertEqual((o.jobs, o.vfiles), (0, ["t.v"]))
+        self.assertEqual(parse("--build-jobs", "3").jobs, 3)
+
+    def test_file_kinds(self):
+        o = parse("t.v", "main.cpp", "x.sv", "lib.a", "y.cc")
+        self.assertEqual(o.vfiles, ["t.v", "x.sv"])
+        self.assertEqual(o.cppfiles, ["main.cpp", "y.cc"])
+        self.assertEqual(o.libs, ["lib.a"])
+
+    def test_ignored(self):
+        o = parse("-Wall", "-Wno-WIDTH", "-Wno-fatal", "--x-assign", "fast", "--x-initial", "0",
+                  "-O3", "-Oi", "-fno-inline", "--fdedup", "-fno-dfg-peephole-foo", "--debug-check",
+                  "--comp-limit-members", "10", "+librescan", "+notimingchecks", "--threads", "1",
+                  "-sv", "--language", "1800-2023", "--future0", "some-option", "t.v")
+        self.assertEqual((o.unsupported, o.no_effect, o.vfiles), ([], [], ["t.v"]))
+
+    def test_no_effect_warns(self):
+        o = parse("--assert", "--no-assert", "--x-assign", "unique", "--x-assign", "1",
+                  "--x-initial", "unique", "--language", "1364-2005", "--default-language", "1800-2017")
+        self.assertEqual(o.unsupported, [])
+        self.assertEqual(len(o.no_effect), 7)
+        p = run_arcv("--lint-only", "--no-assert", "--x-assign", "unique", os.path.join(CASES, "widths.sv"))
+        self.assertIn("%Warning: arcv: --no-assert:", p.stderr)
+        self.assertIn("%Warning: arcv: --x-assign unique:", p.stderr)
+
+    def test_timing_option(self):
+        self.assertIsNone(parse("t.v").timing)
+        self.assertTrue(parse("--no-timing", "--timing").timing)
+        self.assertFalse(parse("--timing", "--no-timing").timing)
+
+    def test_valued_ignored_and_pvalue(self):
+        o = parse("--decorations", "node", "-pvalue+W=4", "t.v")
+        self.assertEqual((o.vfiles, o.params, o.unsupported), (["t.v"], ["W=4"], []))
+
+    def test_unsupported_is_reported(self):
+        o = parse("--cc", "--no-such-option", "--pins-bv", "t.v", "+nonsense+x", "--fzzz",
+                  "--flatten-typo", "-Oxy", "--x-assign-typo")
+        self.assertEqual(o.unsupported, ["--no-such-option", "--pins-bv", "+nonsense+x", "--fzzz",
+                                         "--flatten-typo", "-Oxy", "--x-assign-typo"])
+        p = run_arcv("--cc", "--no-such-option", "t.v")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("%Error: arcv: unsupported option '--no-such-option'", p.stderr)
+
+    def test_runtime_version_is_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "include"))
+            open(os.path.join(d, "include", "verilated.h"), "w").close()
+            with open(os.path.join(d, "include", "verilated_config.h"), "w") as f:
+                f.write("#define VERILATOR_VERSION_INTEGER 5032000\n")
+            env = dict(os.environ, ARCV_VERILATOR_ROOT=d)
+            p = subprocess.run([sys.executable, ARCV, "--getenv", "VERILATOR_ROOT"],
+                               capture_output=True, text=True, env=env)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("is version 5032000", p.stderr)
+            with open(os.path.join(d, "include", "verilated_config.h"), "w") as f:
+                f.write(f"#define VERILATOR_VERSION_INTEGER {arcv.RUNTIME_VERSION_INTEGER}\n")
+            p = subprocess.run([sys.executable, ARCV, "--getenv", "VERILATOR_ROOT"],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, d))
+
+    def test_argument_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "in.vc"), "w") as f:
+                f.write("// comment\n+incdir+inc -DA=1\n# other comment\n-y lib top.v\n")
+            o = parse("-f", os.path.join(d, "in.vc"))
+            self.assertEqual((o.incdirs, o.defines, o.libdirs, o.vfiles), (["inc"], ["A=1"], ["lib"], ["top.v"]))
+            o = parse("-F", os.path.join(d, "in.vc"))
+            self.assertEqual(o.vfiles, [os.path.join(d, "top.v")])
+
+    def test_mangle(self):
+        self.assertEqual(arcv.mangle("a_b"), "a_b")
+        self.assertEqual(arcv.mangle("a__b"), "a___05Fb")
+        self.assertEqual(arcv.mangle("a.b"), "a__02Eb")
+
+    def test_port_types(self):
+        P = arcv.Port
+        got = [(P("in", "c", n).ctype, P("in", "c", n).size) for n in (1, 8, 9, 16, 17, 32, 33, 64, 65, 70, 200)]
+        self.assertEqual(got, [("CData", 1), ("CData", 1), ("SData", 2), ("SData", 2), ("IData", 4),
+                               ("IData", 4), ("QData", 8), ("QData", 8), ("VlWide<3>", 12),
+                               ("VlWide<3>", 12), ("VlWide<7>", 28)])
+        p = P("out", "c", 17)
+        p.offset = 40
+        self.assertFalse(p.aliased)  # 3 bytes in the Arc state, 4 in the C++ type
+        p = P("out", "c", 32)
+        p.offset = 40
+        self.assertTrue(p.aliased)
+
+    def test_timescale_text(self):
+        self.assertEqual(arcv.timescale_exponents("1ns/10ps"), (-9, -11))
+        self.assertEqual(arcv.timescale_exponents("100us"), (-4, -4))
+        self.assertEqual([arcv.exponent_text(e) for e in (-12, -11, -10, -9, 0)],
+                         ["1ps", "10ps", "100ps", "1ns", "1s"])
+
+
+class TimescaleScan(unittest.TestCase):
+    """Time scale of a design from its sources (rules measured on Verilator 5.054)."""
+
+    def scale(self, files, *argv):
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for name, text in files.items():
+                paths.append(os.path.join(d, name))
+                with open(paths[-1], "w") as f:
+                    f.write(text)
+            opts = parse(*argv, "-I" + d, *[p for p in paths if p.endswith(".sv")])
+            return arcv.design_timescale(opts)
+
+    def test_default(self):
+        self.assertEqual(self.scale({"a.sv": "module top; endmodule\n"}), (-12, -12, (-12, -12)))
+        self.assertEqual(self.scale({"a.sv": "module top; endmodule\n"}, "--timescale", "1us/10ns"),
+                         (-6, -8, (-6, -8)))
+
+    def test_directive_wins_over_option(self):
+        src = {"a.sv": "`timescale 1ns/1ns\nmodule top; endmodule\n"}
+        self.assertEqual(self.scale(src)[:2], (-9, -9))
+        self.assertEqual(self.scale(src, "--timescale", "1us/1us")[:2], (-9, -9))
+
+    def test_module_without_scale(self):
+        first = {"a.sv": "module sub; endmodule\n`timescale 1ns/1ns\nmodule top; sub u(); endmodule\n"}
+        self.assertEqual(self.scale(first), (-9, -9, (-9, -9)))
+        self.assertEqual(self.scale(first, "--timescale", "1us/1us"), (-6, -9, (-6, -6)))
+        later = {"a.sv": "module top; sub u(); endmodule\n`timescale 1ns/10ps\nmodule sub; endmodule\n"}
+        self.assertEqual(self.scale(later), (-9, -11, (-9, -11)))
+
+    def test_first_module_gives_unit_finest_precision(self):
+        src = {"a.sv": "`timescale 1us/1ns\nmodule sub; endmodule\n"
+                       "`timescale 1ns/100ps\nmodule top; sub u(); endmodule\n"}
+        self.assertEqual(self.scale(src)[:2], (-6, -10))
+
+    def test_timeunit_declarations(self):
+        src = {"a.sv": "module top; timeunit 10ns; timeprecision 100ps; endmodule\n"}
+        self.assertEqual(self.scale(src)[:2], (-8, -10))
+        src = {"a.sv": "module top; timeunit 1ns / 1ps; endmodule\n"}
+        self.assertEqual(self.scale(src)[:2], (-9, -12))
+
+    def test_include_conditionals_comments(self):
+        src = {
+            "ts.vh": "`timescale 1us/100ns\n",
+            "a.sv": '`include "ts.vh"\n`ifdef NEVER\n`timescale 1s/1s\n`endif\n'
+                    "// `timescale 1fs/1fs\n/* module ghost; endmodule */\n"
+                    'module top; initial $display("`timescale 1s/1s module x"); endmodule\n',
+        }
+        self.assertEqual(self.scale(src)[:2], (-6, -7))
+        self.assertEqual(self.scale(src, "-DNEVER")[:2], (0, 0))
+
+
+def have_tools():
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            t = arcv.Tools()
+            t.verilator_root()
+            for name in ("circt-verilog", "arcilator", "opt", "llc"):
+                t.tool(name)
+            return True
+    except SystemExit:
+        return False
+
+
+def vcd_changes(path):
+    """Map hierarchical signal name -> list of (time, value) changes."""
+    scope, names, vals, t, hdr = [], {}, {}, 0, True
+    with open(path, errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if hdr:
+                m = re.match(r"\$scope \S+ (\S+) \$end", line)
+                if m:
+                    scope.append(m.group(1))
+                elif line.startswith("$upscope"):
+                    scope.pop()
+                elif line.startswith("$enddefinitions"):
+                    hdr = False
+                else:
+                    m = re.match(r"\$var \S+ \d+ (\S+) (\S+)", line)
+                    if m:
+                        names.setdefault(m.group(1), []).append(".".join(scope + [m.group(2)]))
+                continue
+            if not line or line[0] == "$":
+                continue
+            if line[0] == "#":
+                t = int(line[1:])
+                continue
+            v, code = line[1:].split() if line[0] in "bB" else (line[0], line[1:])
+            seq = vals.setdefault(code, [])
+            v = v.lstrip("0") or "0"
+            if not seq or seq[-1][1] != v:
+                seq.append((t, v))
+    return {n: vals.get(code, []) for code, ns in names.items() for n in ns}
+
+
+def vcd_timescale(path):
+    with open(path, errors="replace") as f:
+        m = re.search(r"\$timescale\s+(\S+)\s+\$end", f.read(4096))
+    return m.group(1) if m else None
+
+
+# Reasons for expected failures: differences from Verilator that are not in the
+# driver.  Each is described, with its case, in compat-design.md section 9.
+POST_EDGE = "$display in a clocked process prints values from after the clock edge"
+FIRST_EVAL = "the first eval() sees clock edges that Verilator does not"
+ERRORS = "$error and failing assertions do not stop the simulation"
+XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
+
+
+class Case:
+    def __init__(self, ident, design, top, flags=(), args=(), xfail=None, lines=None, vcd=False):
+        self.ident = ident  # name of the test and of cases/<ident>.expect
+        self.design = design  # cases/<design>.sv and, unless given, cases/<design>.cpp
+        self.harness = design.split("_")[0] if design.startswith("timescale") else design
+        self.top = top
+        self.flags = tuple(flags)
+        self.args = tuple(args)  # after the waveform file name, which is argv[1]
+        self.xfail = xfail
+        self.lines = lines  # slice of output lines to compare (default: all)
+        self.vcd = vcd  # the harness writes a waveform file
+
+
+ALL_CASES = [
+    # The fixture of the build and trace tests.  Its $display shows the
+    # post-edge difference; the final values are right.
+    Case("counter", "counter", "counter", xfail=POST_EDGE),
+    Case("counter_final", "counter", "counter", lines=slice(-2, None)),
+    Case("counter_trace", "counter", "counter", flags=["--trace"], lines=slice(-2, None), vcd=True),
+    # Ports of 1 to 200 bits, signed, offset and big-endian ranges.
+    Case("widths", "widths", "w"),
+    # Two clocks, divided clock, clock as data, latch, resets, initial values.
+    Case("clocks", "clocks", "c", args=["0"], xfail=FIRST_EVAL),
+    Case("clocks_steady", "clocks", "c", args=["0"], lines=slice(6, None)),
+    Case("clocks_high", "clocks", "c", args=["1"], xfail=FIRST_EVAL),
+    Case("first_eval_low", "first_eval", "n", xfail=FIRST_EVAL),
+    Case("first_eval_high", "first_eval", "n", args=["1"], xfail=FIRST_EVAL),
+    Case("display_edge", "display_edge", "p", xfail=POST_EDGE),
+    Case("formats", "formats", "f", xfail=POST_EDGE),
+    Case("errors", "errors", "e", xfail=ERRORS),
+    Case("xvalues", "xvalues", "x", xfail=XVALUES),
+    # Delays driven through eventsPending() / nextTimeSlot().
+    Case("delays", "delays", "d", flags=["--timing"]),
+    # Waveforms: one instance, two instances in one file, file opened late.
+    Case("trace", "trace", "tr", flags=["--trace"], args=["0"], vcd=True),
+    Case("trace_two", "trace", "tr", flags=["--trace"], args=["1"], vcd=True),
+    Case("trace_late", "trace", "tr", flags=["--trace"], args=["2"], vcd=True),
+    # Time scale from the sources (see TimescaleScan for the rules).
+    Case("timescale_3", "timescale_3", "top", flags=["--timescale", "1us/1us"]),
+    Case("timescale_4", "timescale_4", "top"),
+    Case("timescale_6", "timescale_6", "top"),
+    Case("timescale_7", "timescale_7", "top"),
+]
+
+
+@unittest.skipUnless(have_tools(), "CIRCT tools or Verilator runtime not found")
+class Cases(unittest.TestCase):
+    """Generated: one test per entry of ALL_CASES (see the end of the file)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="arcv-test-")
+        cls.built = {}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, True)
+
+    def build(self, tool, case):
+        """Build the case once per tool and flag set; return the executable."""
+        key = (tool, case.design, case.flags)
+        if key not in self.built:
+            mdir = os.path.join(self.dir, f"{len(self.built)}")
+            cmd = [tool, "--cc", "--exe", "--build", "-j", "2", "-Wno-fatal", "--top-module", case.top,
+                   "--Mdir", mdir, "-o", "sim", *case.flags, os.path.join(CASES, case.design + ".sv"),
+                   os.path.join(CASES, case.harness + ".cpp")]
+            env = dict(os.environ)
+            if tool != ARCV:
+                env.pop("VERILATOR_ROOT", None)
+            p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            self.built[key] = (os.path.join(mdir, "sim"), p)
+        exe, p = self.built[key]
+        self.assertEqual(p.returncode, 0, f"build failed:\n{(p.stdout + p.stderr)[-3000:]}")
+        return exe
+
+    def simulate(self, exe, case, tag):
+        vcd = os.path.join(self.dir, f"{case.ident}.{tag}.vcd")
+        p = subprocess.run([exe, vcd, *case.args], capture_output=True, text=True, timeout=60,
+                           cwd=self.dir)
+        # Messages name source files as they were given to the tool; drop the
+        # directory so that the expected output does not depend on the machine.
+        out = p.stdout
+        for prefix in {CASES, os.path.realpath(CASES)}:
+            out = out.replace(prefix + os.sep, "")
+        return out + f"exit={p.returncode}\n", vcd
+
+    def check(self, case):
+        expect_path = os.path.join(CASES, case.ident + ".expect")
+        ref_vcd = None
+        if REFERENCE:
+            ref, ref_vcd = self.simulate(self.build(REFERENCE, case), case, "ref")
+            if RECORD:
+                with open(expect_path, "w") as f:
+                    f.write(ref)
+        with open(expect_path) as f:
+            expect = f.read()
+        if REFERENCE:
+            self.assertEqual(ref, expect, f"{case.ident}.expect is not what the reference prints")
+        got, vcd = self.simulate(self.build(ARCV, case), case, "arcv")
+        part = case.lines or slice(None)
+        self.assertEqual(got.splitlines()[part], expect.splitlines()[part])
+        if case.vcd:
+            mine = vcd_changes(vcd)
+            self.assertGreater(len(mine), 5)
+            if ref_vcd:
+                theirs = vcd_changes(ref_vcd)
+                common = sorted(set(mine) & set(theirs))
+                self.assertGreaterEqual(len(common), 15)
+                for name in common:
+                    self.assertEqual(mine[name], theirs[name], name)
+                self.assertEqual(vcd_timescale(vcd), vcd_timescale(ref_vcd))
+
+
+def _case_test(case):
+    def test(self):
+        self.check(case)
+    test.__doc__ = f"{case.ident}" + (f" (expected failure: {case.xfail})" if case.xfail else "")
+    return unittest.expectedFailure(test) if case.xfail else test
+
+
+for _case in ALL_CASES:
+    setattr(Cases, "test_" + _case.ident, _case_test(_case))
+
+
+@unittest.skipUnless(have_tools(), "CIRCT tools or Verilator runtime not found")
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="arcv-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_make_interface(self):
+        """--cc without --build, then `make -C <Mdir> -f V<top>.mk` as with Verilator."""
+        mdir = os.path.join(self.dir, "m")
+        p = run_arcv("--cc", "--exe", "--top-module", "counter", "--Mdir", mdir,
+                     os.path.join(CASES, "counter.sv"), os.path.join(CASES, "counter.cpp"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for f in ("Vcounter.h", "Vcounter.cpp", "Vcounter.mk", "Vcounter_classes.mk", "Vcounter___024root.h"):
+            self.assertTrue(os.path.isfile(os.path.join(mdir, f)), f)
+        p = subprocess.run(["make", "-C", mdir, "-f", "Vcounter.mk", "-j2"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+        out = subprocess.run([os.path.join(mdir, "Vcounter")], capture_output=True, text=True).stdout
+        with open(os.path.join(CASES, "counter.expect")) as f:
+            self.assertEqual(out.splitlines()[-1], f.read().splitlines()[-2])
+
+    def test_delays_need_timing(self):
+        """Delays without --timing are an error, not a silently different simulation."""
+        src = os.path.join(CASES, "delays.sv")
+        p = run_arcv("--cc", "--no-timing", "--top-module", "d", "--Mdir", os.path.join(self.dir, "a"), src)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("%Error: arcv: unsupported: --no-timing with a design that has delays", p.stderr)
+        p = run_arcv("--cc", "--top-module", "d", "--Mdir", os.path.join(self.dir, "b"), src)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("%Error: arcv: the design has delays: use --timing", p.stderr)
+        p = run_arcv("--cc", "--no-timing", "--top-module", "w", "--Mdir", os.path.join(self.dir, "c"),
+                     os.path.join(CASES, "widths.sv"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

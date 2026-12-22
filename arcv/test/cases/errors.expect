@@ -1,0 +1,10 @@
+i=0 cyc=1
+i=1 cyc=1
+i=2 cyc=2
+i=3 cyc=2
+i=4 cyc=3
+i=5 cyc=3
+[7] %Error: errors.sv:4: Assertion failed in TOP.e: d is three at cyc 3
+%Error: errors.sv:4: Verilog $stop
+Aborting...
+exit=1

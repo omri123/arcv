@@ -1,0 +1,6 @@
+time=1 cyc=0 d=0 hex=[00000000] oct=[000]
+time=3 cyc=1 d=2 hex=[00000001] oct=[001]
+time=5 cyc=2 d=4 hex=[00000002] oct=[002]
+time=7 cyc=3 d=6 hex=[00000003] oct=[003]
+done prec=-12 unit=-12
+exit=0

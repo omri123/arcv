@@ -1,0 +1,38 @@
+hello init
+i=0 clk=1 q=07 cyc=1 fin=0
+i=1 clk=0 q=07 cyc=1 fin=0
+i=2 clk=1 q=0e cyc=2 fin=0
+i=3 clk=0 q=0e cyc=2 fin=0
+i=4 clk=1 q=15 cyc=3 fin=0
+i=5 clk=0 q=15 cyc=3 fin=0
+t=0 cyc=3 q=15 time=0
+i=6 clk=1 q=1c cyc=4 fin=0
+i=7 clk=0 q=1c cyc=4 fin=0
+[                   0] [         4] [   28] [28   ] [4] [34] [A]
+i=8 clk=1 q=23 cyc=5 fin=0
+i=9 clk=0 q=23 cyc=5 fin=0
+signed   35 unsigned  35 bin 0011 str hi
+i=10 clk=1 q=2a cyc=6 fin=0
+i=11 clk=0 q=2a cyc=6 fin=0
+no newline;i=12 clk=1 q=31 cyc=7 fin=0
+i=13 clk=0 q=31 cyc=7 fin=0
+ wide 3100000007310000000731  59237365163141030467340081
+i=14 clk=1 q=38 cyc=8 fin=0
+i=15 clk=0 q=38 cyc=8 fin=0
+i=16 clk=1 q=3f cyc=9 fin=0
+i=17 clk=0 q=3f cyc=9 fin=0
+i=18 clk=1 q=46 cyc=10 fin=0
+i=19 clk=0 q=46 cyc=10 fin=0
+i=20 clk=1 q=4d cyc=11 fin=0
+i=21 clk=0 q=4d cyc=11 fin=0
+i=22 clk=1 q=54 cyc=12 fin=0
+i=23 clk=0 q=54 cyc=12 fin=0
+i=24 clk=1 q=5b cyc=13 fin=0
+i=25 clk=0 q=5b cyc=13 fin=0
+i=26 clk=1 q=62 cyc=14 fin=0
+i=27 clk=0 q=62 cyc=14 fin=0
+i=28 clk=1 q=69 cyc=15 fin=0
+i=29 clk=0 q=69 cyc=15 fin=0
+bye 15
+done time=150
+exit=0
