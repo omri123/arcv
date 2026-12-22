@@ -44,6 +44,7 @@
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
+#include "circt/Dialect/Seq/SeqOps.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
@@ -77,6 +78,7 @@ struct ProcessLowering {
   LogicalResult run();
 
 private:
+  LogicalResult checkMultiEventSampling();
   void rematerializeOutsideValues();
   void collectCaptures();
   void createCoroutine();
@@ -125,6 +127,79 @@ private:
 //===----------------------------------------------------------------------===//
 // Helpers
 //===----------------------------------------------------------------------===//
+
+/// Check whether a value depends on a register, through combinational logic
+/// and signals.
+static bool dependsOnRegister(Value value) {
+  SmallVector<Value> worklist{value};
+  DenseSet<Value> seen;
+  while (!worklist.empty()) {
+    auto current = worklist.pop_back_val();
+    if (!seen.insert(current).second)
+      continue;
+    auto *op = current.getDefiningOp();
+    if (!op)
+      continue;
+    if (isa<seq::FirRegOp, seq::CompRegOp, seq::CompRegClockEnabledOp,
+            seq::ShiftRegOp, seq::FirMemReadOp, seq::FirMemReadWriteOp>(op))
+      return true;
+    if (isa<llhd::ProcessOp>(op))
+      continue;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      for (auto *user : probeOp.getSignal().getUsers())
+        if (auto driveOp = dyn_cast<llhd::DriveLikeOp>(user))
+          worklist.push_back(driveOp.getValue());
+      continue;
+    }
+    worklist.append(op->operand_begin(), op->operand_end());
+  }
+  return false;
+}
+
+/// Reject a process that waits for different events at different waits and
+/// reads a register it does not wait for. The coroutine instance is resumed
+/// with one static sensitivity for all waits, and the phase in which it samples
+/// a register is chosen for the latest of these events, which is wrong at the
+/// waits for an earlier event (`@(posedge clk) ... @(posedge div) ...` reading
+/// a register on `clk`). Better an error than a silently wrong value.
+LogicalResult ProcessLowering::checkMultiEventSampling() {
+  auto &body = processOp.getBody();
+  SmallVector<SmallVector<Value>> eventSets;
+  DenseSet<Value> observed;
+  for (auto &block : body) {
+    auto waitOp = dyn_cast<llhd::WaitOp>(block.getTerminator());
+    if (!waitOp || waitOp.getObserved().empty())
+      continue;
+    SmallVector<Value> events;
+    for (auto value : waitOp.getObserved())
+      if (!body.isAncestor(value.getParentRegion()))
+        events.push_back(value);
+    llvm::sort(events, [](Value a, Value b) {
+      return a.getAsOpaquePointer() < b.getAsOpaquePointer();
+    });
+    events.erase(llvm::unique(events), events.end());
+    observed.insert(events.begin(), events.end());
+    if (!llvm::is_contained(eventSets, events))
+      eventSets.push_back(events);
+  }
+  if (eventSets.size() < 2)
+    return success();
+
+  WalkResult result = body.walk([&](Operation *op) {
+    for (auto operand : op->getOperands()) {
+      if (body.isAncestor(operand.getParentRegion()) ||
+          observed.contains(operand) || !dependsOnRegister(operand))
+        continue;
+      processOp.emitOpError()
+          << "waits for different events and reads a register it does not "
+             "wait for; arcilator cannot sample the register at the right "
+             "time for each of the events";
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
+}
 
 /// Recompute side-effect-free values that only depend on values defined outside
 /// the process in every block that uses them. A process observes values defined
@@ -540,6 +615,8 @@ void ProcessLowering::buildInstance() {
 }
 
 LogicalResult ProcessLowering::run() {
+  if (failed(checkMultiEventSampling()))
+    return failure();
   rematerializeOutsideValues();
   collectCaptures();
   createCoroutine();
