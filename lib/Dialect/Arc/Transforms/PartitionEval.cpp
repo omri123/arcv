@@ -6,26 +6,33 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// PROTOTYPE (arcv threads spike). Splits the body of the largest clocked
-// `scf.if` of a model's eval function into N partition functions that can run
-// concurrently, in the style of replication-aided partitioning (RepCut):
+// PROTOTYPE (arcv threads spike); design note: arcv/docs/threads-design.md.
 //
-// - A "unit" is a top-level operation of the clocked body with a side effect
+// Splits the clock blocks of a model's eval function (its top-level `scf.if`s)
+// into N partition functions that can run concurrently, in the style of
+// replication-aided partitioning (RepCut):
+//
+// - All clock blocks form one region if no block reads what an earlier block
+//   writes; otherwise only the largest block is partitioned.
+// - A "unit" is a top-level operation of a clock block with a side effect
 //   (state write, memory write, or an `scf.if` containing such). Every unit is
 //   assigned to exactly one partition. Pure operations (including state and
 //   memory reads) are replicated into every partition whose units need them.
-// - A state that is written by one partition and read by another is written
-//   to a shadow slot instead; the shadow is copied back after all partitions
-//   have finished ("commit"). Memory writes are deferred the same way.
-// - Values computed outside the clocked body and used inside it are passed
-//   through spill slots in the model storage.
+// - Every state written in the region moves to a part of the storage owned by
+//   its partition. A state that another partition reads is written to a
+//   "next" copy; after all partitions have finished, each partition copies
+//   its "next" region over its "current" one ("commit"). Memory writes are
+//   recorded and applied by the calling thread after the commit.
+// - Values computed outside the region and used inside it are passed through
+//   spill slots in the model storage.
 // - Operations with other side effects stay in the eval function and run
 //   serially, in their original order, after the partitions and before the
 //   commit.
 //
 // The eval function calls `arcv_par_spawn(storage, fn, index)` for partitions
-// 1..N-1, runs partition 0 itself, and then calls `arcv_par_join(storage)`.
-// These two functions are provided by `arcv/threads/arcv_threads.cpp`.
+// 1..N-1, runs partition 0 itself, and then calls `arcv_par_join(storage)`;
+// the commit is dispatched the same way and uses `arcv_par_copy`. These
+// functions are provided by `arcv/threads/arcv_threads.cpp`.
 //
 //===----------------------------------------------------------------------===//
 
