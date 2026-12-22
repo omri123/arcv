@@ -33,10 +33,12 @@ the architecture we recommend, what it asks of the other tracks, and the plan.
   | Rocket small | 1.19× | 1.50× | | 0.98× / 0.92× |
   | BOOM small | 2.10× | 2.40× | 3.22× | 1.21× / 1.77× / 2.15× |
   | BOOM mega | 1.86× | 3.69× (3.90× with profile feedback) | 5.98× | 2.49× / 8.53× / 12.65× |
+  | BOOM mega, two cores | 2.12× | 3.64× | 6.70× | 1.74× / 6.06× / 16.7× |
 
   In absolute speed the threaded arcilator model is 0.95× / 0.55× / 0.60× of Verilator at
-  2 / 4 / 8 threads on BOOM mega (1.27× at one thread), 0.79× / 0.62× / 0.68× on BOOM small
-  (0.46× at one thread) and 0.87× / 1.15× on Rocket (0.71×).
+  2 / 4 / 8 threads on BOOM mega (1.27× at one thread), 1.77× / 0.88× / 0.58× on the two-core
+  BOOM mega (1.46×), 0.79× / 0.62× / 0.68× on BOOM small (0.46×) and 0.87× / 1.15× on Rocket
+  (0.71×).
 - **What limits the prototype** (BOOM mega, §6.3): at 8 threads the partitions together need the
   same CPU time as Verilator's 8 threads (5.2 s against at most 5.3 s on one program), but the
   slowest partition takes 1.30× the mean because the static cost estimate is wrong by ±30% per
@@ -295,9 +297,9 @@ built-in greedy assignment on the largest block.
 | | 4 | 2.8% | 1.07 | 7,868 (10.4 KB) | 13.3% | 1.13 |
 | | 8 | 6.9% | 1.18 | 19,917 (26.9 KB) | 23.0% | 1.24 |
 | | 16 | 11.6% | 1.43 | 27,264 (36.5 KB) | | |
-| BOOM mega, two cores (not simulated) | 2 | 0.0% | 1.00 | | | |
-| | 4 | 0.9% | 1.03 | | 7.6% | 1.08 |
-| | 8 | 3.1% | 1.08 | | | |
+| BOOM mega, two cores | 2 | 0.0% | 1.00 | 2,068 of 70,506 (3.7 KB) | | |
+| | 4 | 0.9% | 1.03 | 15,828 (21.5 KB) | 7.6% | 1.08 |
+| | 8 | 3.1% | 1.08 | 17,710 (26.2 KB) | | |
 | | 16 | 6.9% | 1.19 | | | |
 
 - On the dual-core design (982,242 weight units, 33,846 units) the partitioner finds the cut
@@ -328,6 +330,7 @@ built-in greedy assignment on the largest block.
   after every eval. Every threaded arcilator build passed on five programs (median, qsort,
   dhrystone, memcpy, multiply; 15k–464k cycles each) with the reference cycle counts:
   Rocket small at 2 and 4 partitions, BOOM small at 2, 4 and 8, BOOM mega at 1, 2, 4, 8 and 16,
+  the two-core BOOM mega at 2, 4, 8 and 16 (two programs),
   with fused clock blocks and with only the largest block partitioned, with hypergraph, greedy
   and profile-guided assignments, with and without state relocation. Snitch (SystemVerilog
   through `circt-verilog`) passes at 2 partitions on three programs.
@@ -381,6 +384,14 @@ driver calls eval three times per cycle; one of them sees the clock edge.
 | 4 threads | 124.70 | 2.40× | 201.95 | 1.77× | 0.62 |
 | 8 threads | 167.71 | 3.22× | 245.13 | 2.15× | 0.68 |
 
+| BOOM mega, two cores (four programs, without qsort) | arcilator kHz | vs. 1 thread | Verilator kHz | vs. 1 thread | arcilator ÷ Verilator |
+|---|---:|---:|---:|---:|---:|
+| 1 thread | 5.39 | 1.00× | 3.70 | 1.00× | 1.46 |
+| 2 threads | 11.41 | 2.12× | 6.43 | 1.74× | 1.77 |
+| 4 threads | 19.62 | 3.64× | 22.42 | 6.06× | 0.88 |
+| 8 threads | 36.10 | 6.70× | 61.87 | 16.72× | 0.58 |
+| 16 threads (two L3 groups) | 39.55 | 7.34× | | | |
+
 | Rocket small | arcilator kHz | vs. 1 thread | Verilator kHz | vs. 1 thread | arcilator ÷ Verilator |
 |---|---:|---:|---:|---:|---:|
 | 1 thread | 435.9 | 1.00× | 615.1 | 1.00× | 0.71 |
@@ -396,7 +407,11 @@ at 16 threads. Per-program speedups are within ±2% of the geometric mean for ar
 - On BOOM mega Verilator scales superlinearly (8.5× on 4 threads). Its 6 MB single-threaded model
   is cache-bound; split over 4 cores it needs half the CPU time (§6.3). Arcilator's model gains
   much less from being split, and that, not synchronisation, is most of the 4-thread gap.
-- Both simulators lose when the threads span two L3 groups (16 threads).
+- On the two-core design the cut between the cores costs nothing (0.0% replicated): two threads
+  give 2.12×, more than Verilator's 1.74×. Beyond that the same limits as on one core apply
+  (measured partition times at 4 threads: 2.5 to 3.3 s for equal weights).
+- Both simulators lose when the threads span two L3 groups on the single-core design (16
+  threads); on the two-core design 16 threads still gain a little over 8.
 
 ### 6.2 What matters in the prototype (BOOM mega)
 
