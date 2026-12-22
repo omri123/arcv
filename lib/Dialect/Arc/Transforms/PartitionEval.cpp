@@ -48,6 +48,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/BitVector.h"
+#include <array>
 #include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/Debug.h"
@@ -66,6 +67,29 @@ namespace arc {
 using namespace mlir;
 using namespace circt;
 using namespace arc;
+
+/// Operation counts by kind, used to calibrate the cost model offline
+/// (`dump-graph` writes them to `<file>.features`).
+namespace {
+enum Feature {
+  FStateRead,
+  FStateWrite,
+  FMemRead,
+  FMemWrite,
+  FLogic,
+  FArith,
+  FMulDiv,
+  FMux,
+  FArrayElems,
+  FArrayGet,
+  FIf,
+  FCall,
+  FWideWords,
+  FOther,
+  NumFeatures
+};
+using Features = std::array<unsigned, NumFeatures>;
+} // namespace
 
 namespace {
 
@@ -105,9 +129,11 @@ struct PartitionEvalPass
 
   bool isPureCallee(func::FuncOp fn);
   unsigned calleeWeight(func::FuncOp fn);
+  void collectFeatures(Operation *root, Features &f);
 
   DenseMap<Operation *, bool> pureCallees;
   DenseMap<Operation *, unsigned> calleeWeights;
+  DenseMap<Operation *, Features> calleeFeatures;
   SymbolTable *symbolTable;
 };
 } // namespace
@@ -155,6 +181,47 @@ static unsigned opWeight(Operation *op) {
   if (isa<StateReadOp, StateWriteOp, MemoryReadOp, MemoryWriteOp>(op))
     weight += 1;
   return std::max(weight, 1U);
+}
+
+static void addFeatures(Operation *op, Features &f) {
+  if (isa<StorageGetOp, scf::YieldOp, func::ReturnOp>(op) ||
+      op->hasTrait<OpTrait::ConstantLike>())
+    return;
+  for (auto type : op->getResultTypes())
+    if (auto intType = dyn_cast<IntegerType>(type))
+      if (intType.getWidth() > 64)
+        f[FWideWords] += (intType.getWidth() - 1) / 64;
+  if (isa<StateReadOp>(op))
+    ++f[FStateRead];
+  else if (isa<StateWriteOp>(op))
+    ++f[FStateWrite];
+  else if (isa<MemoryReadOp>(op))
+    ++f[FMemRead];
+  else if (isa<MemoryWriteOp>(op))
+    ++f[FMemWrite];
+  else if (isa<comb::AndOp, comb::OrOp, comb::XorOp, comb::ICmpOp,
+               comb::ExtractOp, comb::ConcatOp, comb::ReplicateOp,
+               comb::ParityOp>(op))
+    ++f[FLogic];
+  else if (isa<comb::AddOp, comb::SubOp, comb::ShlOp, comb::ShrUOp,
+               comb::ShrSOp>(op))
+    ++f[FArith];
+  else if (isa<comb::MulOp, comb::DivUOp, comb::DivSOp, comb::ModUOp,
+               comb::ModSOp>(op))
+    ++f[FMulDiv];
+  else if (isa<comb::MuxOp>(op))
+    ++f[FMux];
+  else if (isa<hw::ArrayCreateOp, hw::ArrayInjectOp, hw::ArrayConcatOp>(op)) {
+    if (auto arrayType = dyn_cast<hw::ArrayType>(op->getResult(0).getType()))
+      f[FArrayElems] += arrayType.getNumElements();
+  } else if (isa<hw::ArrayGetOp, hw::ArraySliceOp>(op))
+    ++f[FArrayGet];
+  else if (isa<scf::IfOp>(op))
+    ++f[FIf];
+  else if (isa<func::CallOp>(op))
+    ++f[FCall];
+  else
+    ++f[FOther];
 }
 
 static unsigned countOps(Operation *op) {
@@ -208,6 +275,29 @@ unsigned PartitionEvalPass::calleeWeight(func::FuncOp fn) {
   });
   calleeWeights[fn] = n;
   return n;
+}
+
+void PartitionEvalPass::collectFeatures(Operation *root, Features &f) {
+  root->walk([&](Operation *op) {
+    addFeatures(op, f);
+    auto call = dyn_cast<func::CallOp>(op);
+    if (!call)
+      return;
+    auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee());
+    if (!callee || callee.isExternal())
+      return;
+    auto it = calleeFeatures.find(callee);
+    if (it == calleeFeatures.end()) {
+      Features inner{};
+      calleeFeatures[callee] = inner; // recursion guard
+      for (auto &block : callee.getBody())
+        for (auto &nested : block)
+          collectFeatures(&nested, inner);
+      it = calleeFeatures.insert_or_assign(callee, inner).first;
+    }
+    for (unsigned k = 0; k < NumFeatures; ++k)
+      f[k] += it->second[k];
+  });
 }
 
 void PartitionEvalPass::runOnOperation() {
@@ -538,6 +628,16 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
       for (auto dep : ops[i].deps)
         dump << " " << dep;
       dump << "\n";
+    }
+    llvm::raw_fd_ostream features(dumpGraph + ".features", ec);
+    if (ec)
+      return target.emitError("cannot write ") << dumpGraph << ".features";
+    for (auto &top : ops) {
+      Features f{};
+      collectFeatures(top.op, f);
+      for (unsigned k = 0; k < NumFeatures; ++k)
+        features << (k ? " " : "") << f[k];
+      features << "\n";
     }
   }
 
