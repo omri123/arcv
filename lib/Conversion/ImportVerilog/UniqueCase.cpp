@@ -228,16 +228,14 @@ bool Context::isTwoStateExhaustiveCase(const CaseStatement &stmt) {
   // Collect the fully known constants of the expected width, and count the
   // distinct values among them. Duplicates count once, and constants with X
   // or Z bits never match a two-state value.
+  // The constants are those the comparisons are generated from.
   SmallVector<uint64_t> knownValues;
   for (const auto &item : stmt.items) {
     for (const auto *expr : item.expressions) {
-      auto constant = evaluateConstant(*expr);
-      if (!constant.isInteger())
+      auto value = getCaseItemConstant(stmt, *expr);
+      if (!value || value->getBitWidth() != *width || value->hasUnknown())
         continue;
-      const auto &value = constant.integer();
-      if (value.getBitWidth() != *width || value.hasUnknown())
-        continue;
-      knownValues.push_back(*value.as<uint64_t>());
+      knownValues.push_back(value->getRawValue().getZExtValue());
     }
   }
   if (knownValues.size() < numValues)
@@ -308,6 +306,11 @@ struct CasePlanner {
 /// expression are evaluated, and whether they are evaluated at all, would
 /// matter otherwise. An expression that assigns something anyway makes the
 /// statement inexact.
+///
+/// The walker is conservative by default: the kinds of expressions that read
+/// storage or may assign have handlers of their own, a fixed list of kinds is
+/// known to do neither and is visited, and any other kind (including kinds a
+/// newer slang may add) makes the statement inexact.
 struct ReadWalker : public ASTVisitor<ReadWalker, VisitFlags::Expressions> {
   CasePlanner &planner;
   Summary &summary;
@@ -364,6 +367,49 @@ struct ReadWalker : public ASTVisitor<ReadWalker, VisitFlags::Expressions> {
 
   // The left-hand side placeholder of a compound assignment.
   void handle(const LValueReferenceExpression &) {}
+
+  void handle(const ConditionalExpression &expr) {
+    // Pattern matching can bind variables.
+    for (const auto &condition : expr.conditions)
+      if (condition.pattern)
+        summary.inexact = true;
+    visitDefault(expr);
+  }
+
+  /// Every other kind of expression.
+  template <typename T>
+    requires std::is_base_of_v<Expression, T>
+  void handle(const T &expr) {
+    switch (expr.kind) {
+    // Kinds that neither read storage themselves nor assign anything. Their
+    // operands are visited.
+    case ExpressionKind::IntegerLiteral:
+    case ExpressionKind::RealLiteral:
+    case ExpressionKind::TimeLiteral:
+    case ExpressionKind::UnbasedUnsizedIntegerLiteral:
+    case ExpressionKind::NullLiteral:
+    case ExpressionKind::UnboundedLiteral:
+    case ExpressionKind::StringLiteral:
+    case ExpressionKind::BinaryOp:
+    case ExpressionKind::Inside:
+    case ExpressionKind::Concatenation:
+    case ExpressionKind::Replication:
+    case ExpressionKind::Conversion:
+    case ExpressionKind::DataType:
+    case ExpressionKind::TypeReference:
+    case ExpressionKind::SimpleAssignmentPattern:
+    case ExpressionKind::StructuredAssignmentPattern:
+    case ExpressionKind::ReplicatedAssignmentPattern:
+    case ExpressionKind::EmptyArgument:
+    case ExpressionKind::ValueRange:
+    case ExpressionKind::MinTypMax:
+      visitDefault(expr);
+      return;
+    default:
+      summary.inexact = true;
+      return;
+    }
+  }
 };
 
 } // namespace
@@ -649,9 +695,24 @@ CasePlanner::ItemFacts CasePlanner::classifyItems(const CaseStatement &stmt) {
     return facts;
   }
 
+  // A constant case expression is compared with the items as a constant,
+  // X and Z bits included, and not as a two-valued input. There is nothing to
+  // gain from the parallel lowering there.
+  if (context.evaluateConstant(stmt.expr).isInteger()) {
+    facts.reason = "constant case expression";
+    return facts;
+  }
+
   // Collect the item patterns: the constant value and the mask of bits that
   // must match (casez ignores Z/? bits, casex X and Z bits). A pattern with
   // an X or Z bit outside its wildcards never matches a two-valued input.
+  //
+  // Invariant: the patterns are computed from `Context::getCaseItemConstant`,
+  // the same constant from which `convertParallelCase` generates the
+  // comparison of the item (`moore.constant` operand of `case_eq`,
+  // `casez_eq` or `casexz_eq`). An item without such a constant keeps the
+  // priority chain. The masks below are those the lowering of the comparison
+  // to the core dialects applies to a constant operand (`MooreToCore`).
   struct Pattern {
     APInt value, care;
     size_t item;
@@ -659,30 +720,20 @@ CasePlanner::ItemFacts CasePlanner::classifyItems(const CaseStatement &stmt) {
   SmallVector<Pattern> patterns;
   for (auto [itemIdx, item] : llvm::enumerate(stmt.items)) {
     for (const auto *expr : item.expressions) {
-      auto constant = context.evaluateConstant(*expr);
-      if (!constant.isInteger()) {
+      auto constant = context.getCaseItemConstant(stmt, *expr);
+      if (!constant) {
         facts.reason = "non-constant item";
         return facts;
       }
-      const auto &svint = constant.integer();
-      if (svint.getBitWidth() != width) {
+      if (constant->getBitWidth() != width) {
         facts.reason = "item of another width";
         return facts;
       }
-      APInt value(width, 0), unknown(width, 0), zbits(width, 0);
-      for (unsigned bit = 0; bit < width; ++bit) {
-        auto b = svint[static_cast<int32_t>(bit)];
-        if (b.isUnknown()) {
-          unknown.setBit(bit);
-          if (b.value == slang::logic_t::Z_VALUE)
-            zbits.setBit(bit);
-        } else if (b.value) {
-          value.setBit(bit);
-        }
-      }
+      APInt unknown = constant->getUnknownBits();
+      APInt value = constant->getRawValue() & ~unknown;
       APInt care = APInt::getAllOnes(width);
       if (stmt.condition == CaseStatementCondition::WildcardJustZ)
-        care &= ~zbits;
+        care &= ~constant->getZBits();
       else if (stmt.condition == CaseStatementCondition::WildcardXOrZ)
         care &= ~unknown;
       if ((unknown & care) != 0)

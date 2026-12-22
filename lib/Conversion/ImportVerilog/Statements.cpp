@@ -455,12 +455,40 @@ struct StmtVisitor {
     return success();
   }
 
-  /// Generate the comparison of a case expression against one item expression.
+  /// Convert a case item expression to the value the case expression is
+  /// compared with. A constant item is materialized from its constant value
+  /// (`Context::getCaseItemConstant`), X, Z and wildcard bits included, also
+  /// if it is not a literal: converting the expression would lose them, since
+  /// the lowering of the comparison only sees the wildcards of a
+  /// `moore.constant` operand and reads the X and Z bits of anything else as
+  /// 0. If `requireConstant` is set, the item must have such a value; the
+  /// parallel lowering relies on what `planParallelCase` concluded from it.
+  Value convertCaseItem(const slang::ast::CaseStatement &caseStmt,
+                        Value caseExpr, const slang::ast::Expression &expr,
+                        bool requireConstant) {
+    auto intType = dyn_cast<moore::IntType>(caseExpr.getType());
+    auto constant = context.getCaseItemConstant(caseStmt, expr);
+    auto itemLoc = context.convertLocation(expr.sourceRange);
+    if (intType && constant && constant->getBitWidth() == intType.getWidth())
+      return moore::ConstantOp::create(builder, itemLoc, intType, *constant);
+    if (requireConstant) {
+      mlir::emitError(itemLoc)
+          << "internal error: case item planned as a constant has no "
+             "constant value of the case expression's type";
+      return {};
+    }
+    return context.convertRvalueExpression(expr);
+  }
+
+  /// Generate the comparison of a case expression against one item expression
+  /// of a statement lowered in parallel. The comparison is generated from the
+  /// same constant that `planParallelCase` classified the item with.
   Value convertCaseItemCondition(const slang::ast::CaseStatement &caseStmt,
                                  Value caseExpr,
                                  const slang::ast::Expression &expr) {
     using slang::ast::CaseStatementCondition;
-    auto value = context.convertRvalueExpression(expr);
+    auto value =
+        convertCaseItem(caseStmt, caseExpr, expr, /*requireConstant=*/true);
     if (!value)
       return {};
     auto itemLoc = value.getLoc();
@@ -660,22 +688,8 @@ struct StmtVisitor {
           if (!cond)
             return failure();
         } else {
-          // A constant item is compared with its constant value, X, Z and
-          // wildcard bits included, also if it is not a literal. Converting
-          // the expression would lose them: the lowering of the comparison
-          // only sees the wildcards of a `moore.constant` operand, and reads
-          // the X and Z bits of anything else as 0.
-          Value value;
-          auto intType = dyn_cast<moore::IntType>(caseExpr.getType());
-          auto constant = context.getCaseItemConstant(caseStmt, *expr);
-          if (intType && constant &&
-              constant->getBitWidth() == intType.getWidth()) {
-            value = moore::ConstantOp::create(
-                builder, context.convertLocation(expr->sourceRange), intType,
-                *constant);
-          } else {
-            value = context.convertRvalueExpression(*expr);
-          }
+          auto value = convertCaseItem(caseStmt, caseExpr, *expr,
+                                       /*requireConstant=*/false);
           if (!value)
             return failure();
           itemLoc = value.getLoc();

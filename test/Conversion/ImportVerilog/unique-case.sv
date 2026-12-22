@@ -363,6 +363,7 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
                               input logic clk);
   logic [3:0] whole, slices, part, readFirst, temp, inLoop, viaFunc, q;
   logic [3:0] condValue, condTarget, inItem, bitsValue, bitsTarget, rhsValue;
+  logic [3:0] shortTarget;
   typedef union packed { logic [3:0] a; logic [3:0] b; } un_t;
   un_t un;
   typedef struct packed { logic [1:0] a; logic [1:0] b; } pair_t;
@@ -370,6 +371,11 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
 
   function automatic logic [3:0] setBitsTarget(input logic [3:0] v);
     bitsTarget = v;
+    return v;
+  endfunction
+
+  function automatic logic [3:0] setShortTarget(input logic [3:0] v);
+    shortTarget = v;
     return v;
   endfunction
 
@@ -525,8 +531,9 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
   end
 
   // An operand that is not known to be evaluated exactly once, here the
-  // argument of `$bits`, which is never evaluated: the assignment the call
-  // would make does not count, and the statement keeps the priority chain.
+  // right operand of `&&`, which is evaluated only if the left one is true:
+  // the assignment the call makes does not count, and the statement keeps the
+  // priority chain.
   // CHECK: moore.procedure always_comb {
   // CHECK-NEXT: moore.read %x
   // CHECK-NOT: moore.blocking_assign
@@ -537,9 +544,9 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
   // CHECK: moore.return
   always_comb begin
     unique case (x)
-      2'd0: bitsValue = 4'($bits(setBitsTarget(4'd1)));
-      2'd1: bitsValue = 4'($bits(setBitsTarget(4'd2)));
-      default: bitsValue = 4'($bits(setBitsTarget(4'd3)));
+      2'd0: bitsValue = {3'd0, i[0] && |setShortTarget(4'd1)};
+      2'd1: bitsValue = {3'd0, i[0] && |setShortTarget(4'd2)};
+      default: bitsValue = {3'd0, i[0] && |setShortTarget(4'd3)};
     endcase
   end
 
@@ -632,3 +639,149 @@ endfunction
 
 function void dummyA(); endfunction
 function void dummyB(); endfunction
+
+// -----
+
+// Items that are constant expressions but not literals. Which items can match
+// a value, and whether they cover every value, is decided on the items'
+// constant values; the comparisons are generated from the same values
+// (`moore.constant` operands with their X, Z and wildcard bits).
+
+// An item with an X bit never matches; it does not overlap `2'b00`.
+// CHECK-LABEL: func.func private @NonLiteralXItem(
+// CHECK-SAME: %arg0: !moore.l2
+function automatic logic [3:0] NonLiteralXItem(logic [1:0] x);
+  logic [3:0] o;
+  o = 0;
+  // CHECK: [[X:%.+]] = moore.constant bX : l2
+  // CHECK: [[C1:%.+]] = moore.case_eq %arg0, [[X]] : l2
+  // CHECK: [[C2:%.+]] = moore.case_eq %arg0, {{%.+}} : l2
+  // CHECK-NEXT: moore.to_builtin_int [[C1]]
+  // CHECK-NEXT: cf.cond_br
+  unique case (x)
+    {1'b0, 1'bx}: o = o + 1;
+    2'b00: o = o + 2;
+  endcase
+  return o;
+endfunction
+
+// The wildcard items cover every value: the variable gets a placeholder.
+// CHECK-LABEL: func.func private @NonLiteralWildcards(
+// CHECK-SAME: %arg0: !moore.l2
+function automatic logic [3:0] NonLiteralWildcards(logic [1:0] x);
+  logic [3:0] o;
+  o = 7;
+  // CHECK: moore.blocking_assign %o, {{%.+}} : l4
+  // CHECK: [[ZERO:%.+]] = moore.constant 0 : l4
+  // CHECK-NEXT: moore.blocking_assign %o, [[ZERO]] : l4
+  // CHECK-NEXT: [[P1:%.+]] = moore.constant bZ : l2
+  // CHECK-NEXT: [[C1:%.+]] = moore.casez_eq %arg0, [[P1]] : l2
+  // CHECK-NEXT: [[P2:%.+]] = moore.constant b1Z : l2
+  // CHECK-NEXT: [[C2:%.+]] = moore.casez_eq %arg0, [[P2]] : l2
+  // CHECK-NEXT: moore.to_builtin_int [[C1]]
+  // CHECK-NEXT: cf.cond_br
+  unique casez (x)
+    {1'b0, 1'b?}: o = 1;
+    {1'b1, 1'b?}: o = 2;
+  endcase
+  return o;
+endfunction
+
+// Decoder-style items: a `localparam` opcode with wildcard bits, slices and
+// elements of wildcard `localparam` tables.
+// CHECK-LABEL: func.func private @NonLiteralDecoder(
+// CHECK-SAME: %arg0: !moore.l4
+function automatic logic [3:0] NonLiteralDecoder(logic [3:0] x);
+  localparam logic [1:0] OP_A = 2'b00, OP_B = 2'b01;
+  localparam logic [7:0] PAT = 8'b1???_11??;
+  localparam logic [3:0] TAB [2] = '{4'b0100, 4'b0110};
+  logic [3:0] o;
+  o = 7;
+  // CHECK: moore.constant 0 : l4
+  // CHECK: [[P:%.+]] = moore.constant bZZ : l4
+  // CHECK-NEXT: moore.casez_eq %arg0, [[P]] : l4
+  // CHECK-NEXT: [[P:%.+]] = moore.constant b1Z1 : l4
+  // CHECK-NEXT: moore.casez_eq %arg0, [[P]] : l4
+  // CHECK-NEXT: [[P:%.+]] = moore.constant 4 : l4
+  // CHECK-NEXT: moore.casez_eq %arg0, [[P]] : l4
+  // CHECK-NEXT: [[P:%.+]] = moore.constant 6 : l4
+  // CHECK-NEXT: moore.casez_eq %arg0, [[P]] : l4
+  // CHECK-NEXT: [[P:%.+]] = moore.constant b1ZZZ : l4
+  // CHECK-NEXT: moore.casez_eq %arg0, [[P]] : l4
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  unique casez (x)
+    {OP_A, 2'b??}: o = 1;
+    {OP_B, 2'b?1}: o = 2;
+    TAB[0]: o = 3;
+    TAB[1]: o = 4;
+    PAT[7:4]: o = 5;
+  endcase
+  return o;
+endfunction
+
+// A constant case expression keeps the priority chain.
+// CHECK-LABEL: func.func private @ConstantSelector(
+function automatic logic [3:0] ConstantSelector(logic [3:0] i);
+  logic [3:0] o;
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  unique case (2'b0x)
+    2'b00: o = 1;
+    2'b01: o = 2;
+    default: o = i;
+  endcase
+  return o;
+endfunction
+
+// An item that calls a function with side effects is not a constant: the
+// call is not folded, and the priority chain is kept.
+// CHECK-LABEL: func.func private @SideEffectItem(
+function automatic logic [3:0] SideEffectItem(logic [1:0] x);
+  logic [3:0] o;
+  // CHECK: call @noisy
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  unique case (x)
+    noisy(2'd1): o = 1;
+    2'd2: o = 2;
+    default: o = 3;
+  endcase
+  return o;
+endfunction
+
+function automatic logic [1:0] noisy(logic [1:0] v);
+  $display("noisy");
+  return v;
+endfunction
+
+// The expression walker of the analysis is conservative: an expression kind
+// it does not know to be pure, here a streaming concatenation, makes the
+// statement keep the priority chain.
+// CHECK-LABEL: func.func private @UnknownExpressionKind(
+function automatic logic [3:0] UnknownExpressionKind(logic [1:0] x,
+                                                     logic [3:0] i);
+  logic [3:0] o;
+  // CHECK-NOT: moore.blocking_assign
+  // CHECK: moore.case_eq
+  // CHECK-NEXT: moore.to_builtin_int
+  // CHECK-NEXT: cf.cond_br
+  unique case (x)
+    2'd0: o = {<<{i}};
+    2'd1: o = 1;
+    default: o = 2;
+  endcase
+  return o;
+endfunction
+
+module NonLiteralItems(input logic [3:0] x, output logic [3:0] a, b, c, d, e,
+                       f);
+  assign a = NonLiteralXItem(x[1:0]);
+  assign b = NonLiteralWildcards(x[1:0]);
+  assign c = NonLiteralDecoder(x);
+  assign d = ConstantSelector(x);
+  assign e = SideEffectItem(x[1:0]);
+  assign f = UnknownExpressionKind(x[1:0], x);
+endmodule
