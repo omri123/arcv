@@ -250,7 +250,8 @@ namespace {
 /// body of a subroutine may have an effect besides producing a value: writes to
 /// variables that outlive the evaluation, calls of subroutines that have such
 /// effects themselves, and calls of system subroutines that print, write to
-/// their arguments, or advance some hidden state.
+/// their arguments, or advance some hidden state. Slang treats the latter as
+/// tasks, except for the severity tasks and a few functions listed by name.
 struct SideEffectVisitor
     : public slang::ast::ASTVisitor<SideEffectVisitor,
                                     slang::ast::VisitFlags::Statements |
@@ -323,6 +324,7 @@ struct SideEffectVisitor
     if (callee.kind == slang::ast::SubroutineKind::Task ||
         callee.hasOutputArgs || name.starts_with("$dist_") ||
         llvm::StringSwitch<bool>(name)
+            .Cases({"$fatal", "$error", "$warning", "$info"}, true)
             .Cases({"$random", "$urandom", "$urandom_range"}, true)
             .Cases({"$fopen", "$fgetc", "$ungetc", "$fgets", "$fread"}, true)
             .Cases({"$fscanf", "$sscanf", "$system", "$cast"}, true)

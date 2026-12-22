@@ -24,6 +24,12 @@ function automatic bit CallsEffect(int v);
   return Effect(v) > 3;
 endfunction
 
+function automatic bit Checks(int v);
+  if (v < 0)
+    $error("negative");
+  return 1;
+endfunction
+
 function automatic bit CallsPure(int v);
   return Pure(v + 1);
 endfunction
@@ -172,6 +178,8 @@ function automatic bit ImpureCallees(bit a, int b);
   // CHECK: call @OutputArg(%arg1
   // CHECK: moore.conditional
   // CHECK: moore.builtin.urandom
+  // CHECK: moore.conditional
+  // CHECK: call @Checks(%arg1)
   // CHECK: return
   bit r;
   int o;
@@ -180,6 +188,7 @@ function automatic bit ImpureCallees(bit a, int b);
   r = a && StaticLocal(b);
   r = a && OutputArg(b, o);
   r = a && ($urandom() > b);
+  r = a && Checks(b);
   return r;
 endfunction
 
