@@ -17,6 +17,10 @@
 // new value of `cyc`. `q` reads the new contents of `pm`, written on `clk`, at
 // the new address. `r1` reads the old contents of `mem`, written on `div`, at
 // the new address. The expected output is what Verilator 5.054 prints.
+//
+// The registers carry the `seq.nonblocking` marker that circt-verilog attaches
+// to registers written by nonblocking assignments; derived clocks only get the
+// new sampling if all their source registers carry it.
 
 // CHECK:      cyc=1 q=100 r0=0 r1=0
 // CHECK-NEXT: cyc=2 q=100 r0=0 r1=0
@@ -45,9 +49,9 @@ hw.module @top(in %clk : !seq.clock) {
   %l_r1 = sim.fmt.literal " r1="
   %clki = seq.from_clock %clk
   %cyc_next = comb.add %cyc, %c1_i8 : i8
-  %cyc = seq.firreg %cyc_next clock %clk preset 0 : i8
+  %cyc = seq.firreg %cyc_next clock %clk preset 0 {seq.nonblocking} : i8
   %div_next = comb.xor %div, %true : i1
-  %div = seq.firreg %div_next clock %clk preset 0 : i1
+  %div = seq.firreg %div_next clock %clk preset 0 {seq.nonblocking} : i1
   %divclk = seq.to_clock %div
   %a = comb.extract %cyc from 0 : (i8) -> i3
   %we = comb.extract %cyc from 1 : (i8) -> i1
@@ -61,9 +65,9 @@ hw.module @top(in %clk : !seq.clock) {
   %pmr = seq.firmem.read_port %pm[%am1], clock %clk : <8 x 8>
   %mr0 = seq.firmem.read_port %mem[%am1], clock %clk : <8 x 8>
   %mr1 = seq.firmem.read_port %mem[%am2], clock %clk : <8 x 8>
-  %q = seq.firreg %pmr clock %divclk preset 0 : i8
-  %r0 = seq.firreg %mr0 clock %clk preset 0 : i8
-  %r1 = seq.firreg %mr1 clock %divclk preset 0 : i8
+  %q = seq.firreg %pmr clock %divclk preset 0 {seq.nonblocking} : i8
+  %r0 = seq.firreg %mr0 clock %clk preset 0 {seq.nonblocking} : i8
+  %r1 = seq.firreg %mr1 clock %divclk preset 0 {seq.nonblocking} : i8
   llhd.process {
     cf.br ^bb1
   ^bb1:

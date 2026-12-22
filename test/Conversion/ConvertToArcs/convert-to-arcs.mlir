@@ -464,3 +464,23 @@ hw.module @ProbeDependsOnUnknownUser(in %a : i8, in %b : i8, out z : i8) {
   %n = comb.xor %p, %a : i8
   hw.output %n : i8
 }
+
+// A state keeps the `seq.nonblocking` marker only if all registers it absorbs
+// carry it, and gets `arc.async_reset` if any of them does.
+// CHECK-LABEL: hw.module @RegisterMarkers
+hw.module @RegisterMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, in %rst: i1, out x: i4, out y: i4, out z: i4, out w: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  // CHECK-DAG: arc.state {{@.+}}(%a) clock %clock latency 1 {seq.nonblocking}
+  %0 = seq.compreg %a, %clock {seq.nonblocking} : i4
+  // CHECK-DAG: arc.state {{@.+}}(%b) clock %clock latency 1 : (i4) -> i4
+  %1 = comb.xor %b, %b : i4
+  %2 = comb.add %1, %b : i4
+  %3 = seq.compreg %2, %clock : i4
+  // Two registers of the same value are merged into one state, which is then
+  // not known to be nonblocking.
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock reset %rst latency 1 {arc.async_reset} :
+  %4 = comb.and %a, %b : i4
+  %5 = seq.compreg %4, %clock reset %rst, %c0_i4 {seq.nonblocking} : i4
+  %6 = seq.compreg %4, %clock reset %rst, %c0_i4 {arc.async_reset} : i4
+  hw.output %0, %3, %5, %6 : i4, i4, i4, i4
+}

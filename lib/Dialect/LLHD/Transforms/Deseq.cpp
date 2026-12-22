@@ -1541,6 +1541,13 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   if (drive.op.getTime() &&
       matchPattern(drive.op.getTime(), m_Constant(&attr)) &&
       attr.getTime() == 0 && attr.getDelta() == 1) {
+    // A drive with a delay of exactly one delta cycle is a nonblocking
+    // assignment: the register changes after everything triggered by the same
+    // clock edge has read its old value. Mark the register as such. A register
+    // written by a blocking assignment (an immediate drive) changes before
+    // the nonblocking updates of the same edge, which matters for clocks
+    // derived from it (see Arc's LowerState).
+    reg->setAttr("seq.nonblocking", builder.getUnitAttr());
     auto assignOp =
         AssignOp::create(builder, drive.op.getLoc(), drive.op.getDriven(),
                          drive.op.getValue(), Value{});

@@ -173,6 +173,15 @@ void StripSVPass::runOnOperation() {
             builder, reg.getLoc(), reg.getType(), reg.getNext(), reg.getClk(),
             reg.getNameAttr(), reg.getReset(), reg.getResetValue(),
             /*initialValue*/ presetValue, reg.getInnerSymAttr());
+        // Keep the marker of a register written by a nonblocking assignment
+        // (see LLHD's Deseq), and mark a reset that was asynchronous: both
+        // decide in which phase LowerState reads values for derived clocks.
+        if (reg->hasAttr("seq.nonblocking"))
+          compReg.getDefiningOp()->setAttr("seq.nonblocking",
+                                           builder.getUnitAttr());
+        if (reg.getIsAsync())
+          compReg.getDefiningOp()->setAttr("arc.async_reset",
+                                           builder.getUnitAttr());
         reg.replaceAllUsesWith(compReg);
         opsToDelete.push_back(reg);
         continue;

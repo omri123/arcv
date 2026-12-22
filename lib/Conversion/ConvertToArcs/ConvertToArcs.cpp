@@ -296,6 +296,29 @@ void Converter::extractArcs(HWModuleOp module) {
   }
 }
 
+/// Carry the markers of absorbed registers over to the state that replaces
+/// them. A state counts as written by nonblocking assignments only if all its
+/// registers are (and it was before, if it already existed); it counts as
+/// having an asynchronous reset if any of them had one.
+static void transferRegisterMarkers(StateOp stateOp,
+                                    ArrayRef<seq::CompRegOp> regs,
+                                    bool wasNonblocking) {
+  bool nonblocking = wasNonblocking && llvm::all_of(regs, [](auto reg) {
+    return reg->hasAttr("seq.nonblocking");
+  });
+  bool asyncReset = stateOp->hasAttr("arc.async_reset") ||
+                    llvm::any_of(regs, [](auto reg) {
+                      return reg->hasAttr("arc.async_reset");
+                    });
+  auto *context = stateOp.getContext();
+  if (nonblocking)
+    stateOp->setAttr("seq.nonblocking", UnitAttr::get(context));
+  else
+    stateOp->removeAttr("seq.nonblocking");
+  if (asyncReset)
+    stateOp->setAttr("arc.async_reset", UnitAttr::get(context));
+}
+
 LogicalResult Converter::absorbRegs(HWModuleOp module) {
   // Handle the trivial cases where all of an arc's results are used by
   // exactly one register each.
@@ -369,6 +392,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     // present and update the output names. Then replace the registers.
 
     auto arc = dyn_cast<StateOp>(callOp.getOperation());
+    bool wasNonblocking = !arc || arc->hasAttr("seq.nonblocking");
     if (arc) {
       arc.getClockMutable().assign(clock);
       arc.setLatency(arc.getLatency() + 1);
@@ -380,6 +404,8 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
           llvm::cast<SymbolRefAttr>(callOp.getCallableForCallee()),
           callOp->getResultTypes(), clock, Value{}, 1, callOp.getArgOperands());
     }
+
+    transferRegisterMarkers(arc, absorbedRegs, wasNonblocking);
 
     if (reset) {
       if (arc.getReset())
@@ -502,6 +528,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     auto reset = std::get<1>(clockAndResetAndOp);
     if (reset)
       arcOp.getResetMutable().assign(reset);
+    transferRegisterMarkers(arcOp, regOps, /*wasNonblocking=*/true);
     if (tapRegisters && llvm::any_of(names, [](auto name) {
           return !cast<StringAttr>(name).getValue().empty();
         }))

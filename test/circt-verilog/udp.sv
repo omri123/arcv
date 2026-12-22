@@ -45,7 +45,7 @@ endmodule
 
 // Test standard positive-edge triggered D flip-flop lowering.
 // CHECK-LABEL: hw.module @udp_dff(
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff(q, clk, d);
   output reg q;
@@ -61,7 +61,7 @@ endprimitive
 // Test negative-edge triggered D flip-flop lowering.
 // CHECK-LABEL: hw.module @udp_dff_neg(
 // CHECK: [[CLK_INV:%.+]] = seq.clock_inv %clk
-// CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_neg(q, clk, d);
   output reg q;
@@ -77,7 +77,7 @@ endprimitive
 // Test clock enable gating extraction on synchronous inputs.
 // CHECK-LABEL: hw.module @udp_dff_en(
 // CHECK: [[MUX:%.+]] = comb.mux bin %en, %d, [[REG:%.+]] : i1
-// CHECK: [[REG]] = seq.firreg [[MUX]] clock %clk preset 0 : i1
+// CHECK: [[REG]] = seq.firreg [[MUX]] clock %clk preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_en(q, clk, en, d);
   output reg q;
@@ -94,7 +94,7 @@ endprimitive
 // Verify that benign hold rows and inactive clock edges in an edge-triggered
 // UDP are safely skipped.
 // CHECK-LABEL: hw.module @udp_dff_hold(
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_hold(q, clk, d);
   output reg q;
@@ -117,7 +117,7 @@ endprimitive
 // CHECK-DAG: [[CLR_TERM:%.+]] = comb.and %pre_n, [[NOT_D]] : i1
 // CHECK-DAG: [[NOT_CLR:%.+]] = comb.xor [[CLR_TERM]], [[TRUE]] : i1
 // CHECK-DAG: [[NEXT:%.+]] = comb.and [[NOT_CLR]], [[OR_HOLD]] : i1
-// CHECK: [[REG]] = seq.firreg [[NEXT]] clock %clk preset 0 : i1
+// CHECK: [[REG]] = seq.firreg [[NEXT]] clock %clk preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]] : i1
 primitive udp_dff_asym_cond(q, clk, clr_n, pre_n, d, n);
   output reg q;
@@ -131,7 +131,7 @@ endprimitive
 // Test single asynchronous active-high reset lowering.
 // CHECK-LABEL: hw.module @udp_dff_async_rst(
 // CHECK-DAG: [[FALSE:%.+]] = hw.constant false
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async %rst, [[FALSE]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async %rst, [[FALSE]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_async_rst(q, clk, rst, d);
   output reg q;
@@ -151,7 +151,7 @@ endprimitive
 // CHECK-DAG: [[NOT_RST:%.+]] = comb.xor %rst, [[TRUE]] : i1
 // CHECK-DAG: [[SET_TERM:%.+]] = comb.and [[NOT_RST]], %set : i1
 // CHECK-DAG: [[ACOND:%.+]] = comb.or %rst, [[SET_TERM]] : i1
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[ACOND]], [[SET_TERM]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[ACOND]], [[SET_TERM]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]] : i1
 primitive udp_dff_async_sr(q, clk, rst, set, d);
   output reg q;
@@ -172,7 +172,7 @@ endprimitive
 // CHECK-DAG: [[NOT_PRE_N:%.+]] = comb.xor %pre_n, [[TRUE]] : i1
 // CHECK-DAG: [[SET_TERM:%.+]] = comb.and %clr_n, [[NOT_PRE_N]] : i1
 // CHECK-DAG: [[ACOND:%.+]] = comb.or [[NOT_CLR_N]], [[SET_TERM]] : i1
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[ACOND]], [[SET_TERM]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[ACOND]], [[SET_TERM]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]] : i1
 primitive udp_dff_async_clear_preset(q, clk, clr_n, pre_n, d);
   output reg q;
@@ -193,7 +193,7 @@ endprimitive
 // CHECK-DAG: [[TRUE:%.+]] = hw.constant true
 // CHECK-DAG: [[FALSE:%.+]] = hw.constant false
 // CHECK-DAG: [[NOT_RST:%.+]] = comb.xor %rst_n, [[TRUE]] : i1
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[NOT_RST]], [[FALSE]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[NOT_RST]], [[FALSE]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_async_rst_n(q, clk, rst_n, d);
   output reg q;
@@ -208,7 +208,7 @@ endprimitive
 
 // Verify that initial state specification (initial q = 1) lowers to seq.firreg preset 1 end-to-end.
 // CHECK-LABEL: hw.module @udp_dff_init(
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 1 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk preset 1 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_init(q, clk, d);
   output reg q;
@@ -224,7 +224,7 @@ endprimitive
 // Verify that composite reset condition recovers seq.firreg reset async end-to-end.
 // CHECK-LABEL: hw.module @udp_dff_or_rst(
 // CHECK-DAG: [[COMB_RST:%.+]] = comb.or %rst1, %rst2 : i1
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[COMB_RST]], {{%.+}} preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async [[COMB_RST]], {{%.+}} preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_dff_or_rst(q, clk, rst1, rst2, d);
   output reg q;
@@ -240,7 +240,7 @@ endprimitive
 
 // Verify that sequential UDP with internal state dependency (JK flip-flop) lowers to seq.firreg with feedback end-to-end.
 // CHECK-LABEL: hw.module @udp_jkff(
-// CHECK: [[REG:%.+]] = seq.firreg {{%.+}} clock %clk preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg {{%.+}} clock %clk preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]]
 primitive udp_jkff(q, clk, j, k);
   output reg q;
@@ -273,7 +273,7 @@ endprimitive
 // Verify that cell-library async reset enumerated per clock level lowers cleanly end-to-end.
 // CHECK-LABEL: hw.module @udp_dff_split_clk_rst(out q : i1, in %clk : !seq.clock, in %rst : i1, in %d : i1)
 // CHECK-DAG: [[FALSE:%.+]] = hw.constant false
-// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async %rst, [[FALSE]] preset 0 : i1
+// CHECK: [[REG:%.+]] = seq.firreg %d clock %clk reset async %rst, [[FALSE]] preset 0 {seq.nonblocking} : i1
 // CHECK: hw.output [[REG]] : i1
 primitive udp_dff_split_clk_rst(q, clk, rst, d);
   output reg q;

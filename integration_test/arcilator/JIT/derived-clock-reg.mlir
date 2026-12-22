@@ -21,6 +21,10 @@
 // `q` and `m`. `s` on `clk` sees the old value of `q`. The expected output is
 // what Verilator 5.054 prints for the SystemVerilog above, at every negative
 // edge of `clk`.
+//
+// The registers carry the `seq.nonblocking` marker that circt-verilog attaches
+// to registers written by nonblocking assignments; derived clocks only get the
+// new sampling if all their source registers carry it.
 
 // CHECK:      cyc=1 q=1 k=10 m=1 e=0 s=0 c=3
 // CHECK-NEXT: cyc=2 q=1 k=10 m=1 e=0 s=1 c=3
@@ -40,27 +44,27 @@ hw.module @top(in %clk : i1, out cyc : i8, out q : i8, out k : i8, out m : i8,
 
   %clock = seq.to_clock %clk
   %cyc_next = comb.add %cyc_q, %c1_i8 : i8
-  %cyc_q = seq.compreg %cyc_next, %clock : i8
+  %cyc_q = seq.compreg %cyc_next, %clock {seq.nonblocking} : i8
   %div_next = comb.xor %div, %true : i1
-  %div = seq.compreg %div_next, %clock : i1
+  %div = seq.compreg %div_next, %clock {seq.nonblocking} : i1
   %div_clock = seq.to_clock %div
 
-  %q_q = seq.compreg %cyc_q, %div_clock : i8
+  %q_q = seq.compreg %cyc_q, %div_clock {seq.nonblocking} : i8
   %k_next = comb.add %k_q, %c10_i8 : i8
-  %k_q = seq.compreg %k_next, %div_clock : i8
+  %k_q = seq.compreg %k_next, %div_clock {seq.nonblocking} : i8
   %m_next = comb.add %cyc_q, %k_q : i8
-  %m_q = seq.compreg %m_next, %div_clock : i8
+  %m_q = seq.compreg %m_next, %div_clock {seq.nonblocking} : i8
   %e_en = comb.extract %cyc_q from 1 : (i8) -> i1
   %e_next = comb.mux %e_en, %cyc_q, %e_q : i8
-  %e_q = seq.compreg %e_next, %div_clock : i8
+  %e_q = seq.compreg %e_next, %div_clock {seq.nonblocking} : i8
   %s_next = comb.add %s_q, %q_q : i8
-  %s_q = seq.compreg %s_next, %clock : i8
+  %s_q = seq.compreg %s_next, %clock {seq.nonblocking} : i8
 
   %d2_next = comb.xor %d2, %true : i1
-  %d2 = seq.compreg %d2_next, %div_clock : i1
+  %d2 = seq.compreg %d2_next, %div_clock {seq.nonblocking} : i1
   %d2_clock = seq.to_clock %d2
   %c_next = comb.add %cyc_q, %q_q, %m_q : i8
-  %c_q = seq.compreg %c_next, %d2_clock : i8
+  %c_q = seq.compreg %c_next, %d2_clock {seq.nonblocking} : i8
 
   hw.output %cyc_q, %q_q, %k_q, %m_q, %e_q, %s_q, %c_q : i8, i8, i8, i8, i8, i8, i8
 }

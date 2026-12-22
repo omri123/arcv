@@ -95,8 +95,8 @@ struct OpLowering {
   LogicalResult lower(StateOp op);
   LogicalResult lower(sim::DPICallOp op);
   LogicalResult
-  lowerStateful(Value clock, Value enable, Value reset, ValueRange inputs,
-                ResultRange results,
+  lowerStateful(Value clock, Value enable, Value reset, bool syncReset,
+                ValueRange inputs, ResultRange results,
                 llvm::function_ref<ValueRange(ValueRange)> createMapping);
   LogicalResult lower(MemoryOp op);
   LogicalResult lower(TapOp op);
@@ -201,6 +201,8 @@ struct ModuleLowering {
   /// The nonzero clock ranks of the state elements and memory write ports of
   /// the module, computed on first use. See `getDerivedClockRanks`.
   std::optional<SmallVector<unsigned>> derivedClockRanks;
+  /// See `isNonblockingClock`.
+  DenseMap<Value, bool> nonblockingClocks;
   /// Reads of the old contents of a memory at an address lowered for a state
   /// element on a clock of the given rank, made before the memory is written.
   /// See `OpLowering::lower(MemoryOp)`.
@@ -227,6 +229,7 @@ struct ModuleLowering {
   unsigned getSamplePhases(Value value, CoroutineInstanceOp reader,
                            unsigned wakeRank);
   unsigned getStateClockRank(Value clock);
+  bool isNonblockingClock(Value clock);
   unsigned getContentsInputPhase(MemoryReadPortOp op, unsigned clockRank);
   unsigned getStateInputPhases(Value value, unsigned clockRank);
   ArrayRef<unsigned> getDerivedClockRanks();
@@ -880,11 +883,64 @@ unsigned ModuleLowering::getSamplePhases(Value value,
 /// design with a single clock domain, has rank 0; a clock divider built from a
 /// state element on such a clock has rank 1. A gated clock `clk & en` has rank
 /// 0, since it can change together with `clk`. Returns 0 for no clock.
+///
+/// The ranks count nonblocking updates. A register written by a blocking
+/// assignment changes before the nonblocking updates of the same clock edge,
+/// so a clock derived from it rises before them. The rank is therefore only
+/// used for clocks derived exclusively from registers known to be written by
+/// nonblocking assignments (see `isNonblockingClock`); every other clock gets
+/// rank 0, which reads all inputs in the Old phase as before.
 unsigned ModuleLowering::getStateClockRank(Value clock) {
   if (!clock)
     return 0;
   unsigned rank = getEarliestRank(clock);
-  return rank == neverRank ? 0 : rank;
+  if (rank == neverRank || rank == 0 || !isNonblockingClock(clock))
+    return 0;
+  return rank;
+}
+
+/// Whether every state element that `clock` is derived from, directly or
+/// through the clocks of those state elements, is known to be written by a
+/// nonblocking assignment: it carries the `seq.nonblocking` marker, which
+/// LLHD's Deseq attaches to the registers it creates from drives with a delay
+/// of one delta cycle and which ConvertToArcs keeps only if all registers of a
+/// state carry it. Module inputs and constants are fine. Anything else whose
+/// timing is not known (coroutine results, signals, memories, instance
+/// outputs, DPI calls) makes the clock not qualify. Registers from other
+/// sources (FIRRTL, hand-written IR) carry no marker and do not qualify.
+bool ModuleLowering::isNonblockingClock(Value clock) {
+  if (auto it = nonblockingClocks.find(clock); it != nonblockingClocks.end())
+    return it->second;
+  bool result = true;
+  SmallVector<Value> worklist;
+  DenseSet<Value> visited;
+  worklist.push_back(clock);
+  while (!worklist.empty() && result) {
+    auto value = worklist.pop_back_val();
+    if (!visited.insert(value).second)
+      continue;
+    auto *op = value.getDefiningOp();
+    if (!op)
+      continue; // module input
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      if (!stateOp->hasAttr("seq.nonblocking") || !stateOp.getClock()) {
+        result = false;
+        break;
+      }
+      worklist.push_back(stateOp.getClock());
+      continue;
+    }
+    if (op->getNumRegions() != 0 || !mlir::isMemoryEffectFree(op) ||
+        isa<CoroutineInstanceOp, InstanceOp, llhd::SignalOp, llhd::ProbeOp,
+            MemoryReadPortOp, seq::InitialOp, sim::DPICallOp>(op)) {
+      result = false;
+      break;
+    }
+    for (auto operand : op->getOperands())
+      worklist.push_back(operand);
+  }
+  nonblockingClocks[clock] = result;
+  return result;
 }
 
 /// The phase in which a state element on a clock of rank `clockRank` (see
@@ -1163,7 +1219,14 @@ LogicalResult OpLowering::lower(StateOp op) {
       return op.emitOpError("latencies > 1 not supported yet");
   }
 
-  return lowerStateful(op.getClock(), op.getEnable(), op.getReset(),
+  // A reset that was asynchronous in the source (taken as synchronous with
+  // `--async-resets-as-sync`) is not sampled at the clock edge in the source,
+  // so neither phase is right in general; keep reading it in the Old phase as
+  // before. Resets of states not known to come from nonblocking assignments
+  // (see `isNonblockingClock`) do the same.
+  bool syncReset =
+      op->hasAttr("seq.nonblocking") && !op->hasAttr("arc.async_reset");
+  return lowerStateful(op.getClock(), op.getEnable(), op.getReset(), syncReset,
                        op.getInputs(), op.getResults(), [&](ValueRange inputs) {
                          return CallOp::create(module.builder, op.getLoc(),
                                                op.getResultTypes(), op.getArc(),
@@ -1203,6 +1266,7 @@ LogicalResult OpLowering::lower(sim::DPICallOp op) {
   assert(phase == Phase::New);
 
   return lowerStateful(op.getClock(), op.getEnable(), /*reset=*/{},
+                       /*syncReset=*/false,
                        op.getInputs(), op.getResults(), [&](ValueRange inputs) {
                          return func::CallOp::create(
                                     module.builder, op.getLoc(),
@@ -1217,7 +1281,7 @@ LogicalResult OpLowering::lower(sim::DPICallOp op) {
 /// values at the state input before the current update, and then uses them to
 /// compute the `New` value.
 LogicalResult OpLowering::lowerStateful(
-    Value clock, Value enable, Value reset, ValueRange inputs,
+    Value clock, Value enable, Value reset, bool syncReset, ValueRange inputs,
     ResultRange results,
     llvm::function_ref<ValueRange(ValueRange)> createMapping) {
   // Ensure all operands are lowered before we lower the op itself. State ops
@@ -1229,13 +1293,14 @@ LogicalResult OpLowering::lowerStateful(
   // inputs, enable, and reset are read in the New phase where they settle no
   // later than the clock edge (see `lowerStateInput`).
   unsigned clockRank = module.getStateClockRank(clock);
+  unsigned resetRank = syncReset ? clockRank : 0;
   DenseMap<Value, Value> mixedValues;
   if (initial) {
     lowerValue(clock, Phase::New);
     if (enable)
       lowerStateInput(enable, clockRank, mixedValues);
     if (reset)
-      lowerStateInput(reset, clockRank, mixedValues);
+      lowerStateInput(reset, resetRank, mixedValues);
     for (auto input : inputs)
       lowerStateInput(input, clockRank, mixedValues);
     return success();
@@ -1262,11 +1327,13 @@ LogicalResult OpLowering::lowerStateful(
   // Handle the reset.
   if (reset) {
     // Check if we can reuse a previous reset value.
+    // A reset lowered with a nonzero rank depends on the reading state's
+    // properties and is not reused.
     auto &[unloweredReset, loweredReset] = module.prevReset;
-    if (unloweredReset != reset ||
+    if (unloweredReset != reset || resetRank != 0 ||
         loweredReset.getParentBlock() != module.builder.getBlock()) {
-      unloweredReset = reset;
-      loweredReset = lowerStateInput(reset, clockRank, mixedValues);
+      unloweredReset = resetRank == 0 ? reset : Value{};
+      loweredReset = lowerStateInput(reset, resetRank, mixedValues);
       if (!loweredReset)
         return failure();
     }
