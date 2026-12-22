@@ -291,6 +291,8 @@ struct DriveHoister {
   void collectDriveSets();
   void finalizeDriveSets();
   void hoistDrives();
+  bool hasDifferentInit(Value slot, DriveValue value);
+  bool isReadByProcess(Value slot);
 
   /// The process we are hoisting drives out of.
   ProcessOp processOp;
@@ -493,6 +495,46 @@ void DriveHoister::collectDriveSets() {
   });
 }
 
+/// Check whether the signal a slot belongs to has an initializer that may
+/// differ from the given constant drive value.
+bool DriveHoister::hasDifferentInit(Value slot, DriveValue value) {
+  auto [rootOp, range] = getRootSignalAndRange(slot);
+  auto signalOp = dyn_cast_or_null<SignalOp>(rootOp);
+  if (!signalOp || !signalOp.getInit())
+    return false;
+  return slot != signalOp.getResult() ||
+         DriveValue(signalOp.getInit()) != value;
+}
+
+/// Check whether the process reads the signal a slot belongs to, through a
+/// probe inside the process or a probe outside of it whose value the process
+/// uses.
+bool DriveHoister::isReadByProcess(Value slot) {
+  auto [rootOp, range] = getRootSignalAndRange(slot);
+  if (!rootOp)
+    return true;
+  auto &body = processOp.getBody();
+  SmallVector<Value> worklist{rootOp->getResult(0)};
+  SmallPtrSet<Value, 8> seen;
+  while (!worklist.empty()) {
+    for (auto *user : worklist.pop_back_val().getUsers()) {
+      if (isProjection(user)) {
+        if (seen.insert(user->getResult(0)).second)
+          worklist.push_back(user->getResult(0));
+        continue;
+      }
+      if (!isa<ProbeOp>(user))
+        continue;
+      if (body.isAncestor(user->getParentRegion()))
+        return true;
+      for (auto *probeUser : user->getUsers())
+        if (body.isAncestor(probeUser->getParentRegion()))
+          return true;
+    }
+  }
+  return false;
+}
+
 /// Make sure all drive sets specify a drive value for each terminator. If a
 /// terminator is missing, add a drive with its enable set to false. Also
 /// determine which values are uniform and available outside the process, such
@@ -541,6 +583,16 @@ void DriveHoister::finalizeDriveSets() {
     clearIfNonConst(driveSet.uniform.value);
     clearIfNonConst(driveSet.uniform.delay);
     clearIfNonConst(driveSet.uniform.enable);
+
+    // A uniform constant drive outside the process takes effect from the start
+    // of the simulation. The process only drives the value once it suspends,
+    // and until then the signal holds its initializer. If the process reads the
+    // signal, it can observe the difference (`int a = 7; initial begin b = a;
+    // a = 3; end`). Carry the value through a process result in that case,
+    // such that later passes see that the signal is driven by the process.
+    if (driveSet.uniform.value &&
+        hasDifferentInit(slot, driveSet.uniform.value) && isReadByProcess(slot))
+      driveSet.uniform.value = DriveValue();
   }
 
   LLVM_DEBUG({

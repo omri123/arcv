@@ -214,3 +214,82 @@ hw.module @SkipUndrivenNet(out o : i42) {
   %p = llhd.prb_net %x : i42
   hw.output %p : i42
 }
+
+// A process result is undefined until the process suspends for the first time,
+// while the signal holds its initializer. Keep signals with an initializer that
+// are driven by a value computed from a process result.
+// CHECK-LABEL: hw.module @SkipProcessDrivenWithInit
+hw.module @SkipProcessDrivenWithInit(in %a : i42, out o1 : i42, out o2 : i42, out o3 : i42) {
+  %c1_i42 = hw.constant 1 : i42
+  %c12_i42 = hw.constant 12 : i42
+  // CHECK: [[X:%.+]] = llhd.sig %c12_i42
+  %x = llhd.sig %c12_i42 : <i42>
+  // CHECK: [[PX:%.+]] = llhd.prb [[X]]
+  %px = llhd.prb %x : i42
+  // CHECK: [[P:%.+]]:2 = llhd.process
+  %p:2 = llhd.process -> i42, i42 {
+    %0 = comb.add %px, %c1_i42 : i42
+    llhd.halt %0, %a : i42, i42
+  }
+  // CHECK: llhd.assign [[X]], [[P]]#0
+  llhd.assign %x, %p#0 : i42
+  // A value computed from a process result.
+  // CHECK: [[Y:%.+]] = llhd.sig %c12_i42
+  %y = llhd.sig %c12_i42 : <i42>
+  // CHECK: [[ADD:%.+]] = comb.add [[P]]#1, %a
+  %1 = comb.add %p#1, %a : i42
+  // CHECK: llhd.assign [[Y]], [[ADD]]
+  llhd.assign %y, %1 : i42
+  // CHECK: [[PY:%.+]] = llhd.prb [[Y]]
+  %py = llhd.prb %y : i42
+  // Without an initializer, the signal is undefined until the process
+  // suspends, too.
+  // CHECK-NOT: llhd.sig
+  %z = llhd.sig : <i42>
+  llhd.assign %z, %p#1 : i42
+  %pz = llhd.prb %z : i42
+  // CHECK: hw.output [[PX]], [[PY]], [[P]]#1
+  hw.output %px, %py, %pz : i42, i42, i42
+}
+
+// A value computed from a register is not affected by the process it is
+// computed from.
+// CHECK-LABEL: hw.module @PromoteRegisterOfProcessResultWithInit
+hw.module @PromoteRegisterOfProcessResultWithInit(in %clk : !seq.clock, out o : i42) {
+  %c12_i42 = hw.constant 12 : i42
+  %p = llhd.process -> i42 {
+    llhd.halt %c12_i42 : i42
+  }
+  // CHECK: [[R:%.+]] = seq.firreg
+  %r = seq.firreg %p clock %clk preset 12 : i42
+  // CHECK-NOT: llhd.sig
+  %x = llhd.sig %c12_i42 : <i42>
+  llhd.assign %x, %r : i42
+  %px = llhd.prb %x : i42
+  // CHECK: hw.output [[R]]
+  hw.output %px : i42
+}
+
+// Promoting a signal without initializer to a process result makes the users
+// of its probes depend on the process.
+// CHECK-LABEL: hw.module @SkipProcessDrivenThroughPromotedSignal
+hw.module @SkipProcessDrivenThroughPromotedSignal(out o : i42) {
+  %c1_i42 = hw.constant 1 : i42
+  %c12_i42 = hw.constant 12 : i42
+  // CHECK: [[P:%.+]] = llhd.process
+  %p = llhd.process -> i42 {
+    llhd.halt %c1_i42 : i42
+  }
+  // CHECK: [[Y:%.+]] = llhd.sig %c12_i42
+  %y = llhd.sig %c12_i42 : <i42>
+  // CHECK: llhd.assign [[Y]], [[ADD:%.+]] :
+  llhd.assign %y, %0 : i42
+  // CHECK-NOT: llhd.sig :
+  %z = llhd.sig : <i42>
+  %pz = llhd.prb %z : i42
+  // CHECK: [[ADD]] = comb.add [[P]], %c1_i42
+  %0 = comb.add %pz, %c1_i42 : i42
+  llhd.assign %z, %p : i42
+  %py = llhd.prb %y : i42
+  hw.output %py : i42
+}

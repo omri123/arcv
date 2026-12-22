@@ -488,3 +488,52 @@ hw.module @HoistSingleDynamicProjection(in %i : i1, in %x : i5) {
 func.func private @use_i42(%arg0: i42)
 func.func private @use_inout_i42(%arg0: !llhd.ref<i42>)
 func.func private @maybe_side_effecting()
+
+// A uniform constant drive is only hoisted as a constant if the process cannot
+// observe the signal's initializer before its first suspension.
+// CHECK-LABEL: @ConstantDriveOfSignalWithInit
+hw.module @ConstantDriveOfSignalWithInit() {
+  %c3_i42 = hw.constant 3 : i42
+  %c7_i42 = hw.constant 7 : i42
+  // The process reads `a` before driving it: the constant is carried through a
+  // process result.
+  // CHECK: %a = llhd.sig
+  %a = llhd.sig %c7_i42 : <i42>
+  // CHECK: [[PA:%.+]] = llhd.prb %a
+  %pa = llhd.prb %a : i42
+  // CHECK: [[RA:%.+]] = llhd.process -> i42 {
+  llhd.process {
+    func.call @use_i42(%pa) : (i42) -> ()
+    // CHECK-NOT: llhd.drv
+    llhd.drv %a, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt %c3_i42{{.*}} : i42
+    llhd.halt
+  }
+  // CHECK: llhd.drv %a, [[RA]] after
+  // The process does not read `b`: the constant is hoisted directly.
+  // CHECK: %b = llhd.sig
+  %b = llhd.sig %c7_i42 : <i42>
+  // CHECK: llhd.process {
+  llhd.process {
+    // CHECK-NOT: llhd.drv
+    llhd.drv %b, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt{{$}}
+    llhd.halt
+  }
+  // CHECK: llhd.drv %b, %c3_i42{{.*}} after
+  // The process reads `c`, but drives it with its initializer: the constant is
+  // hoisted directly.
+  // CHECK: %c = llhd.sig
+  %c = llhd.sig %c3_i42 : <i42>
+  %pc = llhd.prb %c : i42
+  // CHECK: llhd.process {
+  llhd.process {
+    func.call @use_i42(%pc) : (i42) -> ()
+    // CHECK-NOT: llhd.drv
+    llhd.drv %c, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt{{$}}
+    llhd.halt
+  }
+  // CHECK: llhd.drv %c, %c3_i42{{.*}} after
+  %0 = llhd.constant_time <0ns, 1d>
+}

@@ -13,6 +13,7 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
+#include "circt/Dialect/Seq/SeqOps.h"
 #include "mlir/IR/Matchers.h"
 #include "llvm/Support/Debug.h"
 
@@ -33,19 +34,74 @@ namespace {
 struct Sig2RegPass : public llhd::impl::Sig2RegPassBase<Sig2RegPass> {
   void runOnOperation() override;
   void promote(Operation *op);
+  void findProcessDependentValues();
+  void markProcessDependent(ValueRange values);
   SmallVector<Operation *> signalsToErase;
+  /// Values computed from the result of an `llhd.process` without an
+  /// intervening state element. Such a value is undefined until the process
+  /// suspends for the first time.
+  DenseSet<Value> processDependentValues;
 };
 } // namespace
+
+void Sig2RegPass::findProcessDependentValues() {
+  for (auto processOp : getOperation().getBodyBlock()->getOps<ProcessOp>())
+    markProcessDependent(processOp.getResults());
+}
+
+/// Mark the given values and everything computed from them as dependent on a
+/// process result.
+void Sig2RegPass::markProcessDependent(ValueRange values) {
+  auto *body = getOperation().getBodyBlock();
+  SmallVector<Value> worklist(values.begin(), values.end());
+  processDependentValues.insert(values.begin(), values.end());
+  while (!worklist.empty()) {
+    auto value = worklist.pop_back_val();
+    for (auto *user : value.getUsers()) {
+      // Find the user's ancestor in the module body; a use in a nested region
+      // makes the results of the enclosing op dependent.
+      auto *op = body->findAncestorOpInBlock(*user);
+      if (!op)
+        continue;
+      // A signal without initializer that is driven by the value may be
+      // promoted to it, and its probes then depend on the process, too.
+      if (auto driveOp = dyn_cast<DriveLikeOp>(op)) {
+        if (driveOp.getValue() != value)
+          continue;
+        auto *signal = driveOp.getDriven().getDefiningOp();
+        if (!isa_and_nonnull<SignalOp, NetOp>(signal))
+          continue;
+        if (auto signalOp = dyn_cast<SignalOp>(signal);
+            signalOp && signalOp.getInit())
+          continue;
+        for (auto *signalUser : signal->getUsers())
+          if (isa<ProbeLikeOp>(signalUser))
+            if (processDependentValues.insert(signalUser->getResult(0)).second)
+              worklist.push_back(signalUser->getResult(0));
+        continue;
+      }
+      // Signals with an initializer, registers, and processes carry their own
+      // initial values.
+      if (isa<SignalOp, NetOp, ProcessOp, seq::FirRegOp, seq::CompRegOp>(op))
+        continue;
+      for (auto result : op->getResults())
+        if (processDependentValues.insert(result).second)
+          worklist.push_back(result);
+    }
+  }
+}
 
 void Sig2RegPass::runOnOperation() {
   LLVM_DEBUG(llvm::dbgs() << "Promoting signals to values in "
                           << getOperation().getModuleName() << "\n");
+  findProcessDependentValues();
   for (auto &op : getOperation().getOps())
     if (isa<SignalOp, NetOp>(op))
       promote(&op);
   for (auto *op : signalsToErase)
     op->erase();
   signalsToErase.clear();
+  processDependentValues.clear();
 }
 
 void Sig2RegPass::promote(Operation *op) {
@@ -134,6 +190,18 @@ void Sig2RegPass::promote(Operation *op) {
   Value value;
   if (drive) {
     value = drive.getValue();
+    // A process result only takes a value once the process first suspends.
+    // Until then the signal holds its initializer, which the process itself or
+    // any other reader may observe (`int a = 12; initial a++;`). Replacing the
+    // signal with the result would lose the initializer.
+    if (signalOp && signalOp.getInit() &&
+        processDependentValues.contains(value)) {
+      LLVM_DEBUG(llvm::dbgs()
+                 << "- Skipping " << *op
+                 << " (driven from process result, has initializer)\n");
+      ++numSkipped;
+      return;
+    }
     if (drive.getTime()) {
       if (signalOp && signalOp.getInit()) {
         LLVM_DEBUG(llvm::dbgs()
