@@ -144,6 +144,8 @@ struct Summary {
   SmallPtrSet<const ValueSymbol *, 2> declared;
   /// The variables the statement assigns, in whatever way.
   SmallPtrSet<const ValueSymbol *, 4> written;
+  /// The variables the statement may assign with a blocking assignment.
+  SmallPtrSet<const ValueSymbol *, 4> blockingWritten;
   /// The statement may leave through `return`, `break` or `continue`.
   bool mayJump = false;
   /// The statement contains something the analysis does not model exactly.
@@ -163,6 +165,8 @@ struct Summary {
     declared.insert(other.declared.begin(), other.declared.end());
     targets.append(other.targets.begin(), other.targets.end());
     written.insert(other.written.begin(), other.written.end());
+    blockingWritten.insert(other.blockingWritten.begin(),
+                           other.blockingWritten.end());
     mayJump |= other.mayJump;
     inexact |= other.inexact;
   }
@@ -291,6 +295,7 @@ struct CasePlanner {
   const char *choosePlaceholders(const Summary &bodies,
                                  Context::ParallelCasePlan &plan);
   Summary analyzeBranches(const Statement *ifTrue, const Statement *ifFalse);
+  bool readsEarlierItem(const CaseStatement &stmt, bool withDefault);
   void analyzeExpr(const Expression &expr, Summary &summary);
   void analyzeTarget(const Expression &expr, bool nonBlocking, bool alsoRead,
                      Summary &summary);
@@ -484,6 +489,8 @@ void CasePlanner::analyzeTarget(const Expression &expr, bool nonBlocking,
     }
   analyzeSelectors(target, summary);
   summary.written.insert(root);
+  if (!nonBlocking)
+    summary.blockingWritten.insert(root);
 
   if (nonBlocking) {
     summary.nonBlocking.insert(root);
@@ -551,6 +558,9 @@ Summary CasePlanner::analyzeCall(const CallExpression &call) {
   for (const auto *root : body.written)
     if (!isDeclaredIn(*root, func))
       effects.written.insert(root);
+  for (const auto *root : body.blockingWritten)
+    if (!isDeclaredIn(*root, func))
+      effects.blockingWritten.insert(root);
   effects.nonBlocking = body.nonBlocking;
   for (const auto &[root, bits] : body.definite)
     if (!isDeclaredIn(*root, func))
@@ -805,6 +815,34 @@ const char *CasePlanner::choosePlaceholders(const Summary &bodies,
   return nullptr;
 }
 
+/// Check whether a body of the statement, in the order the parallel lowering
+/// emits them (the items, then the default), may read a variable that an
+/// earlier body may assign with a blocking assignment, before assigning it
+/// itself. In the priority chain such a read sees the value from before the
+/// statement; in the parallel lowering it sees a merge of that value and the
+/// earlier body's under that body's condition. Both are equal since at most
+/// one body runs, but the second adds a dependence on the earlier body. If
+/// that body's value depends on the variable's own signal (a read before
+/// assignment in an `always_comb`), the dependence closes a combinational
+/// loop that the priority chain does not have.
+bool CasePlanner::readsEarlierItem(const CaseStatement &stmt,
+                                   bool withDefault) {
+  SmallPtrSet<const ValueSymbol *, 8> assigned;
+  auto check = [&](const Statement &body) {
+    auto summary = analyze(body);
+    for (const auto &read : summary.reads)
+      if (assigned.contains(read.root))
+        return true;
+    assigned.insert(summary.blockingWritten.begin(),
+                    summary.blockingWritten.end());
+    return false;
+  };
+  for (const auto &item : stmt.items)
+    if (check(*item.stmt))
+      return true;
+  return withDefault && check(*stmt.defaultCase);
+}
+
 /// Decide how a case statement is lowered, and summarize it accordingly.
 Summary CasePlanner::analyzeCase(const CaseStatement &stmt) {
   if (auto it = caseSummaries.find(&stmt); it != caseSummaries.end())
@@ -864,6 +902,8 @@ Summary CasePlanner::analyzeCase(const CaseStatement &stmt) {
     bodies = mergeBodies(withDefault, withDefault || facts.exhaustive);
     reason = result.inexact ? "statement not analyzable"
                             : choosePlaceholders(bodies, plan);
+    if (!reason && readsEarlierItem(stmt, withDefault))
+      reason = "an item reads what an earlier item may assign";
     if (!reason) {
       plan.parallel = true;
       plan.skipDefault = !withDefault;

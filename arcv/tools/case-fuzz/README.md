@@ -11,7 +11,12 @@ priority chain (`--unique-case-parallel=0`).
   statements; function calls; default assignments in front for some variables
   and, for the others, often a statement that assigns them on every path
   without one. Items are mostly disjoint constants; some overlap, repeat, or
-  contain X bits.
+  contain X or Z bits. In about a third of the statements the items are
+  written as constant expressions that are not literals: concatenations
+  (`{1'b0, 1'b?}`), `localparam`s, `localparam` opcodes concatenated with
+  wildcard bits (`{P3, 2'b?1}`), slices of wider `localparam`s (`P5[6:4]`) and
+  elements of `localparam` tables (`P2[1]`), keeping their X, Z and wildcard
+  bits.
 - `run.py` compiles every module with both lowerings, simulates both with
   `arcilator --run` over the same 128 inputs (clocked for `--ff`), and with
   `--verilator` also runs Verilator on them.

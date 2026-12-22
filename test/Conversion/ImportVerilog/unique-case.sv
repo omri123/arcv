@@ -659,8 +659,8 @@ function automatic logic [3:0] NonLiteralXItem(logic [1:0] x);
   // CHECK-NEXT: moore.to_builtin_int [[C1]]
   // CHECK-NEXT: cf.cond_br
   unique case (x)
-    {1'b0, 1'bx}: o = o + 1;
-    2'b00: o = o + 2;
+    {1'b0, 1'bx}: o[0] = 1;
+    2'b00: o[1] = 1;
   endcase
   return o;
 endfunction
@@ -784,4 +784,73 @@ module NonLiteralItems(input logic [3:0] x, output logic [3:0] a, b, c, d, e,
   assign d = ConstantSelector(x);
   assign e = SideEffectItem(x[1:0]);
   assign f = UnknownExpressionKind(x[1:0], x);
+endmodule
+
+// -----
+
+// An item that reads a variable an earlier item may assign keeps the priority
+// chain. In the parallel lowering the read would see the earlier item's value
+// under that item's condition, an extra dependence that closes a
+// combinational loop here (`b` reads the signal `t` before `t` is assigned).
+// CHECK-LABEL: moore.module @CrossItemRead(
+// CHECK: moore.procedure always_comb {
+// CHECK: moore.case_eq
+// CHECK-NEXT: moore.to_builtin_int
+// CHECK-NEXT: cf.cond_br
+// CHECK-NOT: moore.or
+// CHECK: moore.return
+module CrossItemRead(input logic s, input logic [3:0] i,
+                     output logic [3:0] b, c, t);
+  always_comb begin
+    c = i;
+    b = t;
+    t = i;
+    unique case (s)
+      1'b1: c = b;
+      1'b0: t = c;
+    endcase
+  end
+endmodule
+
+// The same for a read in the default.
+// CHECK-LABEL: moore.module @CrossItemReadDefault(
+// CHECK: moore.procedure always_comb {
+// CHECK: moore.case_eq
+// CHECK-NEXT: moore.to_builtin_int
+// CHECK-NEXT: cf.cond_br
+// CHECK-NOT: moore.or
+// CHECK: moore.return
+module CrossItemReadDefault(input logic [1:0] s, input logic [3:0] i,
+                            output logic [3:0] b, c, t);
+  always_comb begin
+    c = i;
+    b = t;
+    t = i;
+    unique case (s)
+      2'd1: c = b;
+      2'd2: b = i;
+      default: t = c;
+    endcase
+  end
+endmodule
+
+// A read of a variable that only a later item assigns, or that an earlier
+// item assigns with a non-blocking assignment, is fine.
+// CHECK-LABEL: moore.module @LaterItemWrite(
+// CHECK: moore.procedure always_comb {
+// CHECK: moore.case_eq
+// CHECK: moore.case_eq
+// CHECK: moore.or
+// CHECK: moore.return
+module LaterItemWrite(input logic [1:0] s, input logic [3:0] i,
+                      output logic [3:0] c, t);
+  always_comb begin
+    c = i;
+    t = i;
+    unique case (s)
+      2'd0: t = c;
+      2'd1: c = i + 1;
+      default: c = 0;
+    endcase
+  end
 endmodule

@@ -37,6 +37,8 @@ class Gen:
     self.defined = []
     self.free_reads = ff
     self.candidates = []
+    # Module-level `localparam`s that non-literal items refer to.
+    self.params = []
 
   # --- expressions -------------------------------------------------------
   def in_slice(self, w):
@@ -148,8 +150,66 @@ class Gen:
       ]
     return self.case(ind, depth - 1, pool, top)
 
+  @staticmethod
+  def bits(const, w):
+    """The bit string (MSB first, 0/1/x/z/?) of a literal `const`."""
+    size, val = const.split("'")
+    if val[0] == "d":
+      return f"{int(val[1:]):0{w}b}"
+    assert val[0] == "b"
+    return val[1:].rjust(w, val[1] if val[1] in "xz?" and len(val) == 2 else "0")
+
+  def random_bits(self, w):
+    return "".join(self.r.choice("01?x") for _ in range(w))
+
+  def param(self, w, bits, unpacked=None):
+    n = f"P{len(self.params)}"
+    if unpacked is None:
+      self.params.append(f"  localparam logic [{w - 1}:0] {n} = {w}'b{bits};")
+    else:
+      vals = ", ".join(f"{w}'b{b}" for b in unpacked)
+      self.params.append(
+          f"  localparam logic [{w - 1}:0] {n} [{len(unpacked)}] = '{{{vals}}};")
+    return n
+
+  def nonliteral(self, const, w):
+    """An item expression with the bits of the literal `const` that is not a
+    literal: a concatenation, a `localparam`, a `localparam` concatenated with
+    literal bits, a slice of a wider `localparam`, or an element of a
+    `localparam` table. X, Z and wildcard bits are kept."""
+    r = self.r
+    b = self.bits(const, w)
+    k = r.random()
+    if k < 0.3 and w > 1:
+      cut = r.randint(1, w - 1)
+      return f"{{{cut}'b{b[:cut]}, {w - cut}'b{b[cut:]}}}"
+    if k < 0.45:
+      return self.param(w, b)
+    if k < 0.65 and w > 1:
+      cut = r.randint(1, w - 1)
+      return f"{{{self.param(cut, b[:cut])}, {w - cut}'b{b[cut:]}}}"
+    if k < 0.85:
+      lo = r.randint(0, 3)
+      hi_pad = r.randint(0, 3)
+      full = self.random_bits(hi_pad) + b + self.random_bits(lo)
+      n = self.param(len(full), full)
+      return f"{n}[{lo + w - 1}:{lo}]"
+    idx = r.randint(0, 2)
+    table = [self.random_bits(w) for _ in range(3)]
+    table[idx] = b
+    return f"{self.param(w, None, table)}[{idx}]"
+
   def patterns(self, kind, w):
     """Item expressions: mostly disjoint, sometimes overlapping or with X."""
+    items = self.literal_patterns(kind, w)
+    # Sometimes the same patterns written as constant expressions that are
+    # not literals.
+    if self.r.random() < 0.3:
+      items = [[self.nonliteral(e, w) if self.r.random() < 0.7 else e
+                for e in exprs] for exprs in items]
+    return items
+
+  def literal_patterns(self, kind, w):
     r = self.r
     vals = list(range(1 << w))
     r.shuffle(vals)
@@ -169,6 +229,11 @@ class Gen:
       consts.insert(r.randrange(len(consts) + 1), r.choice(consts))  # duplicate
     if r.random() < 0.06:
       consts.insert(r.randrange(len(consts) + 1), f"{w}'b{'x' * w}")
+    if r.random() < 0.06 and w > 1:
+      # A value with one X or Z bit, in front of the others.
+      v = list(f"{r.randrange(1 << w):0{w}b}")
+      v[r.randrange(w)] = r.choice("xz")
+      consts.insert(r.randrange(len(consts) + 1), f"{w}'b{''.join(v)}")
     items = []
     while consts:
       k = r.choice([1, 1, 1, 2])
@@ -328,7 +393,7 @@ class Gen:
         f"module {self.name}({ports}input logic [5:0] in, output logic [23:0] out);",
         "  typedef struct packed { logic [1:0] x; logic [1:0] y; } s_t;",
         "  logic [3:0] a, b, t;", "  logic [7:0] c;", "  s_t s;"
-    ]
+    ] + self.params
     proc = "always_ff @(posedge clk)" if clocked else "always_comb"
     return "\n".join(
         head + lines + [f"  {proc} begin"] + body +

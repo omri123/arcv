@@ -11,13 +11,14 @@
 // (The same items in a clocked process, where a register must hold when no
 // item matches, are covered by the differential fuzzer, `arcv/tools/case-fuzz`.)
 
-// An item with an X bit never matches: only `2'b00` runs for 0.
+// An item with an X bit never matches: only `2'b00` runs for 0. (If both ran,
+// `o` would be 3.)
 module XItem(input logic [1:0] in, output logic [3:0] o);
   always_comb begin
     o = 4'd0;
     unique case (in)
-      {1'b0, 1'bx}: o = o + 4'd1;
-      2'b00:        o = o + 4'd2;
+      {1'b0, 1'bx}: o[0] = 1'b1;
+      2'b00:        o[1] = 1'b1;
     endcase
   end
 endmodule
@@ -26,8 +27,8 @@ module XItemZ(input logic [1:0] in, output logic [3:0] o);
   always_comb begin
     o = 4'd0;
     unique casez (in)
-      {1'b0, 1'bx}: o = o + 4'd1;
-      2'b00:        o = o + 4'd2;
+      {1'b0, 1'bx}: o[0] = 1'b1;
+      2'b00:        o[1] = 1'b1;
     endcase
   end
 endmodule
