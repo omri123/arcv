@@ -615,3 +615,25 @@ hw.module @ObserveResumeArg(in %a: i8) {
     llhd.halt
   }
 }
+
+// A value computed only from values defined outside the process is recomputed
+// after a wait from the coroutine argument bound on re-entry, not carried
+// across the wait: the process observes outside values when it executes.
+
+// CHECK-LABEL: arc.coroutine.define @Remat.llhd.process
+// CHECK-SAME: ([[A0:%.+]]: i8) -> (i4, i1, i64)
+// CHECK:   [[X0:%.+]] = comb.extract [[A0]] from 4 : (i8) -> i4
+// CHECK:   arc.coroutine.yield ([[X0]], {{%.+}}, {{%.+}} : i4, i1, i64), ^[[BB1:.+]]
+// CHECK: ^[[BB1]]([[A1:%.+]]: i8):
+// CHECK:   [[X1:%.+]] = comb.extract [[A1]] from 4 : (i8) -> i4
+// CHECK:   arc.coroutine.halt [[X1]], {{%.+}}, {{%.+}} : i4, i1, i64
+hw.module @Remat(in %a: i8, out x: i4) {
+  %0 = llhd.constant_time <1000000fs, 0d>
+  %1 = llhd.process -> i4 {
+    %2 = comb.extract %a from 4 : (i8) -> i4
+    llhd.wait yield (%2 : i4), delay %0, ^bb1
+  ^bb1:
+    llhd.halt %2 : i4
+  }
+  hw.output %1 : i4
+}

@@ -94,7 +94,10 @@ struct ConvertFunc : public OpConversionPattern<func::FuncOp> {
 
     SmallVector<Type> newArgTypes;
     SmallVector<Type> newResultTypes;
-    assert(op.getBody().getBlocks().size() == 1);
+    if (!op.getBody().hasOneBlock())
+      return op.emitOpError()
+             << "with array-typed values and more than one block is not "
+                "supported by the array lowering";
 
     // Any array-typed results become parameters.
     Operation *ret = op.getBody().front().getTerminator();

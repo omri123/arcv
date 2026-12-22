@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100; slang version 11.0.385+44dc55f99",
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 40b3c22bf",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 40b3c22bf; slang version 11.0.385+44dc55f99",
    "verilator": "Verilator 5.054 2026-11-01 rev v5.054"
   }
  },

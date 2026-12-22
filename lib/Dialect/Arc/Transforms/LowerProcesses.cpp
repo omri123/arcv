@@ -46,6 +46,7 @@
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -76,6 +77,7 @@ struct ProcessLowering {
   LogicalResult run();
 
 private:
+  void rematerializeOutsideValues();
   void collectCaptures();
   void createCoroutine();
   void addEntryAndResumeBlockArguments();
@@ -123,6 +125,83 @@ private:
 //===----------------------------------------------------------------------===//
 // Helpers
 //===----------------------------------------------------------------------===//
+
+/// Recompute side-effect-free values that only depend on values defined outside
+/// the process in every block that uses them. A process observes values defined
+/// outside of it at the time it executes, so such a value computed before an
+/// `llhd.wait` is stale after it. CSE and canonicalization treat the outside
+/// values as constant across waits and may merge, for example, an extract of a
+/// hoisted probe before a wait with the same extract after it; carrying the
+/// merged value across the wait as coroutine state would read the probe's
+/// value from before the wait.
+void ProcessLowering::rematerializeOutsideValues() {
+  auto &body = processOp.getBody();
+  if (body.hasOneBlock())
+    return;
+
+  // Find the ops whose results are a function of outside values only.
+  DenseSet<Operation *> outsideOnly;
+  auto isOutsideOnly = [&](Value value) {
+    if (!body.isAncestor(value.getParentRegion()))
+      return true;
+    auto *defOp = value.getDefiningOp();
+    return defOp && outsideOnly.contains(defOp);
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto &block : body) {
+      for (auto &op : block) {
+        if (outsideOnly.contains(&op) || op.getNumRegions() != 0 ||
+            op.getNumResults() == 0 || op.hasTrait<OpTrait::IsTerminator>() ||
+            !isMemoryEffectFree(&op))
+          continue;
+        if (llvm::all_of(op.getOperands(), isOutsideOnly)) {
+          outsideOnly.insert(&op);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // Clone them into each other block that uses them.
+  DenseMap<std::pair<Value, Block *>, Value> clones;
+  DenseMap<Block *, OpBuilder> builders;
+  std::function<Value(Value, Block *)> cloneInto = [&](Value value,
+                                                       Block *block) -> Value {
+    auto *defOp = value.getDefiningOp();
+    if (!defOp || !outsideOnly.contains(defOp) || defOp->getBlock() == block)
+      return value;
+    if (auto clone = clones.lookup({value, block}))
+      return clone;
+    IRMapping mapping;
+    for (auto operand : defOp->getOperands())
+      mapping.map(operand, cloneInto(operand, block));
+    auto it = builders.try_emplace(block, OpBuilder::atBlockBegin(block)).first;
+    auto *clonedOp = it->second.clone(*defOp, mapping);
+    for (auto [result, clonedResult] :
+         llvm::zip(defOp->getResults(), clonedOp->getResults()))
+      clones[{result, block}] = clonedResult;
+    return clones.lookup({value, block});
+  };
+  SmallVector<Operation *> ops;
+  for (auto &block : body)
+    for (auto &op : block)
+      if (outsideOnly.contains(&op))
+        ops.push_back(&op);
+  for (auto *op : ops) {
+    for (auto &use : llvm::make_early_inc_range(op->getUses())) {
+      auto *userBlock = use.getOwner()->getBlock();
+      if (userBlock == op->getBlock() ||
+          !body.isAncestor(userBlock->getParent()))
+        continue;
+      // Uses in nested regions are cloned into the block of their ancestor.
+      auto *ancestor = body.findAncestorOpInRegion(*use.getOwner());
+      if (!ancestor || ancestor->getBlock() == op->getBlock())
+        continue;
+      use.set(cloneInto(use.get(), ancestor->getBlock()));
+    }
+  }
+}
 
 void ProcessLowering::collectCaptures() {
   auto &body = processOp.getBody();
@@ -461,6 +540,7 @@ void ProcessLowering::buildInstance() {
 }
 
 LogicalResult ProcessLowering::run() {
+  rematerializeOutsideValues();
   collectCaptures();
   createCoroutine();
   addEntryAndResumeBlockArguments();

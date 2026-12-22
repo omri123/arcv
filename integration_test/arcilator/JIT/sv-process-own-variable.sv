@@ -1,4 +1,7 @@
 // RUN: circt-verilog %s --top=top | arcilator --run --jit-entry=top_main | FileCheck --match-full-lines %s
+// RUN: circt-verilog %s --top=part | arcilator --run --jit-entry=part_main | FileCheck --check-prefix=PART --match-full-lines %s
+// RUN: circt-verilog %s --top=tworeaders | arcilator --run --jit-entry=tworeaders_main | FileCheck --check-prefix=TWO --match-full-lines %s
+// RUN: circt-verilog %s --top=negedge_clk | arcilator --run --jit-entry=negedge_clk_main | FileCheck --check-prefix=NEG --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -41,4 +44,39 @@ module top;
     // CHECK-NEXT: posedge n=8
     #32 $display("end n=%0d clk=%0d", n, clk);
   end
+endmodule
+
+// A process that writes part of a variable and reads it again after a wait
+// sees its own write.
+module part;
+  typedef struct packed { int x; int y; } s_t;
+  s_t s = '{x: 2, y: 3};
+  logic [7:0] v = 8'h5a;
+  initial begin
+    s.y = s.x + s.y;
+    v[3:0] = v[7:4] + v[3:0];
+    // PART: 2 5 5 f
+    #1 $display("%0d %0d %h %h", s.x, s.y, v[7:4], v[3:0]);
+  end
+endmodule
+
+// A process reads a variable before it assigns it; another process prints the
+// value read.
+module tworeaders;
+  int a = 7, b;
+  initial begin b = a; a = 3; end
+  // TWO: b=7 a=3
+  initial #1 $display("b=%0d a=%0d", b, a);
+endmodule
+
+// A register on the falling edge of a clock that starts low sees no edge at
+// time 0.
+module negedge_clk;
+  bit clk = 0;
+  int cnt = 0, ncnt = 0;
+  initial repeat (12) #5 clk = ~clk;
+  always @(posedge clk) cnt <= cnt + 1;
+  always @(negedge clk) ncnt <= ncnt + 1;
+  // NEG: cnt=6 ncnt=6 clk=0
+  initial #62 $display("cnt=%0d ncnt=%0d clk=%0d", cnt, ncnt, clk);
 endmodule
