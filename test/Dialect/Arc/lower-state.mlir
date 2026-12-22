@@ -1030,27 +1030,22 @@ hw.module @CoroutineOrder(in %clock: !seq.clock, in %a: i42) {
   arc.coroutine.instance @SampleCoroutine3(%clk, %q, %a) sensitive [true, false, false] : (i1, i42, i42) -> ()
 }
 
-// An argument computed from a state and from the result of a coroutine is read
-// in the old phase as a whole. The old value of a coroutine's result is the
-// one from before the coroutine has run in this evaluation, also for the
-// coroutine itself.
-// CHECK-LABEL: arc.model @CoroutineReadsOldCoroutineResult
-hw.module @CoroutineReadsOldCoroutineResult(in %clock: !seq.clock, in %a: i42, out o: i42) {
+// The result of another coroutine may change at any time and is read new,
+// here combined with the old value of a state.
+// CHECK-LABEL: arc.model @CoroutineReadsNewCoroutineResult
+hw.module @CoroutineReadsNewCoroutineResult(in %clock: !seq.clock, in %a: i42, out o: i42) {
   // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
-  // CHECK:      [[OLD_RESULT:%.+]] = arc.state_read [[RESULT:%.+]] : <i42>
-  // CHECK-NEXT: [[OLD_Q:%.+]] = arc.state_read [[Q]] : <i42>
-  // CHECK-NEXT: [[ARG:%.+]] = comb.add [[OLD_RESULT]], [[OLD_Q]] : i42
-  // CHECK:      [[KEPT:%.+]] = arc.state_read [[RESULT]] : <i42>
-  // CHECK:      arc.coroutine.call @DummyCoroutine({{%.+}}, {{%.+}}, [[ARG]])
-  // CHECK:      arc.state_write [[RESULT]]
-  // CHECK:      [[OLD_Q2:%.+]] = arc.state_read [[Q]] : <i42>
-  // CHECK-NEXT: [[ARG2:%.+]] = comb.xor [[KEPT]], [[OLD_Q2]] : i42
+  // CHECK:      [[OLD_Q:%.+]] = arc.state_read [[Q]] : <i42>
+  // CHECK:      arc.coroutine.call @DummyCoroutine({{%.+}}, {{%.+}}, [[OLD_Q]])
+  // CHECK:      arc.state_write [[RESULT:%.+]] = %results#0
+  // CHECK:      [[NEW_RESULT:%.+]] = arc.state_read [[RESULT]] : <i42>
+  // CHECK-NEXT: [[OLD_Q2:%.+]] = arc.state_read [[Q]] : <i42>
+  // CHECK-NEXT: [[ARG2:%.+]] = comb.xor [[NEW_RESULT]], [[OLD_Q2]] : i42
   // CHECK:      arc.coroutine.call @DummyCoroutine({{%.+}}, {{%.+}}, [[ARG2]])
   // CHECK:      arc.call @IdI42Arc
   // CHECK-NEXT: arc.state_write [[Q]]
   %q = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q"]} : (i42) -> i42
-  %0 = arc.coroutine.instance @DummyCoroutine(%1) sensitive [false] : (i42) -> i42
-  %1 = comb.add %0, %q : i42
+  %0 = arc.coroutine.instance @DummyCoroutine(%q) sensitive [false] : (i42) -> i42
   %2 = comb.xor %0, %q : i42
   arc.coroutine.instance @DummyCoroutine(%2) sensitive [false] : (i42) -> i42
   hw.output %0 : i42
@@ -1214,4 +1209,127 @@ hw.module @CoroutineSamplesOpaqueMixedCone(in %clock: !seq.clock, in %a: i42) {
   %q1 = arc.state @IdI42Arc(%a) clock %divClock latency 1 {names = ["q1"]} : (i42) -> i42
   %0 = sim.func.dpi.call @UnclockedDpiI42(%q0, %q1) : (i42, i42) -> i42
   arc.coroutine.instance @SampleCoroutine2(%div42, %0) sensitive [true, false] : (i42, i42) -> ()
+}
+
+// The following tests cover leaves whose updates straddle the wake-up event of
+// the coroutine reading them: some updates may happen before it, some after.
+// Such a leaf is read in the new phase, as before the phases were
+// distinguished. A leaf is only read old if every update of it provably happens
+// after the wake-up event.
+
+// A memory with write ports on `clock` (before the wake-up event on `div`) and
+// on `div` (after it): the contents are read new.
+// CHECK-LABEL: arc.model @CoroutineStraddleMemory
+hw.module @CoroutineStraddleMemory(in %clock: !seq.clock, in %a: i2, in %b: i42) {
+  // CHECK-DAG: [[CNT:%.+]] = arc.alloc_state %arg0 {name = "cnt"}
+  // CHECK-DAG: [[MEM:%.+]] = arc.alloc_memory %arg0 {name = "mem"}
+  // CHECK:      arc.memory_write [[MEM]]
+  // CHECK:      arc.memory_write [[MEM]]
+  // CHECK:      [[CNT0:%.+]] = arc.state_read [[CNT]] : <i2>
+  // CHECK-NEXT: [[R:%.+]] = arc.memory_read [[MEM]][[[CNT0]]]
+  // CHECK:      arc.coroutine.call @SampleCoroutine2({{%.+}}, {{%.+}}, {{%.+}}, [[R]])
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %div42 = comb.replicate %div : (i1) -> i42
+  %cnt = arc.state @IdI2Arc(%a) clock %clock latency 1 {names = ["cnt"]} : (i2) -> i2
+  %mem = arc.memory <4 x i42, i2> {name = "mem"}
+  arc.memory_write_port %mem, @IdI2AndI42Arc(%a, %b) clock %clock latency 1 : <4 x i42, i2>, i2, i42
+  arc.memory_write_port %mem, @IdI2AndI42Arc(%a, %b) clock %divClock latency 1 : <4 x i42, i2>, i2, i42
+  %r = arc.memory_read_port %mem[%cnt] : <4 x i42, i2>
+  arc.coroutine.instance @SampleCoroutine2(%div42, %r) sensitive [true, false] : (i42, i42) -> ()
+}
+
+// A state and a clocked DPI call on a clock computed from `clock` and from a
+// state on `clock` (a gated clock) can update together with `clock`, before
+// the wake-up event on `div`: read new. The enable of a state does not change
+// when it updates: a state on `div` with an enable from a state on `clock` is
+// still read old.
+// CHECK-LABEL: arc.model @CoroutineStraddleGatedClock
+hw.module @CoroutineStraddleGatedClock(in %clock: !seq.clock, in %a: i42, in %en_in: i1) {
+  // CHECK-DAG: [[QG:%.+]] = arc.alloc_state %arg0 {name = "qg"}
+  // CHECK-DAG: [[QE:%.+]] = arc.alloc_state %arg0 {name = "qe"}
+  // CHECK:      arc.state_write [[QG]]
+  // CHECK:      [[NEW_QG:%.+]] = arc.state_read [[QG]] : <i42>
+  // CHECK:      [[DPI:%.+]] = arc.state_read
+  // CHECK:      [[OLD_QE:%.+]] = arc.state_read [[QE]] : <i42>
+  // CHECK:      arc.coroutine.call @SampleCoroutine4b({{%.+}}, {{%.+}}, {{%.+}}, [[NEW_QG]], [[DPI]], [[OLD_QE]])
+  // CHECK:      arc.state_write [[QE]]
+  %clk = seq.from_clock %clock
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %en = arc.state @IdI1Arc(%en_in) clock %clock latency 1 {names = ["en"]} : (i1) -> i1
+  %g = comb.and %clk, %en : i1
+  %gclk = seq.to_clock %g
+  %qg = arc.state @IdI42Arc(%a) clock %gclk latency 1 {names = ["qg"]} : (i42) -> i42
+  %dpi = sim.func.dpi.call @IdI42(%a) clock %gclk : (i42) -> i42
+  %qe = arc.state @IdI42Arc(%a) clock %divClock enable %en latency 1 {names = ["qe"]} : (i42) -> i42
+  arc.coroutine.instance @SampleCoroutine4b(%div, %qg, %dpi, %qe) sensitive [true, false, false, false] : (i1, i42, i42, i42) -> ()
+}
+arc.coroutine.define @SampleCoroutine4b(%arg0: i1, %arg1: i42, %arg2: i42, %arg3: i42) -> (i4, i64) {
+  %mask = hw.constant 1 : i4
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i4, i64
+}
+
+// The result of another coroutine, sensitive to a state on `div`, may also
+// change at any time (it can be resumed by time), so it is read new.
+// CHECK-LABEL: arc.model @CoroutineStraddleCoroutineResult
+hw.module @CoroutineStraddleCoroutineResult(in %clock: !seq.clock, in %a: i42) {
+  // CHECK:      arc.coroutine.call @DummyCoroutine
+  // CHECK:      arc.state_write [[RESULT:%.+]] = %results#0
+  // CHECK:      [[NEW_RESULT:%.+]] = arc.state_read [[RESULT]] : <i42>
+  // CHECK:      arc.coroutine.call @SampleCoroutine2({{%.+}}, {{%.+}}, {{%.+}}, [[NEW_RESULT]])
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %div42 = comb.replicate %div : (i1) -> i42
+  %q1 = arc.state @IdI42Arc(%a) clock %divClock latency 1 {names = ["q1"]} : (i42) -> i42
+  %r = arc.coroutine.instance @DummyCoroutine(%q1) sensitive [true] : (i42) -> i42
+  arc.coroutine.instance @SampleCoroutine2(%div42, %r) sensitive [true, false] : (i42, i42) -> ()
+}
+
+// A signal driven from a state on `clock` and from a state on `div` is read
+// new.
+// CHECK-LABEL: arc.model @CoroutineStraddleSignal
+hw.module @CoroutineStraddleSignal(in %clock: !seq.clock, in %a: i42, in %en: i1) {
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      arc.state_write [[S]]
+  // CHECK:      arc.state_write [[S]]
+  // CHECK:      [[NEW_S:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK:      arc.coroutine.call @SampleCoroutine2({{%.+}}, {{%.+}}, {{%.+}}, [[NEW_S]])
+  %c0 = hw.constant 0 : i42
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %div42 = comb.replicate %div : (i1) -> i42
+  %q0 = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["q0"]} : (i42) -> i42
+  %q1 = arc.state @IdI42Arc(%a) clock %divClock latency 1 {names = ["q1"]} : (i42) -> i42
+  %s = llhd.sig name "s" %c0 : <i42>
+  llhd.assign %s, %q0 : i42
+  llhd.assign %s, %q1 if %en : i42
+  %p = llhd.prb %s : i42
+  arc.coroutine.instance @SampleCoroutine2(%div42, %p) sensitive [true, false] : (i42, i42) -> ()
+}
+
+// A coroutine only sensitive to a gated clock reads a state on that clock old,
+// although the earliest update rank of the gated clock is below its update
+// rank: the state updates on the same change of the clock that resumes the
+// coroutine. The same holds for a memory whose write ports are all on that
+// clock.
+// CHECK-LABEL: arc.model @CoroutineOnGatedClockReadsItsState
+hw.module @CoroutineOnGatedClockReadsItsState(in %clock: !seq.clock, in %a: i42, in %ai: i2, in %en_in: i1) {
+  // CHECK-DAG: [[QG:%.+]] = arc.alloc_state %arg0 {name = "qg"}
+  // CHECK-DAG: [[MEM:%.+]] = arc.alloc_memory %arg0 {name = "memg"}
+  // CHECK:      [[OLD_QG:%.+]] = arc.state_read [[QG]] : <i42>
+  // CHECK:      [[OLD_R:%.+]] = arc.memory_read [[MEM]]
+  // CHECK:      arc.coroutine.call @SampleCoroutine3({{%.+}}, {{%.+}}, {{%.+}}, [[OLD_QG]], [[OLD_R]])
+  // CHECK-DAG:  arc.state_write [[QG]]
+  // CHECK-DAG:  arc.memory_write [[MEM]]
+  %clk = seq.from_clock %clock
+  %en = arc.state @IdI1Arc(%en_in) clock %clock latency 1 {names = ["en"]} : (i1) -> i1
+  %g = comb.and %clk, %en : i1
+  %gclk = seq.to_clock %g
+  %qg = arc.state @IdI42Arc(%a) clock %gclk latency 1 {names = ["qg"]} : (i42) -> i42
+  %memg = arc.memory <4 x i42, i2> {name = "memg"}
+  arc.memory_write_port %memg, @IdI2AndI42Arc(%ai, %a) clock %gclk latency 1 : <4 x i42, i2>, i2, i42
+  %r = arc.memory_read_port %memg[%ai] : <4 x i42, i2>
+  arc.coroutine.instance @SampleCoroutine3(%g, %qg, %r) sensitive [true, false, false] : (i1, i42, i42) -> ()
 }

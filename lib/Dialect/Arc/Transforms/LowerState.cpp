@@ -28,6 +28,7 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
+#include <limits>
 
 #define DEBUG_TYPE "arc-lower-state"
 
@@ -125,7 +126,8 @@ struct OpLowering {
   Value lowerValue(seq::FromImmutableOp op, OpResult result, Phase phase);
   Value lowerValue(llhd::SignalOp op, OpResult result, Phase phase);
   Value lowerValue(llhd::ProbeOp op, OpResult result, Phase phase);
-  Value lowerSampledValue(Value value, unsigned wakeRank,
+  Value lowerSampledValue(Value value, CoroutineInstanceOp reader,
+                          unsigned wakeRank,
                           DenseMap<Value, Value> &mixedValues);
 
   void addPending(Value value, Phase phase);
@@ -186,9 +188,11 @@ struct ModuleLowering {
 
   /// The update ranks computed so far. See `getUpdateRank`.
   DenseMap<Value, unsigned> updateRanks;
-  /// The sample phases computed so far, for a value and the wake rank of the
-  /// coroutine reading it. See `getSamplePhases`.
-  DenseMap<std::pair<Value, unsigned>, unsigned> samplePhases;
+  /// The earliest update ranks computed so far. See `getEarliestRank`.
+  DenseMap<Value, unsigned> earliestRanks;
+  /// The sample phases computed so far, for a value and the coroutine reading
+  /// it. See `getSamplePhases`.
+  DenseMap<std::pair<Value, Operation *>, unsigned> samplePhases;
 
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable)
       : moduleOp(moduleOp), builder(moduleOp), allocBuilder(moduleOp),
@@ -200,8 +204,16 @@ struct ModuleLowering {
   Value detectPosedge(Value clock);
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
-  unsigned getContentsRank(MemoryReadPortOp op);
-  unsigned getSamplePhases(Value value, unsigned wakeRank);
+  unsigned getEarliestRank(Value value);
+  unsigned getEarliestContentsRank(MemoryReadPortOp op);
+  Value getWakeClock(CoroutineInstanceOp op);
+  Value stripClockCasts(Value value);
+  bool isSameClock(Value clock, Value wakeClock);
+  unsigned getContentsSamplePhase(MemoryReadPortOp op,
+                                  CoroutineInstanceOp reader,
+                                  unsigned wakeRank);
+  unsigned getSamplePhases(Value value, CoroutineInstanceOp reader,
+                           unsigned wakeRank);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -522,15 +534,213 @@ unsigned ModuleLowering::getUpdateRank(Value value) {
   return updateRanks.lookup(value);
 }
 
-/// Compute the update rank of the contents of the memory a read port reads
-/// from: one more than the highest rank among the clocks of the memory's write
-/// ports, or 0 if the memory is never written.
-unsigned ModuleLowering::getContentsRank(MemoryReadPortOp op) {
-  unsigned rank = 0;
-  for (auto *user : op.getMemory().getUsers())
-    if (auto writeOp = dyn_cast<MemoryWritePortOp>(user))
-      if (writeOp.getClock())
-        rank = std::max(rank, getUpdateRank(writeOp.getClock()) + 1);
+/// Flags returned by `getSamplePhases`.
+enum SamplePhase : unsigned {
+  /// The value depends on a leaf that a coroutine reads in the New phase.
+  SampleNew = 1,
+  /// The value depends on a leaf that a coroutine reads in the Old phase.
+  SampleOld = 2,
+  /// The value depends on both kinds of leaves through an op that cannot be
+  /// recomputed from leaves read in different phases.
+  SampleOpaque = 4,
+};
+
+/// A rank that is never reached: the value never changes.
+static constexpr unsigned neverRank = std::numeric_limits<unsigned>::max() / 2;
+
+/// Compute the earliest update rank of a value: a lower bound on the rank of
+/// every change of the value, where `getUpdateRank` is an upper bound. A state
+/// element can first update one step after the earliest change of its clock;
+/// logic can change as soon as any of its operands changes. Values whose
+/// updates cannot be bounded have rank 0: module inputs, instance outputs,
+/// coroutine results (a coroutine may also be resumed by the passage of time),
+/// signals without a driver. Values that never change have `neverRank`.
+///
+/// Dependency cycles are broken by assuming a rank of 0 for the value at which
+/// the cycle is detected, which is the conservative choice here.
+unsigned ModuleLowering::getEarliestRank(Value value) {
+  // Collect the values that bound the earliest rank of `value` from below, each
+  // with the amount by which the rank of `value` exceeds that of the value.
+  // Returns false if the rank of `value` is 0 regardless of dependencies.
+  using Dependency = std::pair<Value, unsigned>;
+  auto getDependencies = [](Value value,
+                            SmallVectorImpl<Dependency> &deps) -> bool {
+    auto *op = value.getDefiningOp();
+    if (!op)
+      return false; // module inputs
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      if (!stateOp.getClock())
+        return false;
+      deps.push_back({stateOp.getClock(), 1});
+      return true;
+    }
+    if (auto dpiOp = dyn_cast<sim::DPICallOp>(op); dpiOp && dpiOp.getClock()) {
+      deps.push_back({dpiOp.getClock(), 1});
+      return true;
+    }
+    if (auto readOp = dyn_cast<MemoryReadPortOp>(op)) {
+      deps.push_back({readOp.getAddress(), 0});
+      for (auto *user : readOp.getMemory().getUsers()) {
+        if (auto writeOp = dyn_cast<MemoryWritePortOp>(user)) {
+          if (!writeOp.getClock())
+            return false;
+          deps.push_back({writeOp.getClock(), 1});
+        }
+      }
+      return true;
+    }
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      for (auto *user : probeOp.getSignal().getUsers()) {
+        if (isa<llhd::ProbeOp>(user))
+          continue;
+        auto assignOp = dyn_cast<llhd::AssignOp>(user);
+        if (!assignOp)
+          return false;
+        deps.push_back({assignOp.getValue(), 0});
+        if (assignOp.getEnable())
+          deps.push_back({assignOp.getEnable(), 0});
+      }
+      return !deps.empty();
+    }
+    if (auto castOp = dyn_cast<seq::FromImmutableOp>(op)) {
+      deps.push_back({castOp.getInput(), 0});
+      return true;
+    }
+    if (isa<seq::InitialOp>(op))
+      return true; // never changes
+    if (isa<CoroutineInstanceOp, InstanceOp, llhd::SignalOp>(op))
+      return false;
+    for (auto operand : op->getOperands())
+      deps.push_back({operand, 0});
+    return true;
+  };
+
+  SmallVector<std::pair<Value, bool>> worklist;
+  SmallVector<Dependency> deps;
+  worklist.push_back({value, false});
+  while (!worklist.empty()) {
+    auto [current, visited] = worklist.pop_back_val();
+    deps.clear();
+    bool bounded = getDependencies(current, deps);
+    if (!visited) {
+      // Insert a preliminary rank of 0, which is what cycles observe.
+      if (!earliestRanks.insert({current, 0}).second)
+        continue;
+      worklist.push_back({current, true});
+      if (bounded)
+        for (auto [dep, increment] : deps)
+          if (!earliestRanks.contains(dep))
+            worklist.push_back({dep, false});
+      continue;
+    }
+    unsigned rank = 0;
+    if (bounded) {
+      rank = neverRank;
+      for (auto [dep, increment] : deps)
+        rank = std::min(rank, std::min(earliestRanks.lookup(dep) + increment,
+                                       neverRank));
+    }
+    earliestRanks[current] = rank;
+  }
+  return earliestRanks.lookup(value);
+}
+
+/// Strip clock conversions from a value: `seq.to_clock`, `seq.from_clock`, and
+/// calls of arcs that consist of nothing else.
+Value ModuleLowering::stripClockCasts(Value value) {
+  auto isCast = [](Operation *op) {
+    return isa<seq::ToClockOp, seq::FromClockOp>(op);
+  };
+  while (true) {
+    auto *op = value.getDefiningOp();
+    if (op && isCast(op)) {
+      value = op->getOperand(0);
+      continue;
+    }
+    auto callOp = dyn_cast_or_null<CallOp>(op);
+    if (!callOp || callOp.getInputs().size() != 1 ||
+        callOp.getNumResults() != 1)
+      return value;
+    auto defineOp = symbolTable.lookup<DefineOp>(callOp.getArcAttr().getAttr());
+    if (!defineOp)
+      return value;
+    auto &body = defineOp.getBodyBlock();
+    Value inner = body.getTerminator()->getOperand(0);
+    while (inner.getDefiningOp() && isCast(inner.getDefiningOp()))
+      inner = inner.getDefiningOp()->getOperand(0);
+    if (inner != body.getArgument(0))
+      return value;
+    value = callOp.getInputs()[0];
+  }
+}
+
+/// Whether `clock` is the clock `wakeClock` (see `getWakeClock`).
+bool ModuleLowering::isSameClock(Value clock, Value wakeClock) {
+  return clock && wakeClock && stripClockCasts(clock) == wakeClock;
+}
+
+/// The sample phase of a leaf with the given earliest update rank, read by a
+/// coroutine resumed at `wakeRank` at the latest: Old if every update of the
+/// leaf happens after the wake-up event, New otherwise, none if the leaf never
+/// changes.
+static unsigned getLeafSamplePhase(unsigned earliestRank, unsigned wakeRank) {
+  if (earliestRank == neverRank)
+    return 0;
+  return earliestRank > wakeRank ? SampleOld : SampleNew;
+}
+
+/// If a coroutine is only sensitive to one value, return it without clock
+/// conversions. A state element clocked by that value updates after every
+/// wake-up event of the coroutine, whatever the ranks are: its update is
+/// triggered by the same change that resumes the coroutine. This covers clocks
+/// whose changes straddle ranks, such as gated clocks.
+Value ModuleLowering::getWakeClock(CoroutineInstanceOp op) {
+  Value wakeClock;
+  for (auto [arg, sensitive] : llvm::zip(op.getArgs(), op.getSensitivityMask())) {
+    if (!sensitive)
+      continue;
+    auto clock = stripClockCasts(arg);
+    if (wakeClock && wakeClock != clock)
+      return {};
+    wakeClock = clock;
+  }
+  return wakeClock;
+}
+
+/// The sample phase of the contents of the memory a read port reads from, for
+/// the coroutine `reader` resumed at `wakeRank` at the latest: Old if all
+/// write ports are clocked by the coroutine's only sensitivity or if every
+/// write provably happens after the wake-up event, New if the memory is
+/// written otherwise, none if it is never written.
+unsigned ModuleLowering::getContentsSamplePhase(MemoryReadPortOp op,
+                                                CoroutineInstanceOp reader,
+                                                unsigned wakeRank) {
+  auto wakeClock = getWakeClock(reader);
+  bool anyWrite = false, allOnWakeClock = true;
+  for (auto *user : op.getMemory().getUsers()) {
+    if (auto writeOp = dyn_cast<MemoryWritePortOp>(user)) {
+      anyWrite = true;
+      allOnWakeClock &= isSameClock(writeOp.getClock(), wakeClock);
+    }
+  }
+  if (anyWrite && allOnWakeClock)
+    return SampleOld;
+  return getLeafSamplePhase(getEarliestContentsRank(op), wakeRank);
+}
+
+/// Compute the earliest update rank of the contents of the memory a read port
+/// reads from: one more than the lowest earliest rank among the clocks of the
+/// memory's write ports, `neverRank` if the memory is never written, and 0 if
+/// it has a write port without a clock.
+unsigned ModuleLowering::getEarliestContentsRank(MemoryReadPortOp op) {
+  unsigned rank = neverRank;
+  for (auto *user : op.getMemory().getUsers()) {
+    if (auto writeOp = dyn_cast<MemoryWritePortOp>(user)) {
+      if (!writeOp.getClock())
+        return 0;
+      rank = std::min(rank, getEarliestRank(writeOp.getClock()) + 1);
+    }
+  }
   return rank;
 }
 
@@ -546,16 +756,6 @@ unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
   return rank;
 }
 
-/// Flags returned by `getSamplePhases`.
-enum SamplePhase : unsigned {
-  /// The value depends on a leaf that a coroutine reads in the New phase.
-  SampleNew = 1,
-  /// The value depends on a leaf that a coroutine reads in the Old phase.
-  SampleOld = 2,
-  /// The value depends on both kinds of leaves through an op that cannot be
-  /// recomputed from leaves read in different phases.
-  SampleOpaque = 4,
-};
 
 /// Whether `op` is a leaf of the values a coroutine samples: an op whose result
 /// is read from storage and therefore has a distinct Old and New value.
@@ -578,16 +778,25 @@ static bool isRecomputable(Operation *op) {
          !isa<MemoryReadPortOp>(op);
 }
 
-/// Determine in which phases a coroutine resumed at `wakeRank` reads the
-/// leaves of the fan-in cone of `value`. A leaf is read in the Old phase if its
-/// update rank is higher than `wakeRank`, and in the New phase otherwise.
-/// Module inputs, instance outputs and initial values read the same in all
-/// phases and do not count, and neither do coroutine results and signal probes
-/// that are not read in the Old phase. A memory read port contributes the
-/// contents of the memory as a leaf, with the rank of its write ports (see
-/// `getContentsRank`), and its address as an operand. Returns a combination of
-/// `SamplePhase` flags.
-unsigned ModuleLowering::getSamplePhases(Value value, unsigned wakeRank) {
+/// Determine in which phases the coroutine `reader`, resumed at update rank
+/// `wakeRank` at the latest, reads the leaves of the fan-in cone of `value`.
+///
+/// A leaf is read in the Old phase only if every update of it provably happens
+/// after the wake-up event, that is if its earliest update rank (see
+/// `getEarliestRank`) is higher than `wakeRank`. Otherwise it is read in the
+/// New phase, as before the phases were distinguished. The leaves are state
+/// elements, clocked DPI calls, coroutine results, signal probes, and the
+/// contents of a memory (with the earliest rank among its write ports; the
+/// address of a read port is an operand). Coroutine results are read in the
+/// New phase, since a coroutine can also be resumed by time; this includes the
+/// results of `reader` itself, which therefore remain a combinational loop as
+/// before. (Reading them old would be right, but exposes a lost initializer of
+/// signals replaced by process results.) Module inputs,
+/// instance outputs and initial values read the same in all phases and do not
+/// count. Returns a combination of `SamplePhase` flags.
+unsigned ModuleLowering::getSamplePhases(Value value,
+                                         CoroutineInstanceOp reader,
+                                         unsigned wakeRank) {
   auto getOperands = [](Value value) -> ValueRange {
     auto *op = value.getDefiningOp();
     if (!op || isSampleLeaf(op) || isPhaseInvariant(op))
@@ -596,6 +805,11 @@ unsigned ModuleLowering::getSamplePhases(Value value, unsigned wakeRank) {
       return readOp->getOperands().drop_front(); // the address
     return op->getOperands();
   };
+  auto leafPhase = [&](unsigned earliestRank) -> unsigned {
+    return getLeafSamplePhase(earliestRank, wakeRank);
+  };
+
+  Value wakeClock = getWakeClock(reader);
 
   // Do a post-order traversal with an explicit stack, since chains of
   // combinational logic can be deep.
@@ -605,44 +819,38 @@ unsigned ModuleLowering::getSamplePhases(Value value, unsigned wakeRank) {
     auto [current, visited] = worklist.pop_back_val();
     if (!visited) {
       // Insert a preliminary empty set, which is what cycles observe.
-      if (!samplePhases.insert({{current, wakeRank}, 0}).second)
+      if (!samplePhases.insert({{current, reader}, 0}).second)
         continue;
       worklist.push_back({current, true});
       for (auto operand : getOperands(current))
-        if (!samplePhases.contains({operand, wakeRank}))
+        if (!samplePhases.contains({operand, reader}))
           worklist.push_back({operand, false});
       continue;
     }
     unsigned phases = 0;
     auto *op = current.getDefiningOp();
     if (op && isSampleLeaf(op)) {
-      // Results of coroutines and probes of signals that settle no later than
-      // the wake-up event do not count as New leaves: they are read in the
-      // phase of the rest of the cone, or in the New phase if the cone is
-      // mixed. A coroutine that reads its own result through logic on a state
-      // that settles later thus keeps reading the old value of its result,
-      // which avoids a combinational loop through the coroutine.
-      if (getUpdateRank(current) > wakeRank)
-        phases = SampleOld;
-      else if (!isa<CoroutineInstanceOp, llhd::ProbeOp, llhd::SignalOp>(op))
-        phases = SampleNew;
+      Value clock;
+      if (auto stateOp = dyn_cast<StateOp>(op))
+        clock = stateOp.getClock();
+      else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+        clock = dpiOp.getClock();
+      phases = isSameClock(clock, wakeClock)
+                   ? SampleOld
+                   : leafPhase(getEarliestRank(current));
     } else {
       for (auto operand : getOperands(current))
-        phases |= samplePhases.lookup({operand, wakeRank});
+        phases |= samplePhases.lookup({operand, reader});
       if (auto readOp = dyn_cast_or_null<MemoryReadPortOp>(op)) {
-        unsigned contentsRank = getContentsRank(readOp);
-        if (contentsRank > wakeRank)
-          phases |= SampleOld;
-        else if (contentsRank > 0)
-          phases |= SampleNew;
+        phases |= getContentsSamplePhase(readOp, reader, wakeRank);
       } else if ((phases & SampleNew) && (phases & SampleOld) &&
                  !isRecomputable(op)) {
         phases |= SampleOpaque;
       }
     }
-    samplePhases[{current, wakeRank}] = phases;
+    samplePhases[{current, reader}] = phases;
   }
-  return samplePhases.lookup({value, wakeRank});
+  return samplePhases.lookup({value, reader});
 }
 
 /// Get the builder appropriate for the given phase.
@@ -1162,7 +1370,7 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     if (sensitive)
       inputs.push_back(lowerValue(input, Phase::New));
     else
-      inputs.push_back(lowerSampledValue(input, wakeRank, mixedValues));
+      inputs.push_back(lowerSampledValue(input, op, wakeRank, mixedValues));
   }
   if (initial)
     return success();
@@ -1829,9 +2037,10 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
 /// mixed cone passes through an op that cannot be cloned this way, the value is
 /// read in the New phase as a whole, which is the behavior for all arguments
 /// before the phases were distinguished.
-Value OpLowering::lowerSampledValue(Value value, unsigned wakeRank,
+Value OpLowering::lowerSampledValue(Value value, CoroutineInstanceOp reader,
+                                    unsigned wakeRank,
                                     DenseMap<Value, Value> &mixedValues) {
-  unsigned phases = module.getSamplePhases(value, wakeRank);
+  unsigned phases = module.getSamplePhases(value, reader, wakeRank);
   if (phases & SampleOpaque || !(phases & SampleOld))
     return lowerValue(value, Phase::New);
   if (!(phases & SampleNew))
@@ -1852,11 +2061,12 @@ Value OpLowering::lowerSampledValue(Value value, unsigned wakeRank,
         readOp->emitOpError() << "memory must be defined locally";
       return {};
     }
-    auto contentsPhase = module.getContentsRank(readOp) > wakeRank
-                             ? Phase::Old
-                             : Phase::New;
+    auto contentsPhase =
+        module.getContentsSamplePhase(readOp, reader, wakeRank) == SampleOld
+            ? Phase::Old
+            : Phase::New;
     auto address =
-        lowerSampledValue(readOp.getAddress(), wakeRank, mixedValues);
+        lowerSampledValue(readOp.getAddress(), reader, wakeRank, mixedValues);
     if (initial) {
       if (contentsPhase == Phase::New)
         addPending(memOp.getOperation(), Phase::New);
@@ -1864,9 +2074,10 @@ Value OpLowering::lowerSampledValue(Value value, unsigned wakeRank,
     }
     if (!address)
       return {};
-    assert((contentsPhase == Phase::New ||
-            !module.loweredOps.contains({memOp, Phase::New})) &&
-           "need old memory value but new value already written");
+    // If the memory has already been written in this evaluation, which can
+    // happen if the New value of another coroutine's result or of a signal
+    // depends on it, the old contents are no longer available at an arbitrary
+    // address. Read the new ones, as before the phases were distinguished.
     auto state = module.getAllocatedState(memOp->getResult(0));
     auto lowered = MemoryReadOp::create(module.builder, readOp.getLoc(), state,
                                         address);
@@ -1878,7 +2089,7 @@ Value OpLowering::lowerSampledValue(Value value, unsigned wakeRank,
   IRMapping mapping;
   bool anyFailed = false;
   for (auto operand : op->getOperands()) {
-    auto lowered = lowerSampledValue(operand, wakeRank, mixedValues);
+    auto lowered = lowerSampledValue(operand, reader, wakeRank, mixedValues);
     if (!lowered)
       anyFailed = true;
     mapping.map(operand, lowered);
