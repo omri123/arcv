@@ -1546,7 +1546,9 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
     // clock edge has read its old value. Mark the register as such. A register
     // written by a blocking assignment (an immediate drive) changes before
     // the nonblocking updates of the same edge, which matters for clocks
-    // derived from it (see Arc's LowerState).
+    // derived from it (see Arc's LowerState). The condition above matches
+    // exactly `<0ns, 1d>`: `llhd::TimeAttr` has no epsilon component (only
+    // real time, unit and delta), so there is no other delay to exclude.
     reg->setAttr("seq.nonblocking", builder.getUnitAttr());
     auto assignOp =
         AssignOp::create(builder, drive.op.getLoc(), drive.op.getDriven(),

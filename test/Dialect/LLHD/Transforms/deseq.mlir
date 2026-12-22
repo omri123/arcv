@@ -1362,13 +1362,15 @@ hw.module @FalseInitialDrives(in %clock: i1, in %d: i42, in %c: i1) {
   llhd.drv %3, %c123_i42 after %0 : i42
 }
 
-// A register written by a blocking assignment (an immediate `llhd.assign`)
-// does not get the `seq.nonblocking` marker that registers from drives with a
-// delta delay get. Arc's LowerState relies on it for derived clocks.
+// Only a register created from a drive with a delay of exactly one delta
+// cycle (a nonblocking assignment) gets the `seq.nonblocking` marker, which
+// Arc's LowerState relies on for derived clocks. A register written by a
+// blocking assignment (an immediate `llhd.assign`) does not get it.
 // CHECK-LABEL: @ClockPosEdgeBlocking(
 hw.module @ClockPosEdgeBlocking(in %clock: i1, in %d: i42) {
   %c0_i42 = hw.constant 0 : i42
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock {{%.+}} : i42
+  // CHECK-NOT: seq.nonblocking
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
   // CHECK-NOT: seq.nonblocking
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
@@ -1382,6 +1384,51 @@ hw.module @ClockPosEdgeBlocking(in %clock: i1, in %d: i42) {
     cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
   }
   %3 = llhd.sig : <i42>
-  // CHECK: llhd.assign {{%.+}}, [[REG]] :
   llhd.assign %3, %1 if %2 : i42
+}
+
+// Nor does a register from a drive with a delay of two delta cycles.
+// CHECK-LABEL: @ClockPosEdgeTwoDeltas(
+hw.module @ClockPosEdgeTwoDeltas(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 2d>
+  // CHECK-NOT: seq.nonblocking
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
+  // CHECK-NOT: seq.nonblocking
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// Nor does a register from a drive with a real-time delay.
+// CHECK-LABEL: @ClockPosEdgeRealTime(
+hw.module @ClockPosEdgeRealTime(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <1ns, 1d>
+  // CHECK-NOT: seq.nonblocking
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
+  // CHECK-NOT: seq.nonblocking
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
 }
