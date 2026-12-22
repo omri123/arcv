@@ -3429,25 +3429,25 @@ function void seeminglyExhaustiveCase(logic [1:0] a);
   // CHECK: [[Z:%.+]] = moore.variable
   logic [3:0] z;
   case (a)
-    // CHECK: moore.constant 0 : i2
+    // CHECK: moore.constant 0 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE0:\^.+]], [[ELSE0:\^.+]]
     // CHECK: moore.constant 1 : i4
     // CHECK: cf.br [[EXIT:\^.+]]
     2'd0: z = 4'b0001;
     // CHECK: [[ELSE0]]:
-    // CHECK: moore.constant 1 : i2
+    // CHECK: moore.constant 1 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE1:\^.+]], [[ELSE1:\^.+]]
     // CHECK: moore.constant 2 : i4
     // CHECK: cf.br [[EXIT]]
     2'd1: z = 4'b0010;
     // CHECK: [[ELSE1]]:
-    // CHECK: moore.constant -2 : i2
+    // CHECK: moore.constant -2 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE2:\^.+]], [[ELSE2:\^.+]]
     // CHECK: moore.constant 4 : i4
     // CHECK: cf.br [[EXIT]]
     2'd2: z = 4'b0100;
     // CHECK: [[ELSE2]]:
-    // CHECK: moore.constant -1 : i2
+    // CHECK: moore.constant -1 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE3:\^.+]], [[ELSE3:\^.+]]
     // CHECK: moore.constant -8 : i4
     // CHECK: cf.br [[EXIT]]
@@ -3564,7 +3564,7 @@ endfunction
 function void verifyFullCaseSupport(logic [1:0] a);
   // CHECK: [[Z:%.+]] = moore.variable
   logic [2:0] z;
-  // CHECK: moore.constant 0 : i2
+  // CHECK: moore.constant 0 : l2
   // CHECK: cf.cond_br {{%.+}}, [[CASE0:\^.+]], [[ELSE0:\^.+]]
   (* full_case *)
   case (a)
@@ -3573,14 +3573,14 @@ function void verifyFullCaseSupport(logic [1:0] a);
     // CHECK: cf.br [[EXIT:\^.+]]
     2'd0: z = 3'b001;
     // CHECK: [[ELSE0]]:
-    // CHECK: moore.constant 1 : i2
+    // CHECK: moore.constant 1 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE1:\^.+]], [[ELSE1:\^.+]]
     // CHECK: [[CASE1]]:
     // CHECK: moore.constant 2 : i3
     // CHECK: cf.br [[EXIT]]
     2'd1: z = 3'b010;
     // CHECK: [[ELSE1]]:
-    // CHECK: moore.constant -2 : i2
+    // CHECK: moore.constant -2 : l2
     // CHECK: cf.cond_br {{%.+}}, [[CASE2:\^.+]], [[ELSE2:\^.+]]
     // CHECK: [[CASE2]]:
     // CHECK: moore.constant -4 : i3

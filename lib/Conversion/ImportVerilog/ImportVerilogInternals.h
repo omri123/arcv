@@ -533,6 +533,18 @@ struct Context {
   /// Evaluate the constant value of an expression.
   slang::ConstantValue evaluateConstant(const slang::ast::Expression &expr);
 
+  /// The constant that an item of a `case`, `casez` or `casex` statement is
+  /// compared with: slang's value of the item, of the width of the case
+  /// expression, with its X and Z bits. None if the item is not a constant
+  /// expression, has side effects, or does not fit the case expression's type.
+  /// The comparison of a constant item is generated from this value, so it
+  /// keeps the X, Z and wildcard bits of items that are not literals, such as
+  /// `{OP, 2'b?1}` or `PAT[7:4]`. Anything that reasons about which values an
+  /// item matches must use this value as well.
+  std::optional<FVInt>
+  getCaseItemConstant(const slang::ast::CaseStatement &stmt,
+                      const slang::ast::Expression &item);
+
   /// Convert the inside/set-membership expression.
   Value convertInsideCheck(Value insideLhs, Location loc,
                            const slang::ast::Expression &expr);

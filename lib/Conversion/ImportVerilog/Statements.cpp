@@ -520,7 +520,22 @@ struct StmtVisitor {
           if (!cond)
             return failure();
         } else {
-          auto value = context.convertRvalueExpression(*expr);
+          // A constant item is compared with its constant value, X, Z and
+          // wildcard bits included, also if it is not a literal. Converting
+          // the expression would lose them: the lowering of the comparison
+          // only sees the wildcards of a `moore.constant` operand, and reads
+          // the X and Z bits of anything else as 0.
+          Value value;
+          auto intType = dyn_cast<moore::IntType>(caseExpr.getType());
+          auto constant = context.getCaseItemConstant(caseStmt, *expr);
+          if (intType && constant &&
+              constant->getBitWidth() == intType.getWidth()) {
+            value = moore::ConstantOp::create(
+                builder, context.convertLocation(expr->sourceRange), intType,
+                *constant);
+          } else {
+            value = context.convertRvalueExpression(*expr);
+          }
           if (!value)
             return failure();
           itemLoc = value.getLoc();

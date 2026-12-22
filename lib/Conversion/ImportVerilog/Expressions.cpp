@@ -3575,6 +3575,25 @@ Context::evaluateConstant(const slang::ast::Expression &expr) {
   return expr.eval(evalContext);
 }
 
+std::optional<FVInt>
+Context::getCaseItemConstant(const slang::ast::CaseStatement &stmt,
+                             const slang::ast::Expression &item) {
+  if (stmt.condition == slang::ast::CaseStatementCondition::Inside ||
+      stmt.expr.kind == slang::ast::ExpressionKind::TypeReference)
+    return {};
+  auto type = dyn_cast_or_null<moore::IntType>(convertType(*stmt.expr.type));
+  if (!type || mayHaveSideEffects(item))
+    return {};
+  auto constant = evaluateConstant(item);
+  if (!constant.isInteger())
+    return {};
+  auto value = convertSVIntToFVInt(constant.integer());
+  if (value.getBitWidth() != type.getWidth() ||
+      (value.hasUnknown() && type.getDomain() != moore::Domain::FourValued))
+    return {};
+  return value;
+}
+
 /// Helper function to convert a value to its "truthy" boolean value and
 /// convert it to the given domain.
 Value Context::convertToBool(Value value, Domain domain) {
