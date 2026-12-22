@@ -1333,3 +1333,214 @@ hw.module @CoroutineOnGatedClockReadsItsState(in %clock: !seq.clock, in %a: i42,
   %r = arc.memory_read_port %memg[%ai] : <4 x i42, i2>
   arc.coroutine.instance @SampleCoroutine3(%g, %qg, %r) sensitive [true, false, false] : (i1, i42, i42) -> ()
 }
+
+//===----------------------------------------------------------------------===//
+// State elements on derived clocks
+//===----------------------------------------------------------------------===//
+
+arc.define @AddI42Arc(%arg0: i42, %arg1: i42) -> i42 {
+  %0 = comb.add %arg0, %arg1 : i42
+  arc.output %0 : i42
+}
+
+// A state on a clock derived from a state on `clock` (a divider) reads a state
+// on `clock` in the New phase: the divided clock rises after the nonblocking
+// updates of `clock`. The divider itself, on the module input clock, reads its
+// own state in the Old phase, as before.
+// CHECK-LABEL: arc.model @StateOnDerivedClockReadsParentNew
+hw.module @StateOnDerivedClockReadsParentNew(in %clock: !seq.clock, in %a: i42, out q: i42) {
+  // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK:      arc.state_write [[CYC]] =
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[NEW_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
+  // CHECK-NEXT:   [[QV:%.+]] = arc.call @IdI42Arc([[NEW_CYC]])
+  // CHECK-NEXT:   arc.state_write [[Q]] = [[QV]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %cyc = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["cyc"]} : (i42) -> i42
+  %q = arc.state @IdI42Arc(%cyc) clock %divClock latency 1 {names = ["q"]} : (i42) -> i42
+  hw.output %q : i42
+}
+
+// A state on the derived clock reads states on the same clock (itself
+// included) in the Old phase. A mixed cone is recomputed from the new value of
+// the state on `clock` and the old value of the state on `div`.
+// CHECK-LABEL: arc.model @StateOnDerivedClockMixedCone
+hw.module @StateOnDerivedClockMixedCone(in %clock: !seq.clock, in %a: i42, out m: i42) {
+  // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
+  // CHECK-DAG: [[K:%.+]] = arc.alloc_state %arg0 {name = "k"}
+  // CHECK-DAG: [[M:%.+]] = arc.alloc_state %arg0 {name = "m"}
+  // CHECK:      arc.state_write [[CYC]] =
+  // CHECK:      [[OLD_K:%.+]] = arc.state_read [[K]] : <i42>
+  // CHECK-NEXT: scf.if
+  // CHECK-NEXT:   [[K0:%.+]] = arc.state_read [[K]] : <i42>
+  // CHECK-NEXT:   [[KV:%.+]] = arc.call @IdI42Arc([[K0]])
+  // CHECK-NEXT:   arc.state_write [[K]] = [[KV]]
+  // CHECK-NEXT:   [[NEW_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
+  // CHECK-NEXT:   [[SUM:%.+]] = comb.add [[NEW_CYC]], [[OLD_K]]
+  // CHECK-NEXT:   [[MV:%.+]] = arc.call @IdI42Arc([[SUM]])
+  // CHECK-NEXT:   arc.state_write [[M]] = [[MV]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %cyc = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["cyc"]} : (i42) -> i42
+  %k = arc.state @IdI42Arc(%k) clock %divClock latency 1 {names = ["k"]} : (i42) -> i42
+  %sum = comb.add %cyc, %k : i42
+  %m = arc.state @IdI42Arc(%sum) clock %divClock latency 1 {names = ["m"]} : (i42) -> i42
+  hw.output %m : i42
+}
+
+// The enable and the reset of a state on a derived clock follow the same rule.
+// CHECK-LABEL: arc.model @StateOnDerivedClockEnableReset
+hw.module @StateOnDerivedClockEnableReset(in %clock: !seq.clock, in %a: i42, in %b: i1, out q: i42) {
+  // CHECK-DAG: [[EN:%.+]] = arc.alloc_state %arg0 {name = "en"}
+  // CHECK-DAG: [[RST:%.+]] = arc.alloc_state %arg0 {name = "rst"}
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK:      arc.state_write [[EN]] =
+  // CHECK:      arc.state_write [[RST]] =
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[NEW_RST:%.+]] = arc.state_read [[RST]] : <i1>
+  // CHECK-NEXT:   scf.if [[NEW_RST]] {
+  // CHECK:        } else {
+  // CHECK-NEXT:     [[NEW_EN:%.+]] = arc.state_read [[EN]] : <i1>
+  // CHECK-NEXT:     scf.if [[NEW_EN]] {
+  // CHECK:            arc.state_write [[Q]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %en = arc.state @IdI1Arc(%b) clock %clock latency 1 {names = ["en"]} : (i1) -> i1
+  %rst = arc.state @NotI1Arc(%b) clock %clock latency 1 {names = ["rst"]} : (i1) -> i1
+  %q = arc.state @IdI42Arc(%a) clock %divClock enable %en reset %rst latency 1 {names = ["q"]} : (i42) -> i42
+  hw.output %q : i42
+}
+
+// A chain of dividers: a state on the rank 2 clock `div2` reads the states on
+// `clock` and on `div` new, and the states on `div2` old.
+// CHECK-LABEL: arc.model @StateOnDerivedClockChain
+hw.module @StateOnDerivedClockChain(in %clock: !seq.clock, in %a: i42, out q: i42) {
+  // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
+  // CHECK-DAG: [[P:%.+]] = arc.alloc_state %arg0 {name = "p"}
+  // CHECK-DAG: [[R:%.+]] = arc.alloc_state %arg0 {name = "r"}
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK:      arc.state_write [[CYC]] =
+  // CHECK:      arc.state_write [[P]] =
+  // CHECK:      [[OLD_R:%.+]] = arc.state_read [[R]] : <i42>
+  // CHECK-NEXT: scf.if
+  // CHECK:        arc.state_write [[R]] =
+  // CHECK-NEXT:   [[NEW_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
+  // CHECK-NEXT:   [[NEW_P:%.+]] = arc.state_read [[P]] : <i42>
+  // CHECK-NEXT:   [[S1:%.+]] = comb.add [[NEW_CYC]], [[NEW_P]], [[OLD_R]]
+  // CHECK-NEXT:   [[QV:%.+]] = arc.call @IdI42Arc([[S1]])
+  // CHECK-NEXT:   arc.state_write [[Q]] = [[QV]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %div2 = arc.state @NotI1Arc(%div2) clock %divClock latency 1 {names = ["div2"]} : (i1) -> i1
+  %div2Clock = seq.to_clock %div2
+  %cyc = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["cyc"]} : (i42) -> i42
+  %p = arc.state @IdI42Arc(%cyc) clock %divClock latency 1 {names = ["p"]} : (i42) -> i42
+  %r = arc.state @IdI42Arc(%a) clock %div2Clock latency 1 {names = ["r"]} : (i42) -> i42
+  %s = comb.add %cyc, %p, %r : i42
+  %q = arc.state @IdI42Arc(%s) clock %div2Clock latency 1 {names = ["q"]} : (i42) -> i42
+  hw.output %q : i42
+}
+
+// Feedback into the parent domain and between two clocks derived from the
+// same parent: a state on `clock` reads the state on `div` old, and states on
+// two rank 1 clocks read each other old.
+// CHECK-LABEL: arc.model @StateOnDerivedClockFeedback
+hw.module @StateOnDerivedClockFeedback(in %clock: !seq.clock, in %a: i42, in %b: i1, out s: i42, out y: i42) {
+  // CHECK-DAG: [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK-DAG: [[X:%.+]] = arc.alloc_state %arg0 {name = "x"}
+  // CHECK-DAG: [[Y:%.+]] = arc.alloc_state %arg0 {name = "y"}
+  // CHECK:      [[S0:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK-NEXT: [[X0:%.+]] = arc.state_read [[X]] : <i42>
+  // CHECK-NEXT: arc.call @AddI42Arc([[S0]], [[X0]])
+  // CHECK:      [[OLD_X:%.+]] = arc.state_read [[X]] : <i42>
+  // CHECK-NEXT: scf.if
+  // CHECK-NEXT:   [[Y0:%.+]] = arc.state_read [[Y]] : <i42>
+  // CHECK-NEXT:   [[XV:%.+]] = arc.call @IdI42Arc([[Y0]])
+  // CHECK-NEXT:   arc.state_write [[X]] = [[XV]]
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[YV:%.+]] = arc.call @IdI42Arc([[OLD_X]])
+  // CHECK-NEXT:   arc.state_write [[Y]] = [[YV]]
+  %da = arc.state @NotI1Arc(%da) clock %clock latency 1 {names = ["da"]} : (i1) -> i1
+  %db = arc.state @IdI1Arc(%b) clock %clock latency 1 {names = ["db"]} : (i1) -> i1
+  %daClock = seq.to_clock %da
+  %dbClock = seq.to_clock %db
+  %s = arc.state @AddI42Arc(%s, %x) clock %clock latency 1 {names = ["s"]} : (i42, i42) -> i42
+  %x = arc.state @IdI42Arc(%y) clock %daClock latency 1 {names = ["x"]} : (i42) -> i42
+  %y = arc.state @IdI42Arc(%x) clock %dbClock latency 1 {names = ["y"]} : (i42) -> i42
+  hw.output %s, %y : i42, i42
+}
+
+// A gated clock `clock & en` can rise together with `clock` (rank 0), so a
+// state on it reads the states on `clock` old, as before. The same holds for a
+// mux of `clock` and a divided clock.
+// CHECK-LABEL: arc.model @StateOnGatedClockReadsParentOld
+hw.module @StateOnGatedClockReadsParentOld(in %clock: !seq.clock, in %a: i42, in %b: i1, out g: i42, out x: i42) {
+  // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
+  // CHECK-DAG: [[G:%.+]] = arc.alloc_state %arg0 {name = "g"}
+  // CHECK-DAG: [[X:%.+]] = arc.alloc_state %arg0 {name = "x"}
+  // CHECK:      [[OLD_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
+  // CHECK:      arc.state_write [[CYC]] =
+  // CHECK:      [[GV:%.+]] = arc.call @IdI42Arc([[OLD_CYC]])
+  // CHECK-NEXT: arc.state_write [[G]] = [[GV]]
+  // CHECK:      [[XV:%.+]] = arc.call @IdI42Arc([[OLD_CYC]])
+  // CHECK-NEXT: arc.state_write [[X]] = [[XV]]
+  %clk = seq.from_clock %clock
+  %en = arc.state @IdI1Arc(%b) clock %clock latency 1 {names = ["en"]} : (i1) -> i1
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %g0 = comb.and %clk, %en : i1
+  %gclk = seq.to_clock %g0
+  %m0 = comb.mux %b, %div, %clk : i1
+  %mclk = seq.to_clock %m0
+  %cyc = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["cyc"]} : (i42) -> i42
+  %g = arc.state @IdI42Arc(%cyc) clock %gclk latency 1 {names = ["g"]} : (i42) -> i42
+  %x = arc.state @IdI42Arc(%cyc) clock %mclk latency 1 {names = ["x"]} : (i42) -> i42
+  hw.output %g, %x : i42, i42
+}
+
+// A memory write port on a derived clock reads its address, data and enable
+// new where they come from states on the parent clock. A state on the derived
+// clock reads a memory written on the parent clock new (contents and
+// address). A memory written on the derived clock itself is read old, and
+// since its old contents cannot be read at the new address once the memory
+// may have been written, the read port is read old as a whole, address
+// included (known limit; before this change every input was read old).
+// CHECK-LABEL: arc.model @MemoryOnDerivedClock
+hw.module @MemoryOnDerivedClock(in %clock: !seq.clock, in %a: i42, in %i: i2, out q: i42, out r: i42) {
+  // CHECK-DAG: [[CYC:%.+]] = arc.alloc_state %arg0 {name = "cyc"}
+  // CHECK-DAG: [[ADDR:%.+]] = arc.alloc_state %arg0 {name = "addr"}
+  // CHECK-DAG: [[PM:%.+]] = arc.alloc_memory %arg0 {name = "pm"}
+  // CHECK-DAG: [[DM:%.+]] = arc.alloc_memory %arg0 {name = "dm"}
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK-DAG: [[R:%.+]] = arc.alloc_state %arg0 {name = "r"}
+  // CHECK:      [[OLD_ADDR:%.+]] = arc.state_read [[ADDR]] : <i2>
+  // CHECK:      arc.state_write [[CYC]] =
+  // CHECK:      arc.state_write [[ADDR]] =
+  // CHECK:      arc.memory_write [[PM]]
+  // CHECK:      [[OLD_DR:%.+]] = arc.memory_read [[DM]][[[OLD_ADDR]]]
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[NEW_ADDR:%.+]] = arc.state_read [[ADDR]] : <i2>
+  // CHECK-NEXT:   [[NEW_CYC:%.+]] = arc.state_read [[CYC]] : <i42>
+  // CHECK-NEXT:   [[W:%.+]]:2 = arc.call @IdI2AndI42Arc([[NEW_ADDR]], [[NEW_CYC]])
+  // CHECK-NEXT:   arc.memory_write [[DM]][[[W]]#0], [[W]]#1
+  // CHECK-NEXT:   [[NEW_ADDR2:%.+]] = arc.state_read [[ADDR]] : <i2>
+  // CHECK-NEXT:   [[PR:%.+]] = arc.memory_read [[PM]][[[NEW_ADDR2]]]
+  // CHECK-NEXT:   [[QV:%.+]] = arc.call @IdI42Arc([[PR]])
+  // CHECK-NEXT:   arc.state_write [[Q]] = [[QV]]
+  // CHECK-NEXT:   [[RV:%.+]] = arc.call @IdI42Arc([[OLD_DR]])
+  // CHECK-NEXT:   arc.state_write [[R]] = [[RV]]
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"]} : (i1) -> i1
+  %divClock = seq.to_clock %div
+  %cyc = arc.state @IdI42Arc(%a) clock %clock latency 1 {names = ["cyc"]} : (i42) -> i42
+  %addr = arc.state @IdI2Arc(%i) clock %clock latency 1 {names = ["addr"]} : (i2) -> i2
+  %pm = arc.memory <4 x i42, i2> {name = "pm"}
+  %dm = arc.memory <4 x i42, i2> {name = "dm"}
+  arc.memory_write_port %pm, @IdI2AndI42Arc(%addr, %a) clock %clock latency 1 : <4 x i42, i2>, i2, i42
+  arc.memory_write_port %dm, @IdI2AndI42Arc(%addr, %cyc) clock %divClock latency 1 : <4 x i42, i2>, i2, i42
+  %pr = arc.memory_read_port %pm[%addr] : <4 x i42, i2>
+  %dr = arc.memory_read_port %dm[%addr] : <4 x i42, i2>
+  %q = arc.state @IdI42Arc(%pr) clock %divClock latency 1 {names = ["q"]} : (i42) -> i42
+  %r = arc.state @IdI42Arc(%dr) clock %divClock latency 1 {names = ["r"]} : (i42) -> i42
+  hw.output %q, %r : i42, i42
+}

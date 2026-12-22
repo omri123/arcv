@@ -129,6 +129,8 @@ struct OpLowering {
   Value lowerSampledValue(Value value, CoroutineInstanceOp reader,
                           unsigned wakeRank,
                           DenseMap<Value, Value> &mixedValues);
+  Value lowerStateInput(Value value, unsigned clockRank,
+                        DenseMap<Value, Value> &mixedValues);
 
   void addPending(Value value, Phase phase);
   void addPending(Operation *op, Phase phase);
@@ -193,6 +195,9 @@ struct ModuleLowering {
   /// The sample phases computed so far, for a value and the coroutine reading
   /// it. See `getSamplePhases`.
   DenseMap<std::pair<Value, Operation *>, unsigned> samplePhases;
+  /// The phases in which a state element on a clock with the given earliest
+  /// update rank reads the leaves of a value. See `getStateInputPhases`.
+  DenseMap<std::pair<Value, unsigned>, unsigned> stateInputPhases;
 
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable)
       : moduleOp(moduleOp), builder(moduleOp), allocBuilder(moduleOp),
@@ -214,6 +219,9 @@ struct ModuleLowering {
                                   unsigned wakeRank);
   unsigned getSamplePhases(Value value, CoroutineInstanceOp reader,
                            unsigned wakeRank);
+  unsigned getStateClockRank(Value clock);
+  unsigned getContentsInputPhase(MemoryReadPortOp op, unsigned clockRank);
+  unsigned getStateInputPhases(Value value, unsigned clockRank);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -853,6 +861,119 @@ unsigned ModuleLowering::getSamplePhases(Value value,
   return samplePhases.lookup({value, reader});
 }
 
+/// The rank of the clock edge that updates a state element (or a memory write
+/// port) on `clock`, for choosing the phase of its inputs: the earliest update
+/// rank of the clock (see `getEarliestRank`), that is a lower bound on the
+/// rank of any edge of it. A clock computed from module inputs only, as in a
+/// design with a single clock domain, has rank 0; a clock divider built from a
+/// state element on such a clock has rank 1. A gated clock `clk & en` has rank
+/// 0, since it can change together with `clk`. Returns 0 for no clock.
+unsigned ModuleLowering::getStateClockRank(Value clock) {
+  if (!clock)
+    return 0;
+  unsigned rank = getEarliestRank(clock);
+  return rank == neverRank ? 0 : rank;
+}
+
+/// The phase in which a state element on a clock of rank `clockRank` (see
+/// `getStateClockRank`) reads the contents of the memory a read port reads
+/// from: New if every write port is clocked and every write provably happens
+/// no later than the clock edge (the update rank of every write clock plus one
+/// is at most `clockRank`), none if the memory is never written, Old otherwise.
+unsigned ModuleLowering::getContentsInputPhase(MemoryReadPortOp op,
+                                               unsigned clockRank) {
+  bool anyWrite = false;
+  for (auto *user : op.getMemory().getUsers()) {
+    if (auto writeOp = dyn_cast<MemoryWritePortOp>(user)) {
+      anyWrite = true;
+      if (!writeOp.getClock() ||
+          getUpdateRank(writeOp.getClock()) + 1 > clockRank)
+        return SampleOld;
+    }
+  }
+  return anyWrite ? SampleNew : 0;
+}
+
+/// Determine in which phases a state element (or memory write port) clocked by
+/// a clock of rank `clockRank` (see `getStateClockRank`) reads the leaves of
+/// the fan-in cone of one of its inputs.
+///
+/// In SystemVerilog a nonblocking assignment samples its right-hand side when
+/// its clock edge happens. A clock derived from a state element (a clock
+/// divider) changes only after the nonblocking updates of its parent clock,
+/// so a state on the derived clock sees the new values of the states of the
+/// parent clock. The rule mirrors the one for coroutines (see
+/// `getSamplePhases`), with the fallback reversed, since state elements read
+/// their inputs in the Old phase before this distinction was made:
+///
+/// A leaf is read in the New phase only if every update of it provably happens
+/// no later than the clock edge, that is if its update rank (an upper bound,
+/// see `getUpdateRank`) is at most `clockRank` (a lower bound on the rank of
+/// the clock edge). Otherwise it is read in the Old phase. The leaves that can
+/// be read new are state elements and clocked DPI calls with a clock, and the
+/// contents of memories (see `getContentsInputPhase`); coroutine results and
+/// signal probes are always read old, as before. Module inputs, instance
+/// outputs and initial values read the same in all phases and do not count.
+/// A memory read port whose contents are read old cannot be read at an
+/// address that has leaves read new (the memory may already have been
+/// written), and is then read old as a whole like any op that cannot be
+/// recomputed from leaves of both phases (flag `SampleOpaque`).
+///
+/// With `clockRank` 0 no leaf is read new, so a design with a single clock
+/// domain is lowered exactly as before. Returns a combination of
+/// `SamplePhase` flags.
+unsigned ModuleLowering::getStateInputPhases(Value value, unsigned clockRank) {
+  auto getOperands = [](Value value) -> ValueRange {
+    auto *op = value.getDefiningOp();
+    if (!op || isSampleLeaf(op) || isPhaseInvariant(op))
+      return {};
+    if (auto readOp = dyn_cast<MemoryReadPortOp>(op))
+      return readOp->getOperands().drop_front(); // the address
+    return op->getOperands();
+  };
+
+  SmallVector<std::pair<Value, bool>> worklist;
+  worklist.push_back({value, false});
+  while (!worklist.empty()) {
+    auto [current, visited] = worklist.pop_back_val();
+    if (!visited) {
+      // Insert a preliminary empty set, which is what cycles observe.
+      if (!stateInputPhases.insert({{current, clockRank}, 0}).second)
+        continue;
+      worklist.push_back({current, true});
+      for (auto operand : getOperands(current))
+        if (!stateInputPhases.contains({operand, clockRank}))
+          worklist.push_back({operand, false});
+      continue;
+    }
+    unsigned phases = 0;
+    auto *op = current.getDefiningOp();
+    if (op && isSampleLeaf(op)) {
+      Value clock;
+      if (auto stateOp = dyn_cast<StateOp>(op))
+        clock = stateOp.getClock();
+      else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+        clock = dpiOp.getClock();
+      phases = clock && getUpdateRank(current) <= clockRank ? SampleNew
+                                                            : SampleOld;
+    } else {
+      for (auto operand : getOperands(current))
+        phases |= stateInputPhases.lookup({operand, clockRank});
+      if (auto readOp = dyn_cast_or_null<MemoryReadPortOp>(op)) {
+        unsigned contents = getContentsInputPhase(readOp, clockRank);
+        if ((phases & SampleNew) && contents == SampleOld)
+          phases |= SampleOpaque;
+        phases |= contents;
+      } else if ((phases & SampleNew) && (phases & SampleOld) &&
+                 !isRecomputable(op)) {
+        phases |= SampleOpaque;
+      }
+    }
+    stateInputPhases[{current, clockRank}] = phases;
+  }
+  return stateInputPhases.lookup({value, clockRank});
+}
+
 /// Get the builder appropriate for the given phase.
 OpBuilder &ModuleLowering::getBuilder(Phase phase) {
   switch (phase) {
@@ -1050,14 +1171,20 @@ LogicalResult OpLowering::lowerStateful(
   // are special in that they require the "old" value of their inputs and
   // enable, in order to compute the updated "new" value. The clock needs to be
   // the "new" value though, such that other states can act as a clock source.
+  //
+  // On a clock derived from state elements, such as a clock divider, the
+  // inputs, enable, and reset are read in the New phase where they settle no
+  // later than the clock edge (see `lowerStateInput`).
+  unsigned clockRank = module.getStateClockRank(clock);
+  DenseMap<Value, Value> mixedValues;
   if (initial) {
     lowerValue(clock, Phase::New);
     if (enable)
-      lowerValue(enable, Phase::Old);
+      lowerStateInput(enable, clockRank, mixedValues);
     if (reset)
-      lowerValue(reset, Phase::Old);
+      lowerStateInput(reset, clockRank, mixedValues);
     for (auto input : inputs)
-      lowerValue(input, Phase::Old);
+      lowerStateInput(input, clockRank, mixedValues);
     return success();
   }
 
@@ -1086,7 +1213,7 @@ LogicalResult OpLowering::lowerStateful(
     if (unloweredReset != reset ||
         loweredReset.getParentBlock() != module.builder.getBlock()) {
       unloweredReset = reset;
-      loweredReset = lowerValue(reset, Phase::Old);
+      loweredReset = lowerStateInput(reset, clockRank, mixedValues);
       if (!loweredReset)
         return failure();
     }
@@ -1117,7 +1244,7 @@ LogicalResult OpLowering::lowerStateful(
     if (unloweredEnable != enable ||
         loweredEnable.getParentBlock() != module.builder.getBlock()) {
       unloweredEnable = enable;
-      loweredEnable = lowerValue(enable, Phase::Old);
+      loweredEnable = lowerStateInput(enable, clockRank, mixedValues);
       if (!loweredEnable)
         return failure();
     }
@@ -1131,7 +1258,7 @@ LogicalResult OpLowering::lowerStateful(
   // Get the transfer function inputs. This potentially inserts read ops.
   SmallVector<Value> loweredInputs;
   for (auto input : inputs) {
-    auto lowered = lowerValue(input, Phase::Old);
+    auto lowered = lowerStateInput(input, clockRank, mixedValues);
     if (!lowered)
       return failure();
     loweredInputs.push_back(lowered);
@@ -1185,8 +1312,12 @@ LogicalResult OpLowering::lower(MemoryOp op) {
     for (auto write : writes) {
       if (write.getClock())
         lowerValue(write.getClock(), Phase::New);
+      // As for state elements, a write port on a derived clock reads its
+      // inputs in the New phase where they settle before the clock edge.
+      unsigned clockRank = module.getStateClockRank(write.getClock());
+      DenseMap<Value, Value> mixedValues;
       for (auto input : write.getInputs())
-        lowerValue(input, Phase::Old);
+        lowerStateInput(input, clockRank, mixedValues);
     }
     return success();
   }
@@ -1219,8 +1350,10 @@ LogicalResult OpLowering::lower(MemoryOp op) {
 
     // Call the arc that computes the address, data, and enable.
     SmallVector<Value> inputs;
+    unsigned clockRank = module.getStateClockRank(write.getClock());
+    DenseMap<Value, Value> mixedValues;
     for (auto input : write.getInputs()) {
-      auto lowered = lowerValue(input, Phase::Old);
+      auto lowered = lowerStateInput(input, clockRank, mixedValues);
       if (!lowered)
         return failure();
       inputs.push_back(lowered);
@@ -2090,6 +2223,76 @@ Value OpLowering::lowerSampledValue(Value value, CoroutineInstanceOp reader,
   bool anyFailed = false;
   for (auto operand : op->getOperands()) {
     auto lowered = lowerSampledValue(operand, reader, wakeRank, mixedValues);
+    if (!lowered)
+      anyFailed = true;
+    mapping.map(operand, lowered);
+  }
+  if (initial || anyFailed)
+    return {};
+  auto *clonedOp = module.builder.clone(*op, mapping);
+  for (auto [result, clonedResult] :
+       llvm::zip(op->getResults(), clonedOp->getResults()))
+    mixedValues[result] = clonedResult;
+  return mixedValues.lookup(value);
+}
+
+/// Lower an input (or enable, reset) of a state element or memory write port
+/// on a clock of rank `clockRank` (see `ModuleLowering::getStateClockRank`).
+/// Each leaf of the value's fan-in cone is read in the New phase if it settles
+/// no later than the clock edge, and in the Old phase otherwise (see
+/// `ModuleLowering::getStateInputPhases`). Values whose leaves are all read in
+/// the same phase are lowered in that phase; mixed values are recomputed from
+/// their leaves as in `lowerSampledValue`, with the clones recorded in
+/// `mixedValues`, which is local to one state element. A value that mixes
+/// both phases through an op that cannot be recomputed is read in the Old
+/// phase as a whole, as before the phases were distinguished. With
+/// `clockRank` 0 this is `lowerValue(value, Phase::Old)`.
+Value OpLowering::lowerStateInput(Value value, unsigned clockRank,
+                                  DenseMap<Value, Value> &mixedValues) {
+  if (clockRank == 0)
+    return lowerValue(value, Phase::Old);
+  unsigned phases = module.getStateInputPhases(value, clockRank);
+  if (phases & SampleOpaque || !(phases & SampleNew))
+    return lowerValue(value, Phase::Old);
+  if (!(phases & SampleOld))
+    return lowerValue(value, Phase::New);
+
+  // The value mixes leaves of both phases. It is computed by a recomputable op
+  // or a memory read port, since leaves and phase invariant values never have
+  // both flags set.
+  if (auto lowered = mixedValues.lookup(value))
+    return lowered;
+  auto *op = value.getDefiningOp();
+
+  // A memory read port whose contents are read in the New phase (or never
+  // written) at an address whose leaves have their own phases.
+  if (auto readOp = dyn_cast<MemoryReadPortOp>(op)) {
+    auto memOp = readOp.getMemory().getDefiningOp<MemoryOp>();
+    if (!memOp) {
+      if (!initial)
+        readOp->emitOpError() << "memory must be defined locally";
+      return {};
+    }
+    auto address = lowerStateInput(readOp.getAddress(), clockRank, mixedValues);
+    if (initial) {
+      if (module.getContentsInputPhase(readOp, clockRank) == SampleNew)
+        addPending(memOp.getOperation(), Phase::New);
+      return {};
+    }
+    if (!address)
+      return {};
+    auto state = module.getAllocatedState(memOp->getResult(0));
+    auto lowered = MemoryReadOp::create(module.builder, readOp.getLoc(), state,
+                                        address);
+    mixedValues[value] = lowered;
+    return lowered;
+  }
+
+  assert(isRecomputable(op));
+  IRMapping mapping;
+  bool anyFailed = false;
+  for (auto operand : op->getOperands()) {
+    auto lowered = lowerStateInput(operand, clockRank, mixedValues);
     if (!lowered)
       anyFailed = true;
     mapping.map(operand, lowered);
