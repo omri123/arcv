@@ -2651,3 +2651,62 @@ hw.module @muxOfTwoStructInjectsSameField(in %c: i1, in %s: !hw.struct<a: i8, b:
   %res = comb.mux %c, %inj1, %inj2 : !hw.struct<a: i8, b: i4>
   hw.output %res : !hw.struct<a: i8, b: i4>
 }
+
+// or(..., x1, ..., xn, ..., ~or(x1, ..., xn), ...) -> -1, the drive condition
+// of a variable assigned in every item and the default of a `unique` case.
+// CHECK-LABEL: @orWithNotOfSubsetOr
+hw.module @orWithNotOfSubsetOr(in %a : i1, in %b : i1, in %c : i1, in %d : i1, out o1 : i1, out o2 : i1) {
+  // CHECK: [[ANY:%.+]] = comb.or %a, %b, %c : i1
+  // CHECK: [[NONE:%.+]] = comb.xor [[ANY]], %true : i1
+  // CHECK: [[O2:%.+]] = comb.or [[NONE]], %c, %d : i1
+  // CHECK: hw.output %true, [[O2]] : i1, i1
+  %true = hw.constant true
+  %any = comb.or %a, %b, %c : i1
+  %none = comb.xor %any, %true : i1
+  %o1 = comb.or %none, %c, %d, %b, %a : i1
+  // Not all of a, b, c are operands: no fold.
+  %o2 = comb.or %none, %c, %d : i1
+  hw.output %o1, %o2 : i1, i1
+}
+
+// or(..., and(a..., x), ..., and(a..., ~x), ...) -> or(..., and(a...), ...)
+// CHECK-LABEL: @orOfComplementaryAnds
+hw.module @orOfComplementaryAnds(in %a : i1, in %b : i1, in %x : i1, in %y : i1, out o1 : i1, out o2 : i1, out o3 : i1, out o4 : i1) {
+  // CHECK-DAG: [[NX:%.+]] = comb.xor %x, %true : i1
+  // CHECK-DAG: [[AX:%.+]] = comb.and %a, %x : i1
+  // CHECK-DAG: [[ANX:%.+]] = comb.and [[NX]], %a : i1
+  // CHECK-DAG: [[O1:%.+]] = comb.or %a, %y : i1
+  // CHECK-DAG: [[ABX:%.+]] = comb.and %a, %b, %x : i1
+  // CHECK-DAG: [[AB:%.+]] = comb.and %a, %b : i1
+  // CHECK-DAG: [[BNX:%.+]] = comb.and %b, [[NX]] : i1
+  // CHECK-DAG: [[O3:%.+]] = comb.or [[AX]], [[BNX]] : i1
+  // CHECK-DAG: [[O4:%.+]] = comb.or [[ABX]], [[ANX]] : i1
+  // CHECK: hw.output [[O1]], [[AB]], [[O3]], [[O4]] : i1, i1, i1, i1
+  %true = hw.constant true
+  %nx = comb.xor %x, %true : i1
+  %ax = comb.and %a, %x : i1
+  %anx = comb.and %nx, %a : i1
+  %o1 = comb.or %ax, %y, %anx : i1
+  %abx = comb.and %a, %b, %x : i1
+  %abnx = comb.and %a, %nx, %b : i1
+  %o2 = comb.or %abx, %abnx : i1
+  // The other conjuncts differ: no rewrite.
+  %bnx = comb.and %b, %nx : i1
+  %o3 = comb.or %ax, %bnx : i1
+  %o4 = comb.or %abx, %anx : i1
+  hw.output %o1, %o2, %o3, %o4 : i1, i1, i1, i1
+}
+
+// The two `and` operands may consist of nothing but `x` and `~x`, when the
+// `or` is visited before them in a graph region. This used to create an `and`
+// without operands.
+// CHECK-LABEL: @orOfComplementaryAndsNothingInCommon
+hw.module @orOfComplementaryAndsNothingInCommon(in %x : i4, out o : i4) {
+  // CHECK: hw.output %c-1_i4 : i4
+  %o = comb.or %a, %b : i4
+  %a = comb.and %x, %x : i4
+  %c-1_i4 = hw.constant -1 : i4
+  %nx = comb.xor %x, %c-1_i4 : i4
+  %b = comb.and %nx, %nx : i4
+  hw.output %o : i4
+}

@@ -1276,6 +1276,24 @@ OpFoldResult OrOp::fold(FoldAdaptor adaptor) {
     }
   }
 
+  // or(..., x1, ..., xn, ..., ~or(x1, ..., xn), ...) -> -1
+  // This is the drive condition of a variable assigned in every item and in
+  // the default of a `unique` case lowered without its priority chain.
+  for (Value arg : getInputs()) {
+    Value subExpr;
+    if (!matchPattern(arg, m_Complement(m_Any(&subExpr))))
+      continue;
+    auto subOr = subExpr.getDefiningOp<OrOp>();
+    if (!subOr || subOr == *this)
+      continue;
+    SmallPtrSet<Value, 8> inputs(getInputs().begin(), getInputs().end());
+    if (llvm::all_of(subOr.getInputs(),
+                     [&](Value x) { return inputs.contains(x); }))
+      return getIntAttr(
+          APInt::getAllOnes(cast<IntegerType>(getType()).getWidth()),
+          getContext());
+  }
+
   // x0 = icmp(pred, x, y)
   // x1 = icmp(!pred, x, y)
   // or(x0, x1) -> 1
@@ -1286,6 +1304,87 @@ OpFoldResult OrOp::fold(FoldAdaptor adaptor) {
 
   // Constant fold
   return constFoldAssociativeOp(inputs, hw::PEO::Or);
+}
+
+/// Rewrite `or(..., and(a..., x), ..., and(a..., ~x), ...)` into
+/// `or(..., and(a...), ...)`. The two `and` operands must have the same
+/// operands apart from `x` and `~x`.
+static bool mergeComplementaryAndOperands(OrOp op, PatternRewriter &rewriter) {
+  auto inputs = op.getInputs();
+  // The search is quadratic in the number of `and` operands; bound it.
+  SmallVector<std::pair<unsigned, AndOp>, 8> ands;
+  for (auto [idx, input] : llvm::enumerate(inputs))
+    if (auto andOp = input.getDefiningOp<AndOp>())
+      if (andOp.getNumOperands() >= 2 && andOp.getNumOperands() <= 8)
+        ands.push_back({idx, andOp});
+  if (ands.size() < 2 || ands.size() > 32)
+    return false;
+
+  for (size_t i = 0, e = ands.size(); i != e; ++i) {
+    auto lhs = ands[i].second;
+    SmallPtrSet<Value, 8> lhsInputs(lhs.getInputs().begin(),
+                                    lhs.getInputs().end());
+    for (size_t j = i + 1; j != e; ++j) {
+      auto rhs = ands[j].second;
+      SmallPtrSet<Value, 8> rhsInputs(rhs.getInputs().begin(),
+                                      rhs.getInputs().end());
+      if (lhsInputs.size() != rhsInputs.size())
+        continue;
+
+      // Find the single operand of each side that is not on the other side.
+      Value lhsOnly, rhsOnly;
+      bool mismatch = false;
+      for (auto value : lhsInputs) {
+        if (rhsInputs.contains(value))
+          continue;
+        mismatch |= bool(lhsOnly);
+        lhsOnly = value;
+      }
+      for (auto value : rhsInputs) {
+        if (lhsInputs.contains(value))
+          continue;
+        mismatch |= bool(rhsOnly);
+        rhsOnly = value;
+      }
+      if (mismatch || !lhsOnly || !rhsOnly)
+        continue;
+
+      // The two must be complements of each other.
+      Value inner;
+      bool complements = (matchPattern(lhsOnly, m_Complement(m_Any(&inner))) &&
+                          inner == rhsOnly) ||
+                         (matchPattern(rhsOnly, m_Complement(m_Any(&inner))) &&
+                          inner == lhsOnly);
+      if (!complements)
+        continue;
+
+      // Build `and(a...)` in the operand order of the first `and`.
+      SmallVector<Value, 8> common;
+      for (auto value : lhs.getInputs())
+        if (value != lhsOnly && !llvm::is_contained(common, value))
+          common.push_back(value);
+      // `and(x, x)` and `and(~x, ~x)` have nothing in common. Leave them to
+      // the folds of `and` and to `or(x, ~x)`.
+      if (common.empty())
+        continue;
+      Value merged =
+          common.size() == 1
+              ? common[0]
+              : Value(AndOp::create(rewriter, lhs.getLoc(), common,
+                                    lhs.getTwoState() && rhs.getTwoState()));
+
+      SmallVector<Value, 8> newOperands;
+      for (auto [idx, input] : llvm::enumerate(inputs)) {
+        if (idx == ands[j].first)
+          continue;
+        newOperands.push_back(idx == ands[i].first ? merged : input);
+      }
+      replaceOpWithNewOpAndCopyNamehint<OrOp>(rewriter, op, op.getType(),
+                                              newOperands, op.getTwoState());
+      return true;
+    }
+  }
+  return false;
 }
 
 LogicalResult OrOp::canonicalize(OrOp op, PatternRewriter &rewriter) {
@@ -1340,6 +1439,13 @@ LogicalResult OrOp::canonicalize(OrOp op, PatternRewriter &rewriter) {
 
   // extracts only of or(...) -> or(extract()...)
   if (narrowOperationWidth(op, true, rewriter))
+    return success();
+
+  // or(..., and(a..., x), ..., and(a..., ~x), ...) -> or(..., and(a...), ...)
+  // Two operands that differ only in the polarity of one conjunct are the
+  // guards of the two branches of an `if` nested in a region guarded by
+  // `a...`; together they cover the region.
+  if (mergeComplementaryAndOperands(op, rewriter))
     return success();
 
   // or(a[0], a[1], ..., a[n]) -> icmp ne(a, 0)
