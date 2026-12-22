@@ -27,7 +27,8 @@ the architecture we recommend, what it asks of the other tracks, and the plan.
 - **Prototype.** `arcilator --threads=N` (pass `arc-partition-eval` plus a small spinning thread
   pool). It is cycle-identical to Verilator in lockstep on Rocket, BOOM small and BOOM mega at
   every partition count tested, and the order of side effects is the serial order (§5).
-- **Measured** on a quiet 32-core server, 5 repetitions, spread ≤ 6% (§6), speed relative to the
+- **Measured** on a 32-core server (§6 says what else ran), 5 repetitions, spread ≤ 6%, speed
+  relative to the
   single-threaded arcilator model:
 
   | Design | 2 threads | 4 threads | 8 threads | Verilator 5.054 `--threads`, same machine (relative to its own 1 thread) |
@@ -359,6 +360,15 @@ built-in greedy assignment on the largest block.
   a live-in value without a bit width); all are fixed or refused with a diagnostic and have
   regression tests (`partition-eval-*.mlir`, `JIT/threads-two-models.mlir`). The code generated
   for Rocket and BOOM is byte-identical before and after these fixes.
+- **Second review.** ThreadSanitizer on the instrumented 4-partition Rocket model and the runtime,
+  in lockstep on two programs: no report (and immediate reports when the join is disabled).
+  Targeted designs (old-value reads across partitions, wide registers, two clocks, derived and
+  gated clocks, negedge flops, multi-port and masked memories, initial values, DPI calls with
+  global state) at 1, 2, 3, 4 and 7 partitions against the serial model, all state compared
+  after every eval: no difference. Without `--threads` the generated LLVM IR and state file are
+  byte-identical to the base. The one silent difference found is the external-write case of §7.
+- Clocked `$display`/`$finish` could not be tested: the serial flow does not accept them at this
+  base, so the order of serial effects is covered by the DPI tests only.
 - `check-circt` passes with the pass in the tree (it is off unless `--threads` is given).
 
 ## 6. Measurements
