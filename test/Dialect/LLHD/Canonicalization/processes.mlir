@@ -92,3 +92,31 @@ hw.module @CanonProcessHalt1(in %a : i1, in %b : i1,
   }
   hw.output %0#3, %0#0, %0#1, %0#2 : i1, i1, i1, i1
 }
+
+// A constant result that drives a signal with an initializer the process reads
+// stays a result: the process reads the initializer before its drive takes
+// effect (`int a = 7, b; initial begin b = a; a = 3; end`).
+// CHECK-LABEL: hw.module @KeepConstantDriveOfReadSignal(
+hw.module @KeepConstantDriveOfReadSignal(out z: i42) {
+  %c3_i42 = hw.constant 3 : i42
+  %c7_i42 = hw.constant 7 : i42
+  %c0_i42 = hw.constant 0 : i42
+  %a = llhd.sig %c7_i42 : <i42>
+  %b = llhd.sig %c0_i42 : <i42>
+  %c = llhd.sig %c7_i42 : <i42>
+  %pa = llhd.prb %a : i42
+  // CHECK: [[P:%.+]]:2 = llhd.process -> i42, i42 {
+  // CHECK:   llhd.halt %c3_i42{{.*}}, %{{.+}} : i42, i42
+  %0:3 = llhd.process -> i42, i42, i42 {
+    llhd.halt %c3_i42, %pa, %c3_i42 : i42, i42, i42
+  }
+  // CHECK: llhd.assign %a, [[P]]#0
+  llhd.assign %a, %0#0 : i42
+  // CHECK: llhd.assign %b, [[P]]#1
+  llhd.assign %b, %0#1 : i42
+  // The process does not read `c`: the constant is folded.
+  // CHECK: llhd.assign %c, %c3_i42
+  llhd.assign %c, %0#2 : i42
+  %pb = llhd.prb %b : i42
+  hw.output %pb : i42
+}

@@ -854,6 +854,42 @@ LogicalResult AssignNetOp::ensureOnlySafeAccesses(
 // ProcessOp
 //===----------------------------------------------------------------------===//
 
+/// Check whether a process result drives a signal with an initializer that
+/// the process itself reads. The signal holds its initializer until the process
+/// suspends, and the process may have read it before. Replacing the result with
+/// a constant would make the drive take effect from the start instead.
+static bool isDriveObservableByProcess(ProcessOp op, Value result) {
+  auto rootSignal = [](Value signal) -> SignalOp {
+    while (auto *defOp = signal.getDefiningOp()) {
+      if (auto signalOp = dyn_cast<SignalOp>(defOp))
+        return signalOp;
+      if (defOp->getNumOperands() == 0 ||
+          !isa<RefType>(defOp->getOperand(0).getType()))
+        return {};
+      signal = defOp->getOperand(0);
+    }
+    return {};
+  };
+  SmallPtrSet<Operation *, 4> drivenSignals;
+  for (auto *user : result.getUsers())
+    if (auto driveOp = dyn_cast<DriveLikeOp>(user))
+      if (driveOp.getValue() == result)
+        if (auto signalOp = rootSignal(driveOp.getDriven());
+            signalOp && signalOp.getInit())
+          drivenSignals.insert(signalOp);
+  if (drivenSignals.empty())
+    return false;
+  bool reads = false;
+  op.getBody().walk([&](Operation *bodyOp) {
+    for (auto operand : bodyOp->getOperands())
+      if (auto probeOp = operand.getDefiningOp<ProbeOp>())
+        if (auto signalOp = rootSignal(probeOp.getSignal());
+            signalOp && drivenSignals.contains(signalOp))
+          reads = true;
+  });
+  return reads;
+}
+
 LogicalResult ProcessOp::canonicalize(ProcessOp op, PatternRewriter &rewriter) {
   if (!op.getBody().hasOneBlock())
     return failure();
@@ -881,7 +917,8 @@ LogicalResult ProcessOp::canonicalize(ProcessOp op, PatternRewriter &rewriter) {
 
   for (auto [operandNo, operand] : llvm::enumerate(yieldOperands)) {
     auto *defOp = operand.getDefiningOp();
-    if (defOp && defOp->hasTrait<OpTrait::ConstantLike>()) {
+    if (defOp && defOp->hasTrait<OpTrait::ConstantLike>() &&
+        !isDriveObservableByProcess(op, op.getResult(operandNo))) {
       // If the constant is available outside the process, use it directly;
       // otherwise move it outside.
       if (!defOp->getParentRegion()->isProperAncestor(&op.getBody())) {
