@@ -1,7 +1,7 @@
 # Scoreboard
 
-- arcilator: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT a0b2febf0
-- circt-verilog: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT a0b2febf0; slang version 11.0.385+44dc55f99
+- arcilator: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b
+- circt-verilog: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b; slang version 11.0.385+44dc55f99
 - verilator: Verilator 5.054 2026-11-01 rev v5.054
 - sv-tests: 422e7fbba6c62a91334ca7558b18a4bbb8e93ff5
 - per-step timeout: 60.0 s
@@ -44,13 +44,12 @@ Simulation tests (should-pass tests of type `simulation`). A run **passes** if i
 | Verilator: wrong result (false assert) | 1 |
 | circt-verilog lowers | 181 |
 | arcilator compiles | 97 |
-| arcilator: passes (all asserts true) | 76 |
+| arcilator: passes (all asserts true) | 77 |
 | arcilator: runs, unchecked (no assert) | 18 |
-| arcilator: wrong result (false assert) | 2 |
+| arcilator: wrong result (false assert) | 1 |
 
 Wrong results:
 
-- `chapter-11/11.3.5--expr_short_circuit.sv` (arcilator): assert failed: (False)
 - `chapter-11/11.4.14.3--unpack_stream_pad-sim.sv` (arcilator): assert failed: (0 == 1)
 - `chapter-11/11.4.5--equality-op.sv` (Verilator): assert failed: (0 == 1)
 

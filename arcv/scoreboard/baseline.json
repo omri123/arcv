@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT a0b2febf0",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT a0b2febf0; slang version 11.0.385+44dc55f99",
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e8059b42b; slang version 11.0.385+44dc55f99",
    "verilator": "Verilator 5.054 2026-11-01 rev v5.054"
   }
  },
@@ -167,9 +167,9 @@
    },
    "simulation": {
     "arc_build": 97,
-    "arc_sim": 76,
+    "arc_sim": 77,
     "arc_sim_unchecked": 18,
-    "arc_sim_wrong": 2,
+    "arc_sim_wrong": 1,
     "cv": 181,
     "tests": 257,
     "vtor_sim": 194,
@@ -797,13 +797,10 @@
   "sv-tests/chapter-11/11.3.5--expr_short_circuit.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_sim": "assert failed: (False)"
-   },
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "wrong",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"

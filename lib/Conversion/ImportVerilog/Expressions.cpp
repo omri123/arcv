@@ -13,6 +13,7 @@
 #include "circt/Support/FVInt.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/EvalContext.h"
 #include "slang/ast/SystemSubroutine.h"
 #include "slang/ast/types/AllTypes.h"
@@ -242,6 +243,132 @@ static void ensureDescendingOrder(RangeT &range, const slang::ast::Type &type) {
   const slang::ConstantRange &cstRange = type.getFixedRange();
   if (cstRange.left < cstRange.right)
     std::reverse(std::begin(range), std::end(range));
+}
+
+namespace {
+/// A visitor that determines whether evaluating an expression or executing the
+/// body of a subroutine may have an effect besides producing a value: writes to
+/// variables that outlive the evaluation, calls of subroutines that have such
+/// effects themselves, and calls of system subroutines that print, write to
+/// their arguments, or advance some hidden state.
+struct SideEffectVisitor
+    : public slang::ast::ASTVisitor<SideEffectVisitor,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  Context &context;
+  /// The subroutine whose body is being visited, if any. Writes to its
+  /// arguments, return value, and automatic local variables are not visible
+  /// from the outside.
+  const slang::ast::SubroutineSymbol *subroutine;
+  bool found = false;
+
+  SideEffectVisitor(Context &context,
+                    const slang::ast::SubroutineSymbol *subroutine = nullptr)
+      : context(context), subroutine(subroutine) {}
+
+  /// Check whether a symbol is an argument, the return value, or an automatic
+  /// variable of the subroutine being visited.
+  bool isLocal(const slang::ast::Symbol &symbol) {
+    if (!subroutine)
+      return false;
+    if (const auto *var = symbol.as_if<slang::ast::VariableSymbol>())
+      if (var->lifetime != slang::ast::VariableLifetime::Automatic &&
+          var != subroutine->returnValVar &&
+          var->kind != slang::ast::SymbolKind::FormalArgument)
+        return false;
+    for (const auto *scope = symbol.getParentScope(); scope;
+         scope = scope->asSymbol().getParentScope())
+      if (&scope->asSymbol() == subroutine)
+        return true;
+    return false;
+  }
+
+  /// Check whether an expression that is written to only refers to storage
+  /// local to the subroutine being visited.
+  bool isLocalLvalue(const slang::ast::Expression &expr) {
+    if (const auto *sym = expr.getSymbolReference())
+      return isLocal(*sym);
+    return false;
+  }
+
+  void handle(const slang::ast::AssignmentExpression &expr) {
+    if (!isLocalLvalue(expr.left()))
+      found = true;
+    else
+      visitDefault(expr);
+  }
+
+  void handle(const slang::ast::UnaryExpression &expr) {
+    if (slang::ast::OpInfo::isLValue(expr.op) &&
+        !isLocalLvalue(expr.operand()))
+      found = true;
+    else
+      visitDefault(expr);
+  }
+
+  void handle(const slang::ast::CallExpression &expr) {
+    if (!expr.isSystemCall()) {
+      const auto *callee =
+          std::get<const slang::ast::SubroutineSymbol *>(expr.subroutine);
+      if (context.mayHaveSideEffects(*callee))
+        found = true;
+      else
+        visitDefault(expr);
+      return;
+    }
+    const auto &callee =
+        *std::get<slang::ast::CallExpression::SystemCallInfo>(expr.subroutine)
+             .subroutine;
+    auto name = StringRef(callee.name);
+    if (callee.kind == slang::ast::SubroutineKind::Task ||
+        callee.hasOutputArgs || name.starts_with("$dist_") ||
+        llvm::StringSwitch<bool>(name)
+            .Cases({"$random", "$urandom", "$urandom_range"}, true)
+            .Cases({"$fopen", "$fgetc", "$ungetc", "$fgets", "$fread"}, true)
+            .Cases({"$fscanf", "$sscanf", "$system", "$cast"}, true)
+            .Cases({"pop_front", "pop_back", "randomize"}, true)
+            .Default(false))
+      found = true;
+    else
+      visitDefault(expr);
+  }
+};
+} // namespace
+
+/// Check whether evaluating an expression may have side effects, such that it
+/// is observable whether the expression has been evaluated or not.
+bool Context::mayHaveSideEffects(const slang::ast::Expression &expr) {
+  SideEffectVisitor visitor(*this);
+  expr.visit(visitor);
+  return visitor.found;
+}
+
+/// Check whether calling a subroutine may have side effects. This is the case
+/// for tasks, subroutines without a body to inspect, subroutines that pass
+/// values back through their arguments, class methods, and functions whose body
+/// has side effects.
+bool Context::mayHaveSideEffects(
+    const slang::ast::SubroutineSymbol &subroutine) {
+  // Assume that a function has no side effects while its body is being
+  // visited, such that recursive calls do not add any.
+  auto [it, inserted] = subroutineSideEffects.try_emplace(&subroutine, false);
+  if (!inserted)
+    return it->second;
+
+  bool result = false;
+  if (subroutine.subroutineKind != slang::ast::SubroutineKind::Function ||
+      subroutine.flags.bits() != 0 || subroutine.thisVar)
+    result = true;
+  for (const auto *arg : subroutine.getArguments())
+    if (arg->direction != slang::ast::ArgumentDirection::In)
+      result = true;
+  if (!result) {
+    SideEffectVisitor visitor(*this, &subroutine);
+    subroutine.getBody().visit(visitor);
+    result = visitor.found;
+  }
+  subroutineSideEffects[&subroutine] = result;
+  return result;
 }
 
 namespace {
@@ -1380,11 +1507,71 @@ struct RvalueExprVisitor : public ExprVisitor {
     return {};
   }
 
+  /// Check whether a binary expression is a logical operator that must not
+  /// evaluate its right-hand side if the left-hand side already determines the
+  /// result (§11.3.5), and whether skipping that evaluation is observable.
+  bool needsShortCircuit(const slang::ast::BinaryExpression &expr) {
+    using slang::ast::BinaryOperator;
+    if (expr.op != BinaryOperator::LogicalAnd &&
+        expr.op != BinaryOperator::LogicalOr &&
+        expr.op != BinaryOperator::LogicalImplication)
+      return false;
+    return context.mayHaveSideEffects(expr.right());
+  }
+
+  /// Handles the logical operators `&&`, `||`, and `->` when the right-hand
+  /// side has side effects (§11.3.5). The right-hand side is evaluated inside
+  /// one arm of a `moore.conditional`, which only executes if the left-hand
+  /// side does not determine the result on its own: a left-hand side of 0 for
+  /// `&&` and `->`, and of 1 for `||`. An unknown left-hand side never
+  /// determines the result, such that the right-hand side is evaluated and
+  /// combined with it as usual.
+  Value buildShortCircuitLogicalBOp(const slang::ast::BinaryExpression &expr,
+                                    Value lhs, Domain domain) {
+    using slang::ast::BinaryOperator;
+    lhs = context.convertToBool(lhs, domain);
+    if (!lhs)
+      return {};
+    auto type = cast<moore::IntType>(lhs.getType());
+
+    // Determine if the left-hand side decides the result, and what the result
+    // is in that case.
+    bool decidingLhs = expr.op == BinaryOperator::LogicalOr;
+    bool decidedResult = expr.op != BinaryOperator::LogicalAnd;
+    auto decided = moore::CaseEqOp::create(
+        builder, loc, lhs,
+        moore::ConstantOp::create(builder, loc, type, decidingLhs,
+                                  /*isSigned=*/false));
+    auto conditionalOp =
+        moore::ConditionalOp::create(builder, loc, type, decided);
+    auto &decidedBlock = conditionalOp.getTrueRegion().emplaceBlock();
+    auto &undecidedBlock = conditionalOp.getFalseRegion().emplaceBlock();
+
+    OpBuilder::InsertionGuard g(builder);
+    builder.setInsertionPointToStart(&decidedBlock);
+    moore::YieldOp::create(
+        builder, loc,
+        moore::ConstantOp::create(builder, loc, type, decidedResult,
+                                  /*isSigned=*/false));
+
+    builder.setInsertionPointToStart(&undecidedBlock);
+    auto rhs = context.convertRvalueExpression(expr.right());
+    if (!rhs)
+      return {};
+    auto result = buildLogicalBOp(expr.op, lhs, rhs, domain);
+    if (!result)
+      return {};
+    moore::YieldOp::create(builder, loc, result);
+
+    return conditionalOp.getResult();
+  }
+
   /// Handles logical operators (§11.4.7), assuming lhs/rhs are rvalues already.
+  /// Operators that must short-circuit and have a right-hand side with side
+  /// effects are handled by `buildShortCircuitLogicalBOp` instead.
   Value buildLogicalBOp(slang::ast::BinaryOperator op, Value lhs, Value rhs,
                         std::optional<Domain> domain = std::nullopt) {
     using slang::ast::BinaryOperator;
-    // TODO: These should short-circuit; RHS should be in a separate block.
 
     if (domain) {
       lhs = context.convertToBool(lhs, domain.value());
@@ -1458,6 +1645,12 @@ struct RvalueExprVisitor : public ExprVisitor {
     auto lhs = context.convertRvalueExpression(expr.left());
     if (!lhs)
       return {};
+    if (needsShortCircuit(expr)) {
+      Domain domain = Domain::TwoValued;
+      if (expr.left().type->isFourState() || expr.right().type->isFourState())
+        domain = Domain::FourValued;
+      return buildShortCircuitLogicalBOp(expr, lhs, domain);
+    }
     auto rhs = context.convertRvalueExpression(expr.right());
     if (!rhs)
       return {};
@@ -1582,15 +1775,19 @@ struct RvalueExprVisitor : public ExprVisitor {
     auto lhs = context.convertRvalueExpression(expr.left());
     if (!lhs)
       return {};
-    auto rhs = context.convertRvalueExpression(expr.right());
-    if (!rhs)
-      return {};
 
     // Determine the domain of the result.
     Domain domain = Domain::TwoValued;
     if (expr.type->isFourState() || expr.left().type->isFourState() ||
         expr.right().type->isFourState())
       domain = Domain::FourValued;
+
+    if (needsShortCircuit(expr))
+      return buildShortCircuitLogicalBOp(expr, lhs, domain);
+
+    auto rhs = context.convertRvalueExpression(expr.right());
+    if (!rhs)
+      return {};
 
     using slang::ast::BinaryOperator;
     switch (expr.op) {

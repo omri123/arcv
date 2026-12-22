@@ -413,6 +413,13 @@ struct Context {
   LogicalResult convertThreeStateGatePrimitive(
       const slang::ast::PrimitiveInstanceSymbol &prim);
 
+  /// Check whether evaluating an expression may have side effects, such that
+  /// it is observable whether the expression has been evaluated or not.
+  bool mayHaveSideEffects(const slang::ast::Expression &expr);
+
+  /// Check whether calling a subroutine may have side effects.
+  bool mayHaveSideEffects(const slang::ast::SubroutineSymbol &subroutine);
+
   /// Helper function to convert a value to its "truthy" boolean value.
   Value convertToBool(Value value);
 
@@ -573,6 +580,10 @@ struct Context {
 
   /// DPI-C export directives keyed by the SystemVerilog subroutine they expose.
   DenseMap<const slang::ast::SubroutineSymbol *, std::string> dpiExportCNames;
+
+  /// Whether calling a subroutine may have side effects, for the subroutines
+  /// that have been analyzed so far. See `mayHaveSideEffects`.
+  DenseMap<const slang::ast::SubroutineSymbol *, bool> subroutineSideEffects;
 
   /// Helper functions generated for the enum built-in methods, keyed by the
   /// canonical enum type and the method they implement.
