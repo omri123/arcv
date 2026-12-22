@@ -455,6 +455,139 @@ struct StmtVisitor {
     return success();
   }
 
+  /// Generate the comparison of a case expression against one item expression.
+  Value convertCaseItemCondition(const slang::ast::CaseStatement &caseStmt,
+                                 Value caseExpr,
+                                 const slang::ast::Expression &expr) {
+    using slang::ast::CaseStatementCondition;
+    auto value = context.convertRvalueExpression(expr);
+    if (!value)
+      return {};
+    auto itemLoc = value.getLoc();
+    Value cond;
+    switch (caseStmt.condition) {
+    case CaseStatementCondition::Normal:
+      cond = moore::CaseEqOp::create(builder, itemLoc, caseExpr, value);
+      break;
+    case CaseStatementCondition::WildcardXOrZ:
+      cond = moore::CaseXZEqOp::create(builder, itemLoc, caseExpr, value);
+      break;
+    case CaseStatementCondition::WildcardJustZ:
+      cond = moore::CaseZEqOp::create(builder, itemLoc, caseExpr, value);
+      break;
+    case CaseStatementCondition::Inside:
+      llvm_unreachable("inside case statements are not lowered in parallel");
+    }
+    if (auto ty = dyn_cast<moore::IntType>(cond.getType());
+        ty && ty.getDomain() == Domain::FourValued)
+      cond = moore::LogicToIntOp::create(builder, itemLoc, cond);
+    return cond;
+  }
+
+  /// Lower a `unique` or `unique0` case statement whose item expressions are
+  /// all integer constants as independent conditional statements:
+  ///
+  ///   c_k = case expression matches item k     (for every item, up front)
+  ///   if (c_1) body_1;  if (c_2) body_2;  ...  if (c_n) body_n;
+  ///   if (!(c_1 | ... | c_n)) default;
+  ///
+  /// The designer's `unique`/`unique0` promises that at most one item matches
+  /// (IEEE 1800-2017 12.5.3), so this executes the same item as the priority
+  /// chain of the general lowering, where item k runs only if items 1..k-1 did
+  /// not match. Once control flow is removed, each item's guard is its own
+  /// comparison instead of the conjunction of all earlier mismatches, and an
+  /// item whose body only writes values nobody reads no longer keeps its
+  /// comparison alive (other items no longer depend on it).
+  ///
+  /// `Context::planParallelCase` decides whether the statement is eligible:
+  /// the promise is checked on the constant items, and the statement must be
+  /// simple enough to keep the variables that every item assigns visibly
+  /// assigned on every path. Those are given a placeholder value first, which
+  /// every path overwrites. Returns false, having emitted nothing, if the
+  /// statement is not eligible.
+  FailureOr<bool> convertParallelCase(const slang::ast::CaseStatement &caseStmt,
+                                      Value caseExpr) {
+    // Copy the plan: converting the bodies may plan further statements.
+    auto plan = context.planParallelCase(caseStmt);
+    if (!plan.parallel)
+      return false;
+
+    // Assign the placeholders. The case expression has been evaluated already.
+    for (const auto *target : plan.placeholders) {
+      auto lhs = context.convertLvalueExpression(*target);
+      if (!lhs)
+        return failure();
+      auto type = cast<moore::RefType>(lhs.getType()).getNestedType();
+      auto packed = cast<moore::PackedType>(type);
+      auto intType = moore::IntType::get(
+          context.getContext(), *packed.getBitSize(), packed.getDomain());
+      Value zero = moore::ConstantOp::create(builder, loc, intType, 0);
+      zero = context.materializeConversion(type, zero, false, loc);
+      if (!zero)
+        return failure();
+      auto assignOp = moore::BlockingAssignOp::create(builder, loc, lhs, zero);
+      if (context.variableAssignCallback)
+        context.variableAssignCallback(assignOp);
+    }
+
+    bool hasDefault = caseStmt.defaultCase && !plan.skipDefault;
+
+    // Compute every item's condition up front. The items are constants, so
+    // this has no side effects and the bodies cannot change the conditions.
+    SmallVector<Value> itemConds;
+    Value anyMatch;
+    for (const auto &item : caseStmt.items) {
+      Value itemCond;
+      for (const auto *expr : item.expressions) {
+        auto cond = convertCaseItemCondition(caseStmt, caseExpr, *expr);
+        if (!cond)
+          return failure();
+        itemCond =
+            itemCond ? moore::OrOp::create(builder, loc, itemCond, cond) : cond;
+      }
+      itemConds.push_back(itemCond);
+      if (hasDefault)
+        anyMatch = anyMatch
+                       ? moore::OrOp::create(builder, loc, anyMatch, itemCond)
+                       : itemCond;
+    }
+
+    // Emit `if (c_k) body_k;` for every item. A body that terminates control
+    // flow (e.g. `return`) leaves the next block reachable only through the
+    // mismatch edge.
+    for (auto [item, itemCond] : llvm::zip(caseStmt.items, itemConds)) {
+      auto &nextBlock = createBlock();
+      auto &bodyBlock = createBlock();
+      auto cond = moore::ToBuiltinIntOp::create(builder, loc, itemCond);
+      mlir::cf::CondBranchOp::create(builder, loc, cond, &bodyBlock,
+                                     &nextBlock);
+      builder.setInsertionPointToEnd(&bodyBlock);
+      if (failed(context.convertStatement(*item.stmt)))
+        return failure();
+      if (!isTerminated())
+        mlir::cf::BranchOp::create(
+            builder, context.convertLocation(item.stmt->sourceRange),
+            &nextBlock);
+      builder.setInsertionPointToEnd(&nextBlock);
+    }
+
+    // Emit `if (!any) default;`.
+    if (hasDefault) {
+      auto &exitBlock = createBlock();
+      auto &defaultBlock = createBlock();
+      auto cond = moore::ToBuiltinIntOp::create(builder, loc, anyMatch);
+      mlir::cf::CondBranchOp::create(builder, loc, cond, &exitBlock,
+                                     &defaultBlock);
+      builder.setInsertionPointToEnd(&defaultBlock);
+      if (failed(context.convertStatement(*caseStmt.defaultCase)))
+        return failure();
+      if (!isTerminated())
+        mlir::cf::BranchOp::create(builder, loc, &exitBlock);
+      builder.setInsertionPointToEnd(&exitBlock);
+    }
+    return true;
+  }
+
   /// Handle case statements.
   LogicalResult visit(const slang::ast::CaseStatement &caseStmt) {
     using slang::ast::AttributeSymbol;
@@ -493,12 +626,19 @@ struct StmtVisitor {
     if (!caseExpr)
       return failure();
 
-    // Check each case individually. This currently ignores the `unique`,
-    // `unique0`, and `priority` modifiers which would allow for additional
-    // optimizations.
+    // `unique` and `unique0` case statements with constant items are lowered
+    // without the priority chain.
+    auto parallel = convertParallelCase(caseStmt, caseExpr);
+    if (failed(parallel))
+      return failure();
+    if (*parallel)
+      return success();
+
+    // Check each case individually. This ignores the `priority` modifier, and
+    // the `unique` and `unique0` modifiers of case statements that
+    // `convertParallelCase` does not handle.
     auto &exitBlock = createBlock();
     Block *lastMatchBlock = nullptr;
-    SmallVector<moore::FVIntegerAttr> itemConsts;
 
     for (const auto &item : caseStmt.items) {
       // Create the block that will contain the main body of the expression.
@@ -539,14 +679,6 @@ struct StmtVisitor {
           if (!value)
             return failure();
           itemLoc = value.getLoc();
-
-          // Take note if the expression is a constant.
-          auto maybeConst = value;
-          while (isa_and_nonnull<moore::IntToLogicOp, moore::LogicToIntOp>(
-              maybeConst.getDefiningOp()))
-            maybeConst = maybeConst.getDefiningOp()->getOperand(0);
-          if (auto defOp = maybeConst.getDefiningOp<moore::ConstantOp>())
-            itemConsts.push_back(defOp.getValueAttr());
 
           // Generate the appropriate equality operator. A case statement with
           // real operands uses ordinary equality (`==`) per IEEE 1800 § 11.4.5,
@@ -600,11 +732,7 @@ struct StmtVisitor {
       }
     }
 
-    const auto caseStmtAttrs = context.compilation.getAttributes(caseStmt);
-    const bool hasFullCaseAttr =
-        llvm::find_if(caseStmtAttrs, [](const AttributeSymbol *attr) {
-          return attr->name == "full_case";
-        }) != caseStmtAttrs.end();
+    const bool hasFullCaseAttr = context.hasFullCaseAttribute(caseStmt);
 
     // Check if the case statement looks exhaustive assuming two-state values.
     // We use this information to work around a common bug in input Verilog
@@ -622,27 +750,7 @@ struct StmtVisitor {
     // X or Z bits never match a two-state value in a plain `case` and therefore
     // do not count at all. Wildcard and `inside` case statements never take the
     // shortcut below, so there is no need to reason about their items here.
-    auto twoStateExhaustive = false;
-    if (auto intType = dyn_cast<moore::IntType>(caseExpr.getType());
-        intType && intType.getWidth() < 32 &&
-        caseStmt.condition == CaseStatementCondition::Normal) {
-      auto width = intType.getWidth();
-      auto numValues = uint64_t(1) << width;
-      if (itemConsts.size() >= numValues) {
-        // Collect the fully known constants of the expected width, and count
-        // the distinct values among them.
-        SmallVector<APInt> knownValues;
-        for (auto attr : itemConsts) {
-          const auto &value = attr.getValue();
-          if (value.getBitWidth() == width && !value.hasUnknown())
-            knownValues.push_back(value.getRawValue());
-        }
-        llvm::sort(knownValues,
-                   [](const APInt &a, const APInt &b) { return a.ult(b); });
-        knownValues.erase(llvm::unique(knownValues), knownValues.end());
-        twoStateExhaustive = knownValues.size() == numValues;
-      }
-    }
+    auto twoStateExhaustive = context.isTwoStateExhaustiveCase(caseStmt);
 
     // If the case statement is exhaustive assuming two-state values, don't
     // generate the default case. Instead, branch to the last match block. This

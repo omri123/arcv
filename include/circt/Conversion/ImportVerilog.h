@@ -59,6 +59,10 @@ struct ImportVerilogOptions {
   /// Interpret `always @(*)` as `always_comb`.
   bool lowerAlwaysAtStarAsComb = true;
 
+  /// Lower `unique` and `unique0` case statements with constant, provably
+  /// disjoint items as independent conditionals instead of a priority chain.
+  bool lowerUniqueCaseInParallel = true;
+
   //===--------------------------------------------------------------------===//
   // Include paths
   //===--------------------------------------------------------------------===//

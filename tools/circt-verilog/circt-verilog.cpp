@@ -144,6 +144,12 @@ struct CLOptions {
       cl::desc("Interpret `always @(*)` as `always_comb`"), cl::init(true),
       cl::cat(cat)};
 
+  cl::opt<bool> lowerUniqueCaseInParallel{
+      "unique-case-parallel",
+      cl::desc("Lower `unique` and `unique0` case statements with constant, "
+               "disjoint items without a priority chain"),
+      cl::init(true), cl::cat(cat)};
+
   cl::opt<bool> detectMemories{
       "detect-memories",
       cl::desc("Detect memories and lower them to `seq.firmem`"),
@@ -362,6 +368,7 @@ static LogicalResult executeWithSources(MLIRContext *context,
     options.mode = ImportVerilogOptions::Mode::OnlyImport;
   options.debugInfo = opts.debugInfo;
   options.lowerAlwaysAtStarAsComb = opts.lowerAlwaysAtStarAsComb;
+  options.lowerUniqueCaseInParallel = opts.lowerUniqueCaseInParallel;
 
   options.includeDirs = opts.includeDirs;
   options.includeSystemDirs = opts.includeSystemDirs;

@@ -12,6 +12,7 @@ add_circt_translation_library(CIRCTImportVerilog
   Structure.cpp
   Types.cpp
   TimingControls.cpp
+  UniqueCase.cpp
 
   DEPENDS
   slang_slang

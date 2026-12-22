@@ -545,6 +545,32 @@ struct Context {
   getCaseItemConstant(const slang::ast::CaseStatement &stmt,
                       const slang::ast::Expression &item);
 
+  /// How to lower a `unique` or `unique0` case statement.
+  struct ParallelCasePlan {
+    /// Lower the statement as independent conditionals instead of a priority
+    /// chain.
+    bool parallel = false;
+    /// Do not generate the default: the items of a plain `case` match every
+    /// two-valued value, as in the general lowering.
+    bool skipDefault = false;
+    /// The variables that every path through the statement assigns. They are
+    /// assigned a placeholder value before the conditionals, such that they
+    /// remain assigned on every path.
+    SmallVector<const slang::ast::Expression *, 2> placeholders;
+  };
+
+  /// Decide how to lower a case statement. See `UniqueCase.cpp`. The result
+  /// is valid until the next call.
+  const ParallelCasePlan &
+  planParallelCase(const slang::ast::CaseStatement &stmt);
+
+  /// Check whether the constant items of a plain case statement cover every
+  /// two-state value of the case expression.
+  bool isTwoStateExhaustiveCase(const slang::ast::CaseStatement &stmt);
+
+  /// Check whether a case statement has a `full_case` attribute.
+  bool hasFullCaseAttribute(const slang::ast::CaseStatement &stmt);
+
   /// Convert the inside/set-membership expression.
   Value convertInsideCheck(Value insideLhs, Location loc,
                            const slang::ast::Expression &expr);
@@ -717,6 +743,10 @@ struct Context {
   /// A listener called for every variable or net being assigned. This can be
   /// used to collect all variables assigned in a task scope.
   std::function<void(mlir::Operation *)> variableAssignCallback;
+
+  /// The lowering decisions made for case statements so far.
+  DenseMap<const slang::ast::CaseStatement *, ParallelCasePlan>
+      parallelCasePlans;
 
   /// Whether we are currently converting expressions inside a timing control,
   /// such as `@(posedge clk)`. This is used by the implicit event control
