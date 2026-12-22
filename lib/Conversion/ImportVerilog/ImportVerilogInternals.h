@@ -581,9 +581,34 @@ struct Context {
   /// DPI-C export directives keyed by the SystemVerilog subroutine they expose.
   DenseMap<const slang::ast::SubroutineSymbol *, std::string> dpiExportCNames;
 
-  /// Whether calling a subroutine may have side effects, for the subroutines
-  /// that have been analyzed so far. See `mayHaveSideEffects`.
-  DenseMap<const slang::ast::SubroutineSymbol *, bool> subroutineSideEffects;
+  /// The state of the side-effect analysis of a subroutine. See
+  /// `mayHaveSideEffects`.
+  struct SubroutineSideEffects {
+    /// Whether calling the subroutine may have side effects.
+    bool mayHaveSideEffects = false;
+    /// Whether the result is final. A result that is not final is a
+    /// provisional "no side effects" of a subroutine that is still being
+    /// analyzed, or that calls such a subroutine (recursion).
+    bool final = false;
+    /// For a result that is not final, the lowest position in
+    /// `sideEffectAnalysisStack` of a subroutine that it depends on.
+    unsigned dependsOn = 0;
+  };
+
+  /// The side-effect analysis of the subroutines seen so far.
+  DenseMap<const slang::ast::SubroutineSymbol *, SubroutineSideEffects>
+      subroutineSideEffects;
+  /// The subroutines whose side-effect analysis is in progress, outermost
+  /// first.
+  SmallVector<const slang::ast::SubroutineSymbol *> sideEffectAnalysisStack;
+  /// Subroutines with a provisional "no side effects" result that depends on
+  /// a subroutine still on `sideEffectAnalysisStack`, in the order in which
+  /// they were analyzed.
+  SmallVector<const slang::ast::SubroutineSymbol *>
+      provisionalSideEffectResults;
+  /// The lowest position in `sideEffectAnalysisStack` that the subroutine
+  /// currently being analyzed depends on.
+  unsigned sideEffectDependsOn = 0;
 
   /// Helper functions generated for the enum built-in methods, keyed by the
   /// canonical enum type and the method they implement.

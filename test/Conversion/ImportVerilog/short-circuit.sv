@@ -57,6 +57,63 @@ function automatic bit OutputArg(int v, output int o);
   return 1;
 endfunction
 
+// Mutual recursion: `MutualA` prints and calls `MutualB`, which calls
+// `MutualA`. `MutualB` is analyzed while `MutualA` is still provisionally free
+// of side effects, and must not keep that result.
+function automatic int MutualA(int d);
+  if (d > 0)
+    void'(MutualB(d - 1));
+  $display("MutualA %0d", d);
+  return 1;
+endfunction
+
+function automatic int MutualB(int d);
+  if (d > 0)
+    return MutualA(d - 1);
+  return 1;
+endfunction
+
+// Mutual recursion without side effects.
+function automatic int PureMutualA(int d);
+  if (d > 0)
+    return PureMutualB(d - 1) + 1;
+  return 0;
+endfunction
+
+function automatic int PureMutualB(int d);
+  if (d > 0)
+    return PureMutualA(d - 1);
+  return 0;
+endfunction
+
+// Statements and built-in methods with side effects.
+function automatic bit Asserts(int v);
+  assert (v > 0);
+  return 1;
+endfunction
+
+int queue[$];
+function automatic bit PushesQueue(int v);
+  queue.push_back(v);
+  return 1;
+endfunction
+
+string str;
+function automatic bit PutsChar(int v);
+  str.putc(0, "a");
+  return 1;
+endfunction
+
+function automatic bit ClosesFile(int v);
+  $fclose(v);
+  return 1;
+endfunction
+
+// Built-in functions and methods without side effects.
+function automatic bit PureBuiltins(int v);
+  return $clog2(v) + str.len() + queue.size() > 3;
+endfunction
+
 // CHECK-LABEL: func.func private @LogicalAndCall(
 // CHECK-SAME: %arg0: !moore.i1, %arg1: !moore.i32
 function automatic bit LogicalAndCall(bit a, int b);
@@ -180,6 +237,18 @@ function automatic bit ImpureCallees(bit a, int b);
   // CHECK: moore.builtin.urandom
   // CHECK: moore.conditional
   // CHECK: call @Checks(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @MutualA(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @MutualB(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @Asserts(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @PushesQueue(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @PutsChar(%arg1)
+  // CHECK: moore.conditional
+  // CHECK: call @ClosesFile(%arg1)
   // CHECK: return
   bit r;
   int o;
@@ -189,6 +258,12 @@ function automatic bit ImpureCallees(bit a, int b);
   r = a && OutputArg(b, o);
   r = a && ($urandom() > b);
   r = a && Checks(b);
+  r = a && MutualA(b);
+  r = a && MutualB(b);
+  r = a && Asserts(b);
+  r = a && PushesQueue(b);
+  r = a && PutsChar(b);
+  r = a && ClosesFile(b);
   return r;
 endfunction
 
@@ -203,12 +278,21 @@ function automatic bit NoSideEffects(bit a, int b, bit c);
   // CHECK: moore.or %arg0, [[CALL]] : i1
   // CHECK: [[CALL:%.+]] = {{(func\.)?}}call @Recursive(%arg1)
   // CHECK: moore.and %arg0, [[CALL]] : i1
+  // CHECK: [[CALL:%.+]] = {{(func\.)?}}call @PureMutualB(%arg1)
+  // CHECK: moore.and %arg0, {{%.+}} : i1
+  // CHECK: [[CALL:%.+]] = {{(func\.)?}}call @PureMutualA(%arg1)
+  // CHECK: moore.and %arg0, {{%.+}} : i1
+  // CHECK: [[CALL:%.+]] = {{(func\.)?}}call @PureBuiltins(%arg1)
+  // CHECK: moore.and %arg0, [[CALL]] : i1
   // CHECK: moore.and %arg0, %arg2 : i1
   // CHECK: return
   bit r;
   r = a && Pure(b);
   r = a || CallsPure(b);
   r = a && Recursive(b);
+  r = a && PureMutualB(b);
+  r = a && PureMutualA(b);
+  r = a && PureBuiltins(b);
   r = a && c;
   // Only the left-hand side has side effects.
   r = Effect(b) && c;

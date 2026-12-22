@@ -245,13 +245,136 @@ static void ensureDescendingOrder(RangeT &range, const slang::ast::Type &type) {
     std::reverse(std::begin(range), std::end(range));
 }
 
+/// Check whether calling a built-in system subroutine or method is free of side
+/// effects: it neither prints, nor writes to its arguments or the object it is
+/// called on, nor advances some hidden state (random generators, files). The
+/// list is explicit, such that system subroutines not listed here, including
+/// user-defined ones, count as having side effects.
+static bool isPureSystemSubroutine(const slang::ast::SystemSubroutine &callee) {
+  if (callee.kind != slang::ast::SubroutineKind::Function ||
+      callee.hasOutputArgs)
+    return false;
+  using slang::parsing::KnownSystemName;
+  switch (callee.knownNameId) {
+  // Conversion functions (§20.5).
+  case KnownSystemName::Signed:
+  case KnownSystemName::Unsigned:
+  case KnownSystemName::Rtoi:
+  case KnownSystemName::Itor:
+  case KnownSystemName::RealToBits:
+  case KnownSystemName::BitsToReal:
+  case KnownSystemName::ShortrealToBits:
+  case KnownSystemName::BitsToShortreal:
+  // Data query and array query functions (§20.6, §20.7).
+  case KnownSystemName::Bits:
+  case KnownSystemName::Typename:
+  case KnownSystemName::IsUnbounded:
+  case KnownSystemName::Low:
+  case KnownSystemName::High:
+  case KnownSystemName::Left:
+  case KnownSystemName::Right:
+  case KnownSystemName::Size:
+  case KnownSystemName::Increment:
+  case KnownSystemName::Dimensions:
+  case KnownSystemName::UnpackedDimensions:
+  // Math functions (§20.8) and bit vector functions (§20.9).
+  case KnownSystemName::Clog2:
+  case KnownSystemName::CountBits:
+  case KnownSystemName::CountOnes:
+  case KnownSystemName::OneHot:
+  case KnownSystemName::OneHot0:
+  case KnownSystemName::IsUnknown:
+  case KnownSystemName::Ln:
+  case KnownSystemName::Log10:
+  case KnownSystemName::Exp:
+  case KnownSystemName::Sqrt:
+  case KnownSystemName::Floor:
+  case KnownSystemName::Ceil:
+  case KnownSystemName::Sin:
+  case KnownSystemName::Cos:
+  case KnownSystemName::Tan:
+  case KnownSystemName::Asin:
+  case KnownSystemName::Acos:
+  case KnownSystemName::Atan:
+  case KnownSystemName::Sinh:
+  case KnownSystemName::Cosh:
+  case KnownSystemName::Tanh:
+  case KnownSystemName::Asinh:
+  case KnownSystemName::Acosh:
+  case KnownSystemName::Atanh:
+  case KnownSystemName::Pow:
+  case KnownSystemName::Atan2:
+  case KnownSystemName::Hypot:
+  // Functions that only read the simulation state.
+  case KnownSystemName::Time:
+  case KnownSystemName::STime:
+  case KnownSystemName::RealTime:
+  case KnownSystemName::Sampled:
+  case KnownSystemName::Past:
+  case KnownSystemName::Rose:
+  case KnownSystemName::Fell:
+  case KnownSystemName::Stable:
+  case KnownSystemName::Changed:
+  case KnownSystemName::TestPlusArgs:
+  case KnownSystemName::SFormatF:
+  case KnownSystemName::PSPrintF:
+  case KnownSystemName::Triggered:
+  case KnownSystemName::Matched:
+  // Array methods that do not modify the array (§7.12). The traversal
+  // methods of associative arrays (`first`, `next`, ...) write to their
+  // argument and are excluded by `hasOutputArgs` above.
+  case KnownSystemName::ArraySize:
+  case KnownSystemName::Num:
+  case KnownSystemName::Exists:
+  case KnownSystemName::Index:
+  case KnownSystemName::Map:
+  case KnownSystemName::Or:
+  case KnownSystemName::And:
+  case KnownSystemName::XOr:
+  case KnownSystemName::Sum:
+  case KnownSystemName::Product:
+  case KnownSystemName::Find:
+  case KnownSystemName::FindIndex:
+  case KnownSystemName::FindFirst:
+  case KnownSystemName::FindFirstIndex:
+  case KnownSystemName::FindLast:
+  case KnownSystemName::FindLastIndex:
+  case KnownSystemName::Min:
+  case KnownSystemName::Max:
+  case KnownSystemName::Unique:
+  case KnownSystemName::UniqueIndex:
+  // Enumeration methods (§6.19.5).
+  case KnownSystemName::First:
+  case KnownSystemName::Last:
+  case KnownSystemName::Next:
+  case KnownSystemName::Prev:
+  case KnownSystemName::Name:
+  // String methods that do not modify the string (§6.16).
+  case KnownSystemName::Len:
+  case KnownSystemName::Getc:
+  case KnownSystemName::ToUpper:
+  case KnownSystemName::ToLower:
+  case KnownSystemName::Compare:
+  case KnownSystemName::ICompare:
+  case KnownSystemName::Substr:
+  case KnownSystemName::AToI:
+  case KnownSystemName::AToHex:
+  case KnownSystemName::AToOct:
+  case KnownSystemName::AToBin:
+  case KnownSystemName::AToReal:
+    return true;
+  default:
+    return false;
+  }
+}
+
 namespace {
 /// A visitor that determines whether evaluating an expression or executing the
 /// body of a subroutine may have an effect besides producing a value: writes to
 /// variables that outlive the evaluation, calls of subroutines that have such
-/// effects themselves, and calls of system subroutines that print, write to
-/// their arguments, or advance some hidden state. Slang treats the latter as
-/// tasks, except for the severity tasks and a few functions listed by name.
+/// effects themselves, calls of system subroutines other than the pure ones
+/// listed in `isPureSystemSubroutine`, and statements other than assignments
+/// and control flow, such as assertions and event triggers.
 struct SideEffectVisitor
     : public slang::ast::ASTVisitor<SideEffectVisitor,
                                     slang::ast::VisitFlags::Statements |
@@ -292,6 +415,40 @@ struct SideEffectVisitor
     return false;
   }
 
+  /// Statements: only assignments, calls, and control flow within the
+  /// subroutine are inspected further. Everything else (assertions, event
+  /// triggers, `disable`, timing controls, procedural `assign`/`force`,
+  /// `randcase`, ...) counts as a side effect.
+  template <typename T>
+  std::enable_if_t<std::is_base_of_v<slang::ast::Statement, T>>
+  handle(const T &stmt) {
+    using slang::ast::StatementKind;
+    switch (stmt.kind) {
+    case StatementKind::Empty:
+    case StatementKind::List:
+    case StatementKind::Block:
+    case StatementKind::ExpressionStatement:
+    case StatementKind::VariableDeclaration:
+    case StatementKind::Return:
+    case StatementKind::Continue:
+    case StatementKind::Break:
+    case StatementKind::Conditional:
+    case StatementKind::Case:
+    case StatementKind::PatternCase:
+    case StatementKind::ForLoop:
+    case StatementKind::RepeatLoop:
+    case StatementKind::ForeachLoop:
+    case StatementKind::WhileLoop:
+    case StatementKind::DoWhileLoop:
+    case StatementKind::ForeverLoop:
+      this->visitDefault(stmt);
+      break;
+    default:
+      found = true;
+      break;
+    }
+  }
+
   void handle(const slang::ast::AssignmentExpression &expr) {
     if (!isLocalLvalue(expr.left()))
       found = true;
@@ -307,6 +464,9 @@ struct SideEffectVisitor
       visitDefault(expr);
   }
 
+  /// Creating an object runs its constructor.
+  void handle(const slang::ast::NewClassExpression &expr) { found = true; }
+
   void handle(const slang::ast::CallExpression &expr) {
     if (!expr.isSystemCall()) {
       const auto *callee =
@@ -320,16 +480,7 @@ struct SideEffectVisitor
     const auto &callee =
         *std::get<slang::ast::CallExpression::SystemCallInfo>(expr.subroutine)
              .subroutine;
-    auto name = StringRef(callee.name);
-    if (callee.kind == slang::ast::SubroutineKind::Task ||
-        callee.hasOutputArgs || name.starts_with("$dist_") ||
-        llvm::StringSwitch<bool>(name)
-            .Cases({"$fatal", "$error", "$warning", "$info"}, true)
-            .Cases({"$random", "$urandom", "$urandom_range"}, true)
-            .Cases({"$fopen", "$fgetc", "$ungetc", "$fgets", "$fread"}, true)
-            .Cases({"$fscanf", "$sscanf", "$system", "$cast"}, true)
-            .Cases({"pop_front", "pop_back", "randomize"}, true)
-            .Default(false))
+    if (!isPureSystemSubroutine(callee))
       found = true;
     else
       visitDefault(expr);
@@ -349,13 +500,29 @@ bool Context::mayHaveSideEffects(const slang::ast::Expression &expr) {
 /// for tasks, subroutines without a body to inspect, subroutines that pass
 /// values back through their arguments, class methods, and functions whose body
 /// has side effects.
+///
+/// Recursion is handled like the strongly connected components in Tarjan's
+/// algorithm: a subroutine whose analysis is in progress provisionally has no
+/// side effects. A "no side effects" result that relied on such a provisional
+/// result is itself provisional until the analysis of the outermost subroutine
+/// it relied on completes. If that one has no side effects either, all
+/// provisional results since are final; otherwise they are discarded and
+/// recomputed when needed. A "may have side effects" result is always final.
 bool Context::mayHaveSideEffects(
     const slang::ast::SubroutineSymbol &subroutine) {
-  // Assume that a function has no side effects while its body is being
-  // visited, such that recursive calls do not add any.
-  auto [it, inserted] = subroutineSideEffects.try_emplace(&subroutine, false);
-  if (!inserted)
-    return it->second;
+  auto it = subroutineSideEffects.find(&subroutine);
+  if (it != subroutineSideEffects.end()) {
+    if (!it->second.final)
+      sideEffectDependsOn = std::min(sideEffectDependsOn, it->second.dependsOn);
+    return it->second.mayHaveSideEffects;
+  }
+
+  unsigned depth = sideEffectAnalysisStack.size();
+  unsigned numProvisional = provisionalSideEffectResults.size();
+  unsigned outerDependsOn = sideEffectDependsOn;
+  subroutineSideEffects[&subroutine] = {false, false, depth};
+  sideEffectAnalysisStack.push_back(&subroutine);
+  sideEffectDependsOn = depth;
 
   bool result = false;
   if (subroutine.subroutineKind != slang::ast::SubroutineKind::Function ||
@@ -369,8 +536,39 @@ bool Context::mayHaveSideEffects(
     subroutine.getBody().visit(visitor);
     result = visitor.found;
   }
-  subroutineSideEffects[&subroutine] = result;
-  return result;
+
+  unsigned dependsOn = sideEffectDependsOn;
+  sideEffectAnalysisStack.pop_back();
+  sideEffectDependsOn = outerDependsOn;
+
+  if (result) {
+    // Side effects found despite the provisional assumptions: final. The
+    // provisional results computed meanwhile may have relied on this
+    // subroutine having none, so discard them.
+    for (auto *sub :
+         llvm::drop_begin(provisionalSideEffectResults, numProvisional))
+      subroutineSideEffects.erase(sub);
+    provisionalSideEffectResults.truncate(numProvisional);
+    subroutineSideEffects[&subroutine] = {true, true, 0};
+    return true;
+  }
+
+  if (dependsOn >= depth) {
+    // Relied only on this subroutine being free of side effects, which it is.
+    // The provisional results computed meanwhile are final as well.
+    for (auto *sub :
+         llvm::drop_begin(provisionalSideEffectResults, numProvisional))
+      subroutineSideEffects[sub] = {false, true, 0};
+    provisionalSideEffectResults.truncate(numProvisional);
+    subroutineSideEffects[&subroutine] = {false, true, 0};
+    return false;
+  }
+
+  // Relied on a subroutine further out whose analysis is still in progress.
+  subroutineSideEffects[&subroutine] = {false, false, dependsOn};
+  provisionalSideEffectResults.push_back(&subroutine);
+  sideEffectDependsOn = std::min(sideEffectDependsOn, dependsOn);
+  return false;
 }
 
 namespace {

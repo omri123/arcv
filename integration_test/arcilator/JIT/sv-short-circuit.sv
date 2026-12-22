@@ -11,6 +11,17 @@ module top;
     return v;
   endfunction
 
+  // Mutual recursion: `mb` has side effects because it calls `ma`.
+  function automatic int ma(int d);
+    if (d > 0) void'(mb(d - 1));
+    $display("  ma(%0d)", d);
+    return 1;
+  endfunction
+  function automatic int mb(int d);
+    if (d > 0) return ma(d - 1);
+    return 1;
+  endfunction
+
   initial begin
     automatic int n = 0;
     automatic int z = 0;
@@ -91,5 +102,20 @@ module top;
     while (n < 13 && hit(n) < 100)
       n++;
     $display("while n=%0d", n);
+
+    // CHECK-NEXT: 0 && ma = 0
+    l = z && ma(z + 1);
+    $display("0 && ma = %b", l);
+    // CHECK-NEXT: 0 && mb = 0
+    l = z && mb(z + 3);
+    $display("0 && mb = %b", l);
+    // CHECK-NEXT: 1 || mb = 1
+    l = (z + 1) || mb(z + 3);
+    $display("1 || mb = %b", l);
+    // CHECK-NEXT:   ma(0)
+    // CHECK-NEXT:   ma(2)
+    // CHECK-NEXT: 1 && mb = 1
+    l = (z + 1) && mb(z + 3);
+    $display("1 && mb = %b", l);
   end
 endmodule
