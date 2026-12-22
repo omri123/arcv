@@ -252,6 +252,7 @@ struct ModuleLowering {
   unsigned getStateInputPhases(Value value, unsigned clockRank);
   ArrayRef<unsigned> getDerivedClockRanks();
   bool needsOldContentsRead(MemoryReadPortOp op, unsigned clockRank);
+  static CoroutineInstanceOp getSignalWriter(llhd::ProbeOp op);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -953,6 +954,32 @@ unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
   return rank;
 }
 
+/// If the signal probed by `op` is only assigned results of one coroutine
+/// instance, with enables that are results of the same instance, return that
+/// instance. The signal then only changes when the coroutine runs.
+CoroutineInstanceOp ModuleLowering::getSignalWriter(llhd::ProbeOp op) {
+  auto signalOp = op.getSignal().getDefiningOp<llhd::SignalOp>();
+  if (!signalOp)
+    return {};
+  CoroutineInstanceOp writer;
+  auto isWriterResult = [&](Value value) {
+    auto instOp = value.getDefiningOp<CoroutineInstanceOp>();
+    if (!instOp || (writer && instOp != writer))
+      return false;
+    writer = instOp;
+    return true;
+  };
+  for (auto *user : signalOp->getUsers()) {
+    if (isa<llhd::ProbeOp>(user))
+      continue;
+    auto assignOp = dyn_cast<llhd::AssignOp>(user);
+    if (!assignOp || !isWriterResult(assignOp.getValue()))
+      return {};
+    if (assignOp.getEnable() && !isWriterResult(assignOp.getEnable()))
+      return {};
+  }
+  return writer;
+}
 
 /// Whether `op` is a leaf of the values a coroutine samples: an op whose result
 /// is read from storage and therefore has a distinct Old and New value.
@@ -985,10 +1012,12 @@ static bool isRecomputable(Operation *op) {
 /// elements, clocked DPI calls, coroutine results, signal probes, and the
 /// contents of a memory (with the earliest rank among its write ports; the
 /// address of a read port is an operand). Coroutine results are read in the
-/// New phase, since a coroutine can also be resumed by time; this includes the
-/// results of `reader` itself, which therefore remain a combinational loop as
-/// before. (Reading them old would be right, but exposes a lost initializer of
-/// signals replaced by process results.) Module inputs,
+/// New phase, since a coroutine can also be resumed by time. The exception are
+/// the results of `reader` itself, and probes of signals that are only assigned
+/// results of `reader`: they only change when `reader` runs, so they are read
+/// in the Old phase, the values `reader` left behind on its previous run (or
+/// the signal's initial value). In the New phase they would depend on `reader`
+/// itself, a combinational loop. Module inputs,
 /// instance outputs and initial values read the same in all phases and do not
 /// count. Returns a combination of `SamplePhase` flags.
 unsigned ModuleLowering::getSamplePhases(Value value,
@@ -1032,9 +1061,14 @@ unsigned ModuleLowering::getSamplePhases(Value value,
         clock = stateOp.getClock();
       else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
         clock = dpiOp.getClock();
-      phases = isSameClock(clock, wakeClock)
-                   ? SampleOld
-                   : leafPhase(getEarliestRank(current));
+      auto probeOp = dyn_cast<llhd::ProbeOp>(op);
+      if (op == reader.getOperation() ||
+          (probeOp && getSignalWriter(probeOp) == reader))
+        phases = SampleOld; // only changes when `reader` runs
+      else
+        phases = isSameClock(clock, wakeClock)
+                     ? SampleOld
+                     : leafPhase(getEarliestRank(current));
     } else {
       for (auto operand : getOperands(current))
         phases |= samplePhases.lookup({operand, reader});
@@ -2489,6 +2523,20 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
       return {};
     return StateReadOp::create(module.getBuilder(phase), result.getLoc(),
                                state);
+  }
+
+  // The Old value of a signal that only the coroutine being lowered assigns is
+  // the contents of its storage before that coroutine runs. Its assigns depend
+  // on the coroutine's New results and therefore cannot have been lowered yet.
+  if (phase == Phase::Old) {
+    if (auto writer = ModuleLowering::getSignalWriter(op);
+        writer && module.opsSeen.contains({writer, Phase::New}) &&
+        !module.loweredOps.contains({writer, Phase::New})) {
+      if (initial || !state)
+        return {};
+      return StateReadOp::create(module.getBuilder(phase), result.getLoc(),
+                                 state);
+    }
   }
 
   if (initial) {

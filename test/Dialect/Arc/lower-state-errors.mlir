@@ -27,3 +27,18 @@ hw.module @LocalSignalInTriggered(in %clock: i1) {
     %signal = llhd.sig %zero : <i8>
   }
 }
+
+// -----
+
+arc.coroutine.define @SensitiveCoroutine(%arg: i42) -> (i42, i1, i64) {
+  %true = hw.constant 1 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %arg, %true, %never : i42, i1, i64
+}
+
+// A coroutine that is sensitive to its own result reads it in the New phase.
+hw.module @CoroutineSensitiveToOwnResult() {
+  // expected-error @below {{'arc.coroutine.instance' op is on a combinational loop}}
+  // expected-remark @below {{computing new phase here}}
+  %0 = arc.coroutine.instance @SensitiveCoroutine(%0) sensitive [true] : (i42) -> i42
+}

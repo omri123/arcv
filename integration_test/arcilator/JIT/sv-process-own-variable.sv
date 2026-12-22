@@ -1,0 +1,44 @@
+// RUN: circt-verilog %s --top=top | arcilator --run --jit-entry=top_main | FileCheck --match-full-lines %s
+// REQUIRES: slang
+// REQUIRES: arcilator-jit
+
+// A process reads variables it assigns itself: it sees the declaration
+// initializer before its first assignment, and its own earlier assignments
+// later. A clock generator that inverts its own output drives a second process.
+// Struct members take their default values. The expected output is the output
+// of the same module in Verilator 5.054.
+
+module top;
+  typedef struct { bit [3:0] lo = 4'h5; bit [3:0] hi; } s_t;
+  int a = 12, b = 7, c, d;
+  bit clk = 0;
+  int n = 0;
+  s_t s;
+
+  initial repeat (7) #5 clk = ~clk;
+
+  always @(posedge clk) begin
+    n = n + 2;
+    $display("posedge n=%0d", n);
+  end
+
+  initial begin
+    a++;
+    // CHECK: a=13
+    $display("a=%0d", a);
+    c = b;
+    b = 3;
+    d = b + c;
+    // CHECK-NEXT: b=3 c=7 d=10
+    $display("b=%0d c=%0d d=%0d", b, c, d);
+    s.hi = 4'ha;
+    // CHECK-NEXT: s=a 5
+    $display("s=%h %h", s.hi, s.lo);
+    // CHECK-NEXT: posedge n=2
+    // CHECK-NEXT: posedge n=4
+    // CHECK-NEXT: posedge n=6
+    // CHECK-NEXT: end n=6 clk=0
+    // CHECK-NEXT: posedge n=8
+    #32 $display("end n=%0d clk=%0d", n, clk);
+  end
+endmodule

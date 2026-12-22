@@ -1628,6 +1628,53 @@ hw.module @StateOnDerivedClockAsyncReset(in %clock: !seq.clock, in %a: i42, in %
   hw.output %q : i42
 }
 
+arc.coroutine.define @SelfEnCoroutine(%arg: i42) -> (i42, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %arg, %true, %false, %never : i42, i1, i1, i64
+}
+
+// A coroutine reads its own results in the Old phase: they only change when it
+// runs, so it sees the values it yielded on its previous run. This corresponds
+// to a process reading a variable it assigns, like `initial a++`.
+// CHECK-LABEL: arc.model @CoroutineReadsOwnResult
+hw.module @CoroutineReadsOwnResult(out o: i42) {
+  %c1_i42 = hw.constant 1 : i42
+  // CHECK:      [[OLD:%.+]] = arc.state_read [[RESULT:%.+]] : <i42>
+  // CHECK-NEXT: [[ARG:%.+]] = comb.add [[OLD]], %c1_i42
+  // CHECK:      arc.coroutine.call @DummyCoroutine({{%.+}}, {{%.+}}, [[ARG]])
+  // CHECK:      arc.state_write [[RESULT]] = %results#0
+  %0 = arc.coroutine.instance @DummyCoroutine(%1) sensitive [false] : (i42) -> i42
+  %1 = comb.add %0, %c1_i42 : i42
+  hw.output %0 : i42
+}
+
+// A coroutine reads a signal that only it assigns in the Old phase: the
+// contents of the signal's storage before the coroutine runs, its initial value
+// on the first run. Another coroutine reads the signal in the New phase. This
+// corresponds to `int a = 12; initial a++;` read by `always @* $display(a)`.
+// CHECK-LABEL: arc.model @CoroutineReadsOwnSignal
+hw.module @CoroutineReadsOwnSignal(out o: i42) {
+  %c12_i42 = hw.constant 12 : i42
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      arc.initial {
+  // CHECK:        arc.state_write [[S]] = %c12_i42
+  // CHECK:      [[OLD:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK:      arc.coroutine.call @SelfEnCoroutine({{%.+}}, {{%.+}}, [[OLD]])
+  // CHECK:      scf.if
+  // CHECK-NEXT:   arc.state_write [[S]] = {{%.+}} : <i42>
+  // CHECK:      [[NEW:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK:      arc.coroutine.call @DummyCoroutine({{%.+}}, {{%.+}}, [[NEW]])
+  %s = llhd.sig name "s" %c12_i42 : <i42>
+  %p = llhd.prb %s : i42
+  %r:2 = arc.coroutine.instance @SelfEnCoroutine(%p) sensitive [false] : (i42) -> (i42, i1)
+  llhd.assign %s, %r#0 if %r#1 : i42
+  %q = llhd.prb %s : i42
+  %o = arc.coroutine.instance @DummyCoroutine(%q) sensitive [false] : (i42) -> i42
+  hw.output %o : i42
+}
+
 // The edge detector of a clock that may start nonzero starts at the clock's
 // initial value if every such clock of the module is simple (a single source
 // with its static initial value, through inversions and bit selections) and

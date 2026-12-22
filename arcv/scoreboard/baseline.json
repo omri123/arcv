@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd; slang version 11.0.385+44dc55f99",
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100; slang version 11.0.385+44dc55f99",
    "verilator": "Verilator 5.054 2026-11-01 rev v5.054"
   }
  },
@@ -41,7 +41,7 @@
      "vtor_elab": 9
     },
     "11": {
-     "arc_build": 59,
+     "arc_build": 73,
      "cv": 79,
      "tests": 85,
      "vtor_elab": 81
@@ -137,7 +137,7 @@
      "vtor_elab": 68
     },
     "7": {
-     "arc_build": 36,
+     "arc_build": 41,
      "cv": 73,
      "tests": 102,
      "vtor_elab": 100
@@ -149,7 +149,7 @@
      "vtor_elab": 44
     },
     "9": {
-     "arc_build": 18,
+     "arc_build": 20,
      "cv": 25,
      "tests": 45,
      "vtor_elab": 41
@@ -166,8 +166,8 @@
     "vtor_elab_unsupported": 1
    },
    "simulation": {
-    "arc_build": 97,
-    "arc_sim": 78,
+    "arc_build": 110,
+    "arc_sim": 91,
     "arc_sim_unchecked": 18,
     "arc_sim_wrong": 0,
     "cv": 181,
@@ -177,7 +177,7 @@
     "vtor_sim_wrong": 1
    },
    "total": {
-    "arc_build": 355,
+    "arc_build": 376,
     "cv": 494,
     "tests": 668,
     "vtor_elab": 613
@@ -526,7 +526,7 @@
   },
   "probe/t10_sva_tb": {
    "errors": {
-    "arc_sim": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_sim": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
    },
    "feature": "concurrent assertion firing in simulation",
    "kind": "tb",
@@ -810,13 +810,10 @@
   "sv-tests/chapter-11/11.3.6--assign_in_exp-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -826,12 +823,9 @@
   "sv-tests/chapter-11/11.3.6--assign_in_exp.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -878,13 +872,10 @@
   "sv-tests/chapter-11/11.3.6--assign_in_expression-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -894,12 +885,9 @@
   "sv-tests/chapter-11/11.3.6--assign_in_expression.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -908,13 +896,10 @@
   "sv-tests/chapter-11/11.3.6--assignment_in_expression-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -924,12 +909,9 @@
   "sv-tests/chapter-11/11.3.6--assignment_in_expression.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -938,13 +920,10 @@
   "sv-tests/chapter-11/11.3.6--two_assign_in_expr-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -954,12 +933,9 @@
   "sv-tests/chapter-11/11.3.6--two_assign_in_expr.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -1376,13 +1352,10 @@
   "sv-tests/chapter-11/11.4.2--unary_op_dec-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -1392,12 +1365,9 @@
   "sv-tests/chapter-11/11.4.2--unary_op_dec.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -1406,13 +1376,10 @@
   "sv-tests/chapter-11/11.4.2--unary_op_inc-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -1422,12 +1389,9 @@
   "sv-tests/chapter-11/11.4.2--unary_op_inc.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -1548,13 +1512,10 @@
   "sv-tests/chapter-11/11.5.2--array_addressing-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -1575,13 +1536,10 @@
   "sv-tests/chapter-11/11.5.2--multi_dim_array_addressing-sim.sv": {
    "category": "should-pass",
    "chapter": "11",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -5512,7 +5470,7 @@
    "category": "should-pass",
    "chapter": "21",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_build": "error: failed to legalize operation 'sim.sv.readmem' that was explicitly marked illegal: %6 = \"sim.sv.readmem\"(%3, %0) <{dimDescending = array<i1: true>, dimLows = array<i64: 0>, isBinary = true, oper"
    },
    "simulation": false,
    "stages": {
@@ -5526,7 +5484,7 @@
    "category": "should-pass",
    "chapter": "21",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_build": "error: failed to legalize operation 'sim.sv.readmem' that was explicitly marked illegal: %6 = \"sim.sv.readmem\"(%3, %0) <{dimDescending = array<i1: true>, dimLows = array<i64: 0>, isBinary = false, ope"
    },
    "simulation": false,
    "stages": {
@@ -8775,13 +8733,10 @@
   "sv-tests/chapter-7/arrays/multidimensional/copy.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -8802,13 +8757,10 @@
   "sv-tests/chapter-7/arrays/multidimensional/subarrays.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -9306,13 +9258,10 @@
   "sv-tests/chapter-7/arrays/unpacked/unpacked_multidim_array.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -9349,13 +9298,10 @@
   "sv-tests/chapter-7/memories/read-write.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -9714,13 +9660,10 @@
   "sv-tests/chapter-7/structures/unpacked/default-value.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass",
     "vtor_elab": "pass",
     "vtor_sim": "pass"
@@ -10525,12 +10468,9 @@
   "sv-tests/chapter-9/9.2.2.1--always.sv": {
    "category": "should-pass",
    "chapter": "9",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },
@@ -10774,12 +10714,9 @@
   "sv-tests/chapter-9/9.4.2--event_control_edge.sv": {
    "category": "should-pass",
    "chapter": "9",
-   "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass",
     "vtor_elab": "pass"
    },

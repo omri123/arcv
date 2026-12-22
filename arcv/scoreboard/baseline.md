@@ -1,7 +1,7 @@
 # Scoreboard
 
-- arcilator: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd
-- circt-verilog: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 60fac9efd; slang version 11.0.385+44dc55f99
+- arcilator: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100
+- circt-verilog: LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 5f5fc4100; slang version 11.0.385+44dc55f99
 - verilator: Verilator 5.054 2026-11-01 rev v5.054
 - sv-tests: 422e7fbba6c62a91334ca7558b18a4bbb8e93ff5
 - per-step timeout: 60.0 s
@@ -14,11 +14,11 @@
 |---|---:|---:|---:|---:|
 | 5 lexical conventions | 45 | 44 | 44 | 43 |
 | 6 data types | 71 | 68 | 57 | 56 |
-| 7 aggregate data types | 102 | 100 | 73 | 36 |
+| 7 aggregate data types | 102 | 100 | 73 | 41 |
 | 8 classes | 44 | 44 | 30 | 10 |
-| 9 processes | 45 | 41 | 25 | 18 |
+| 9 processes | 45 | 41 | 25 | 20 |
 | 10 assignments | 9 | 9 | 7 | 7 |
-| 11 operators and expressions | 85 | 81 | 79 | 59 |
+| 11 operators and expressions | 85 | 81 | 79 | 73 |
 | 12 procedural statements | 27 | 22 | 21 | 18 |
 | 13 tasks and functions | 13 | 13 | 12 | 8 |
 | 14 clocking blocks | 4 | 4 | 4 | 4 |
@@ -32,7 +32,7 @@
 | 24 programs | 1 | 1 | 1 | 1 |
 | 25 interfaces | 1 | 1 | 1 | 1 |
 | 26 packages | 2 | 2 | 2 | 2 |
-| **total** | 668 | 613 (92%) | 494 (74%) | 355 (53%) |
+| **total** | 668 | 613 (92%) | 494 (74%) | 376 (56%) |
 
 Simulation tests (should-pass tests of type `simulation`). A run **passes** if it exits with code 0 and every `:assert:` line it prints is true (the criterion of sv-tests); it is **unchecked** if it exits with code 0 without printing any `:assert:` line, and has a **wrong result** if it exits with code 0 and an `:assert:` is false:
 
@@ -43,8 +43,8 @@ Simulation tests (should-pass tests of type `simulation`). A run **passes** if i
 | Verilator: runs, unchecked (no assert) | 56 |
 | Verilator: wrong result (false assert) | 1 |
 | circt-verilog lowers | 181 |
-| arcilator compiles | 97 |
-| arcilator: passes (all asserts true) | 78 |
+| arcilator compiles | 110 |
+| arcilator: passes (all asserts true) | 91 |
 | arcilator: runs, unchecked (no assert) | 18 |
 | arcilator: wrong result (false assert) | 0 |
 
