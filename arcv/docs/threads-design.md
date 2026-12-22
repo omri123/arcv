@@ -409,7 +409,7 @@ at 16 threads. Per-program speedups are within ±2% of the geometric mean for ar
   much less from being split, and that, not synchronisation, is most of the 4-thread gap.
 - On the two-core design the cut between the cores costs nothing (0.0% replicated): two threads
   give 2.12×, more than Verilator's 1.74×. Beyond that the same limits as on one core apply
-  (measured partition times at 4 threads: 2.5 to 3.3 s for equal weights).
+  (measured partition times at 4 threads: 2.5 to 3.4 s for equal weights).
 - Both simulators lose when the threads span two L3 groups on the single-core design (16
   threads); on the two-core design 16 threads still gain a little over 8.
 
@@ -455,7 +455,19 @@ correction and does not converge reliably; it shows how much balance is worth.
 
 ### 6.4 Laptop (8 cores, WSL2), indicative
 
-LAPTOP-TABLE
+Same builds and protocol on an 8-core laptop under WSL2 (threads on distinct physical cores; 8
+threads use all of them), inside a reserved measurement slot. Spread between repetitions is up to
+107%, so these only confirm the direction.
+
+| kHz | arcilator 1 / 2 / 4 / 8 threads | vs. 1 thread | Verilator 1 / 2 / 4 / 8 | vs. 1 thread |
+|---|---|---|---|---|
+| BOOM mega | 13.09 / 24.58 / 39.70 / 34.70 | 1.88× / 3.03× / 2.65× | 10.85 / 25.03 / 69.06 / 67.93 | 2.31× / 6.37× / 6.26× |
+| BOOM mega, two cores | 6.73 / 13.27 / 17.81 / 14.77 | 1.97× / 2.65× / 2.19× | 4.69 / 7.71 / 19.34 / 26.92 | 1.64× / 4.13× / 5.74× |
+| BOOM small | 63.83 / 126.30 / 135.21 / 142.28 | 1.98× / 2.12× / 2.23× | 135.38 / 156.84 / 210.81 / 192.78 | 1.16× / 1.56× / 1.42× |
+| Rocket small | 569.97 / 620.21 / 743.89 | 1.09× / 1.31× | 769.19 / 777.04 / 711.10 | 1.01× / 0.92× |
+
+What should be re-measured on a quiet machine when the design changes: every number in §6.1–6.3;
+on the laptop only differences of 2× or more are meaningful.
 
 ## 7. Recommended architecture and what it requires
 
