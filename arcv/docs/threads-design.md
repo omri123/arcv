@@ -295,7 +295,14 @@ built-in greedy assignment on the largest block.
 | | 4 | 2.8% | 1.07 | 7,868 (10.4 KB) | 13.3% | 1.13 |
 | | 8 | 6.9% | 1.18 | 19,917 (26.9 KB) | 23.0% | 1.24 |
 | | 16 | 11.6% | 1.43 | 27,264 (36.5 KB) | | |
+| BOOM mega, two cores (not simulated) | 2 | 0.0% | 1.00 | | | |
+| | 4 | 0.9% | 1.03 | | 7.6% | 1.08 |
+| | 8 | 3.1% | 1.08 | | | |
+| | 16 | 6.9% | 1.19 | | | |
 
+- On the dual-core design (982,242 weight units, 33,846 units) the partitioner finds the cut
+  between the cores by itself: nothing is replicated at 2 partitions, and 16 partitions cost
+  what 8 cost on one core. Thread counts scale with design size.
 - The hypergraph partitioner replicates 3–6× less than the greedy heuristic and runs in 1–3
   seconds on BOOM mega. (Replication turned out not to be what limits speed at 4 partitions:
   §6.2.)
