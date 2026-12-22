@@ -24,6 +24,8 @@ keep merges from upstream simple:
 - `arcv/`: this directory.
   - `scoreboard/`: feature scoreboard (sv-tests and feature probes) for
     `circt-verilog` + `arcilator`, with Verilator as the reference.
+  - `tools/case-fuzz/`: differential fuzzer for the lowering of case
+    statements.
 - `.github/workflows/arcv-*.yml`: CI of the fork.
 
 Changes to CIRCT itself (ImportVerilog, the Moore, LLHD, Sim and Arc dialects,
