@@ -1,0 +1,1605 @@
+#!/usr/bin/env python3
+# Part of the arcv project, under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+"""arcv: a Verilator-compatible command line for circt-verilog + arcilator.
+
+Phase-0 spike.  Accepts a Verilator-style command line, runs `circt-verilog`
+and `arcilator`, and writes into the make directory (`--Mdir`) a model class
+`V<top>` with the shape of a Verilator model class (port members, `eval()`,
+`final()`, `VerilatedContext`), together with a `V<top>.mk` that is used the
+way Verilator's is (`make -C obj_dir -f Vtop.mk`).
+
+The generated C++ is compiled against the headers of a Verilator runtime
+(found through ARCV_VERILATOR_ROOT / VERILATOR_ROOT); nothing of that runtime
+is contained in this file.  See arcv/docs/compat-design.md.
+
+Environment:
+  ARCV_CIRCT_ROOT      CIRCT build directory (bin/circt-verilog, bin/arcilator,
+                       bin/opt, bin/llc, lib/libCIRCTArcRuntime).  Default: the
+                       `build` directory of the source tree this file is in,
+                       else the directory of `arcilator` on PATH.
+  ARCV_ARC_INCLUDE     directory holding circt/Dialect/Arc/Runtime/ArcRuntime.h
+                       (default: `include` of the source tree).
+  ARCV_ARC_LIBDIRS     colon-separated library directories for the Arc runtime
+                       and LLVMSupport (default: derived from ARCV_CIRCT_ROOT).
+  ARCV_VERILATOR_ROOT  root of the Verilator runtime to compile against
+                       (holds include/verilated.h, include/verilated.mk).
+                       Default: $VERILATOR_ROOT, else asked from `verilator`.
+  ARCV_CIRCT_VERILOG_ARGS, ARCV_ARCILATOR_ARGS
+                       extra arguments for the two tools (experiments and
+                       workarounds, e.g. ARCV_ARCILATOR_ARGS=--async-resets-as-sync).
+  ARCV_KEEP            keep intermediate files (.mlir, .ll) in the Mdir (default 1).
+"""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+
+VERSION = "arcv 0.0 (spike) Verilator-compatible driver for circt-verilog + arcilator"
+# The Verilator release whose command line and model API the spike follows,
+# and the only runtime version the generated code is written for
+# (VERILATOR_VERSION_INTEGER in the runtime's verilated_config.h).
+COMPAT_VERILATOR = "5.054"
+RUNTIME_VERSION_INTEGER = 5054000
+
+# ---------------------------------------------------------------------------
+# Diagnostics
+# ---------------------------------------------------------------------------
+
+
+def warn(msg):
+    sys.stderr.write("%Warning: arcv: " + msg + "\n")
+
+
+def die(msg, detail=None, code=1):
+    sys.stderr.write("%Error: arcv: " + msg + "\n")
+    if detail:
+        sys.stderr.write(detail if detail.endswith("\n") else detail + "\n")
+    sys.stderr.write("%Error: Exiting due to 1 error(s)\n")
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+# Verilator accepts every long option with one or two leading dashes.  The
+# tables below are keyed by the option name without leading dashes.
+#
+# IGNORED_*: options that are accepted and have no effect.  They are the
+# documented ignore list (see `arcv --help-compat` and compat-design.md): each
+# either tunes Verilator internals that do not exist here, or selects a
+# behaviour that is already the only one this back end has.
+
+IGNORED_FLAGS = {
+    # language / mode selections that are the default here
+    "sv": "SystemVerilog is always enabled",
+    "autoflush": "output is not buffered by the model",
+    # Verilator-internal checks, optimizer and reporting switches
+    "debug-check": "Verilator internal checks",
+    "fdedup": "Verilator optimizer switch",
+    "debug-partition": "Verilator internal checks",
+    "stats": "Verilator statistics file is not produced",
+    "stats-vars": "Verilator statistics file is not produced",
+    "quiet": "", "quiet-exit": "", "quiet-stats": "", "no-quiet-stats": "",
+    "skip-identical": "", "no-skip-identical": "",
+    "MMD": "", "no-MMD": "", "MP": "",
+    "decoration": "", "no-decoration": "",
+    "relative-includes": "",
+    "x-initial-edge": "state starts at zero; initial edges are not synthesized",
+    "trace-underscore": "", "trace-structs": "", "trace-params": "",
+    "no-trace-params": "",
+    "Wall": "", "Wpedantic": "", "Wno-fatal": "", "Wno-lint": "",
+    "Wno-style": "", "Wno-context": "",
+}
+
+# Ignored options that take one value.
+IGNORED_VALUED = {
+    "comp-limit-members": "", "comp-limit-blocks": "", "comp-limit-parens": "",
+    "comp-limit-syms": "",
+    "unroll-count": "", "unroll-stmts": "",
+    "output-split": "", "output-split-cfuncs": "", "output-split-ctrace": "",
+    "output-groups": "",
+    "converge-limit": "", "inline-mult": "", "if-depth": "",
+    "compiler": "", "clk": "", "decorations": "",
+    "trace-depth": "", "trace-max-array": "", "trace-max-width": "",
+    "trace-threads": "",
+    "future0": "", "future1": "",
+    "error-limit": "",
+    "reloop-limit": "", "instr-count-dpi": "",
+}
+
+IGNORED_PREFIXES = ("Wno-", "Wwarn-", "Werror-", "Wfuture-")
+
+# Verilator's optimizer switches (`-fno-<name>`, `-f<name>`), from its manual.
+# They select Verilator-internal optimizations and are accepted without effect.
+OPTIMIZER_SWITCHES = frozenset("""acyc-simp assemble bit-scan-loops bitblast case case-decoder
+case-table case-tree combine const const-before-dfg const-bit-op-tree const-eager dead-assigns
+dead-cells dead-methods decompose decompose-packed decompose-unpacked dedup dfg dfg-break-cycles
+dfg-peephole dfg-post-inline dfg-pre-inline dfg-push-down-sels dfg-scoped dfg-synthesize-all
+expand func-opt func-opt-balance-cat func-opt-split-cat gate ico-change-detect inline
+inline-cfuncs inline-funcs inline-funcs-eager inline-getters life life-post lift-expr localize
+merge-cond merge-cond-motion merge-const-pool reloop reorder slice split subst subst-const table
+var-split""".split())
+
+
+def is_optimizer_switch(name):
+    """`f<name>` / `fno-<name>` for a documented switch, or `fno-dfg-peephole-<pattern>`."""
+    if not name.startswith("f"):
+        return False
+    body = name[1:]
+    if body.startswith("no-"):
+        body = body[3:]
+    return body in OPTIMIZER_SWITCHES or body.startswith("dfg-peephole-")
+
+
+# Options that are accepted but whose Verilator behaviour is NOT provided.
+# Each use prints a warning, because the simulation can differ from Verilator's.
+LANGUAGES_OK = ("1800-2023", "1800-2023+ams")
+
+HELP_COMPAT = """\
+arcv follows the command line of Verilator {ver}.
+
+Implemented:
+  --cc  --exe  --build  --binary  --main  --lint-only  -E
+  --top-module <t> | --top <t>   --prefix <p>   --Mdir <dir>   -o <exe>
+  -I<dir>  +incdir+<dir>  -y <dir>  +libext+<ext>  -v <file>
+  -D<m>[=<v>]  +define+<m>[=<v>]  -U<m>  -G<p>=<v>   -f <file> | -F <file>
+  --timescale <u>/<p>   --trace | --trace-vcd   --threads 1   --timing
+  -CFLAGS <f>  -LDFLAGS <f>  -MAKEFLAGS <f>  -j [<n>] | --build-jobs <n>
+  --make gmake   -O0..-O3   --getenv <var>   --get-supported <feature>
+  --version  -V  --help  --help-compat
+
+Accepted and ignored (no effect, and no difference in the simulation):
+{ignored}
+  -Wno-<x>  -Wwarn-<x>  -Werror-<x>  -Wfuture-<x>  -O<letter>
+  -fno-<x>  -f<x>  for Verilator's documented optimizer switches
+  --x-assign 0|fast   --x-initial 0|fast   --language 1800-2023
+  +librescan  +notimingchecks
+
+Accepted with a warning (Verilator's behaviour is not provided):
+  --assert  --no-assert  --x-assign 1|unique  --x-initial unique
+  --language <other>  --threads <n> with n > 1
+
+Rejected when the design has delays: --no-timing, and neither --timing nor
+--no-timing (as Verilator).
+
+Every other option is rejected with "unsupported option".
+"""
+
+
+class Options:
+    def __init__(self):
+        self.mode = None  # cc | lint | preproc
+        self.exe = False
+        self.build = False
+        self.main = False
+        self.top = None
+        self.prefix = None
+        self.mdir = "obj_dir"
+        self.exe_name = None
+        self.incdirs = []
+        self.libdirs = []
+        self.libexts = []
+        self.libfiles = []
+        self.defines = []
+        self.undefines = []
+        self.params = []
+        self.timescale = None
+        self.trace = False
+        self.threads = 1
+        self.cflags = []
+        self.ldflags = []
+        self.makeflags = []
+        self.jobs = None
+        self.vfiles = []
+        self.cppfiles = []
+        self.libs = []  # .a/.o/.so given on the command line
+        self.opt_level = 3
+        self.unsupported = []
+        self.queries = []  # (kind, arg) for --getenv / --get-supported
+        self.timing = None  # True: --timing, False: --no-timing, None: not given
+        self.no_effect = []  # warnings about accepted options without effect
+
+
+VERILOG_EXT = (".v", ".sv", ".vh", ".svh", ".vp", ".svp", ".vlt", ".verilog")
+CPP_EXT = (".cpp", ".cc", ".cxx", ".c", ".C")
+LIB_EXT = (".a", ".o", ".so")
+
+
+def read_argfile(path, relative_to=None):
+    """Read a Verilator -f/-F file: whitespace-separated arguments, // and #
+    comments, nested files handled by the caller through re-parsing."""
+    if relative_to and not os.path.isabs(path):
+        path = os.path.join(relative_to, path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError as e:
+        die(f"cannot read argument file '{path}': {e.strerror}")
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    out = []
+    for line in text.splitlines():
+        line = re.sub(r"(^|\s)(//|#).*$", "", line)
+        try:
+            out += shlex.split(line)
+        except ValueError:
+            out += line.split()
+    return out, os.path.dirname(os.path.abspath(path))
+
+
+def parse_args(argv, opts, basedir=None, depth=0):
+    """Parse a Verilator-style argument vector into `opts`.  `basedir` is set
+    while reading a -F file (paths relative to that file)."""
+    if depth > 32:
+        die("argument files nested too deeply")
+
+    def rel(p):
+        return os.path.join(basedir, p) if basedir and not os.path.isabs(p) else p
+
+    i = 0
+    n = len(argv)
+
+    def value(name):
+        nonlocal i
+        i += 1
+        if i >= n:
+            die(f"option '{name}' requires a value")
+        return argv[i]
+
+    while i < n:
+        a = argv[i]
+        if a.startswith("+"):
+            if a.startswith("+incdir+"):
+                opts.incdirs += [rel(d) for d in a[8:].split("+") if d]
+            elif a.startswith("+define+"):
+                opts.defines += [d for d in a[8:].split("+") if d]
+            elif a.startswith("+libext+"):
+                opts.libexts += [e for e in a[8:].split("+") if e]
+            elif a in ("+librescan", "+notimingchecks"):
+                pass
+            else:
+                opts.unsupported.append(a)
+        elif a.startswith("-") and len(a) > 1:
+            name = a.lstrip("-")
+            if name.startswith("pvalue+"):
+                opts.params.append(name[7:])
+                i += 1
+                continue
+            # Options joined with their value.
+            if name.startswith("I") and len(name) > 1 and name != "I":
+                opts.incdirs.append(rel(name[1:]))
+            elif name.startswith("D") and len(name) > 1:
+                opts.defines.append(name[1:])
+            elif name.startswith("U") and len(name) > 1:
+                opts.undefines.append(name[1:])
+            elif name.startswith("G") and len(name) > 1:
+                opts.params.append(name[1:])
+            elif name in ("cc",):
+                opts.mode = "cc"
+            elif name == "lint-only":
+                opts.mode = "lint"
+            elif name == "E":
+                opts.mode = "preproc"
+            elif name == "exe":
+                opts.exe = True
+            elif name == "build":
+                opts.build = True
+            elif name == "main":
+                opts.main = True
+            elif name == "binary":
+                opts.mode = "cc"
+                opts.main = opts.exe = opts.build = True
+                opts.timing = True
+            elif name in ("top-module", "top"):
+                opts.top = value(a)
+            elif name == "prefix":
+                opts.prefix = value(a)
+            elif name == "Mdir":
+                opts.mdir = value(a)
+            elif name == "o":
+                opts.exe_name = value(a)
+            elif name == "y":
+                opts.libdirs.append(rel(value(a)))
+            elif name == "v":
+                opts.libfiles.append(rel(value(a)))
+            elif name in ("f", "F"):
+                sub, subdir = read_argfile(value(a), basedir)
+                parse_args(sub, opts, subdir if name == "F" else basedir, depth + 1)
+            elif name == "timescale":
+                opts.timescale = value(a)
+            elif name in ("trace", "trace-vcd"):
+                opts.trace = True
+            elif name == "threads":
+                v = value(a)
+                if not v.isdigit():
+                    die(f"option '{a}' requires a number")
+                opts.threads = max(1, int(v))
+            elif name == "no-threads":
+                opts.threads = 1
+            elif name == "CFLAGS":
+                opts.cflags.append(value(a))
+            elif name == "LDFLAGS":
+                opts.ldflags.append(value(a))
+            elif name == "MAKEFLAGS":
+                opts.makeflags.append(value(a))
+            elif name in ("j", "build-jobs"):
+                # -j takes an optional number (0 or none: all cores).
+                if name == "j" and (i + 1 >= n or not argv[i + 1].isdigit()):
+                    opts.jobs = 0
+                else:
+                    v = value(a)
+                    if not v.isdigit():
+                        die(f"option '{a}' requires a number")
+                    opts.jobs = int(v)
+            elif name == "make":
+                v = value(a)
+                if v not in ("gmake", "make"):
+                    opts.unsupported.append(f"{a} {v}")
+            elif re.fullmatch(r"O[0-3]", name):
+                opts.opt_level = int(name[1])
+            elif re.fullmatch(r"O[a-zA-Z]", name):
+                pass  # -O<letter>: one Verilator optimization on (upper) or off (lower)
+            elif is_optimizer_switch(name):
+                pass
+            elif name == "timing":
+                opts.timing = True
+            elif name == "no-timing":
+                opts.timing = False
+            elif name in ("assert", "no-assert"):
+                opts.no_effect.append(
+                    f"{a}: assertion control is not implemented; assertions and $error "
+                    "behave as the back end compiles them, whatever this option says")
+            elif name == "x-assign":
+                v = value(a)
+                if v not in ("0", "fast", "1", "unique"):
+                    die(f"option '{a}' requires 0, 1, fast or unique")
+                if v in ("1", "unique"):
+                    opts.no_effect.append(
+                        f"{a} {v}: not implemented; the back end is two-state and X reads as 0")
+            elif name == "x-initial":
+                v = value(a)
+                if v not in ("0", "fast", "unique"):
+                    die(f"option '{a}' requires 0, fast or unique")
+                if v == "unique":
+                    opts.no_effect.append(
+                        f"{a} unique: not implemented; all state starts at 0 and "
+                        "+verilator+rand+reset has no effect")
+            elif name in ("language", "default-language"):
+                v = value(a)
+                if v not in LANGUAGES_OK:
+                    opts.no_effect.append(
+                        f"{a} {v}: not implemented; sources are read as IEEE 1800-2023")
+            elif name in ("getenv", "get-supported"):
+                opts.queries.append((name, value(a)))
+            elif name == "version":
+                opts.queries.append(("version", None))
+            elif name == "V":
+                opts.queries.append(("V", None))
+            elif name in ("help", "h"):
+                opts.queries.append(("help", None))
+            elif name == "help-compat":
+                opts.queries.append(("help-compat", None))
+            elif name in IGNORED_FLAGS or name.startswith(IGNORED_PREFIXES):
+                pass
+            elif name in IGNORED_VALUED:
+                value(a)
+            else:
+                opts.unsupported.append(a)
+        else:
+            low = a.lower()
+            if a.endswith(CPP_EXT):
+                opts.cppfiles.append(a)
+            elif low.endswith(LIB_EXT):
+                opts.libs.append(a)
+            else:
+                # Verilator treats every other file as Verilog source.
+                opts.vfiles.append(rel(a))
+        i += 1
+
+
+# ---------------------------------------------------------------------------
+# Tool discovery
+# ---------------------------------------------------------------------------
+
+
+class Tools:
+    def __init__(self):
+        here = os.path.dirname(os.path.realpath(__file__))
+        src = os.path.normpath(os.path.join(here, "..", ".."))
+        root = os.environ.get("ARCV_CIRCT_ROOT")
+        if not root:
+            cand = os.path.join(src, "build")
+            if os.path.isfile(os.path.join(cand, "bin", "arcilator")):
+                root = cand
+            else:
+                arc = shutil.which("arcilator")
+                if arc:
+                    root = os.path.dirname(os.path.dirname(os.path.realpath(arc)))
+        if not root:
+            die("cannot find the CIRCT tools; set ARCV_CIRCT_ROOT to a CIRCT build directory")
+        self.root = root
+        self.bindir = os.path.join(root, "bin")
+        self.arc_include = os.environ.get("ARCV_ARC_INCLUDE") or os.path.join(src, "include")
+        libdirs = os.environ.get("ARCV_ARC_LIBDIRS")
+        if libdirs:
+            self.libdirs = [d for d in libdirs.split(":") if d]
+        else:
+            self.libdirs = [os.path.join(root, "lib")]
+            cache = os.path.join(root, "CMakeCache.txt")
+            if os.path.isfile(cache):
+                with open(cache, encoding="utf-8", errors="replace") as f:
+                    m = re.search(r"^LLVM_DIR:[A-Z]*=(.*)/lib/cmake/llvm$", f.read(), re.M)
+                if m:
+                    self.libdirs.append(os.path.join(m.group(1), "lib"))
+        self._vroot = None
+
+    def tool(self, name):
+        p = os.path.join(self.bindir, name)
+        if os.path.isfile(p):
+            return p
+        p = shutil.which(name)
+        if not p:
+            die(f"cannot find '{name}' in {self.bindir} or on PATH")
+        return p
+
+    def verilator_root(self):
+        if not self._vroot:
+            self._vroot = find_verilator_root()
+        return self._vroot
+
+
+def find_verilator_root():
+    """Root of the Verilator runtime the generated model is compiled against."""
+    root = os.environ.get("ARCV_VERILATOR_ROOT") or os.environ.get("VERILATOR_ROOT")
+    if not root:
+        me = os.path.realpath(__file__)
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            v = os.path.join(d, "verilator")
+            if os.path.isfile(v) and os.path.realpath(v) != me:
+                try:
+                    root = subprocess.run([v, "-getenv", "VERILATOR_ROOT"], capture_output=True,
+                                          text=True, timeout=30).stdout.strip()
+                except (OSError, subprocess.SubprocessError):
+                    root = None
+                if root:
+                    break
+    if not root or not os.path.isfile(os.path.join(root, "include", "verilated.h")):
+        die("cannot find a Verilator runtime (include/verilated.h); set ARCV_VERILATOR_ROOT")
+    found = None
+    try:
+        with open(os.path.join(root, "include", "verilated_config.h"), encoding="utf-8") as f:
+            m = re.search(r"^#define\s+VERILATOR_VERSION_INTEGER\s+(\d+)", f.read(), re.M)
+            found = int(m.group(1)) if m else None
+    except OSError:
+        pass
+    if found != RUNTIME_VERSION_INTEGER:
+        die(f"the Verilator runtime in {root} is version {found}; arcv models are written "
+            f"for {COMPAT_VERILATOR} ({RUNTIME_VERSION_INTEGER}); set ARCV_VERILATOR_ROOT")
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Front end and back end
+# ---------------------------------------------------------------------------
+
+
+def run_stage(stage, cmd, log):
+    log.write("$ " + " ".join(shlex.quote(c) for c in cmd) + "\n")
+    log.flush()
+    p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if p.returncode != 0:
+        err = p.stderr.strip() or p.stdout.strip()
+        die(f"{stage} failed (exit {p.returncode})", err)
+    return p
+
+
+def split_top_level(text, sep=","):
+    """Split at separators that are not nested in <>, (), [], {} or quotes."""
+    out, depth, cur, quote = [], 0, [], False
+    for ch in text:
+        if quote:
+            cur.append(ch)
+            if ch == '"':
+                quote = False
+            continue
+        if ch == '"':
+            quote = True
+        elif ch in "<([{":
+            depth += 1
+        elif ch in ">)]}":
+            depth -= 1
+        if ch == sep and depth == 0:
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        out.append("".join(cur))
+    return out
+
+
+def module_ports(mlir_path, top):
+    """Return (top name, [(direction, name, type string)]) from the hw.module
+    signature of the top module in circt-verilog's output."""
+    public = []
+    with open(mlir_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r"\s*hw\.module\s+(private\s+)?@(\"[^\"]*\"|[\w$.]+)", line)
+            if not m:
+                continue
+            name = m.group(2).strip('"')
+            if (top and name == top) or (not top and not m.group(1)):
+                public.append((name, line[m.end():]))
+    if not public:
+        die(f"top module '{top}' not found in the front end output" if top
+            else "no top module found in the front end output")
+    if len(public) > 1:
+        names = ", ".join(n for n, _ in public)
+        die(f"multiple top modules ({names}); specify one with --top-module")
+    name, rest = public[0]
+    # Optional parameter list <...> then the port list (...).
+    rest = rest.lstrip()
+    if rest.startswith("<"):
+        depth = 0
+        for j, ch in enumerate(rest):
+            depth += ch == "<"
+            depth -= ch == ">"
+            if depth == 0:
+                rest = rest[j + 1:].lstrip()
+                break
+    if not rest.startswith("("):
+        die(f"cannot parse the port list of module '{name}'")
+    depth = 0
+    end = None
+    quote = False
+    for j, ch in enumerate(rest):
+        if ch == '"':
+            quote = not quote
+        if quote:
+            continue
+        depth += ch == "("
+        depth -= ch == ")"
+        if depth == 0:
+            end = j
+            break
+    ports = []
+    for item in split_top_level(rest[1:end]):
+        m = re.match(r"\s*(in|out|inout)\s+%?(\"[^\"]*\"|[\w$.]+)\s*:\s*(.*\S)\s*$", item)
+        if not m:
+            die(f"cannot parse port '{item.strip()}' of module '{name}'")
+        ports.append((m.group(1), m.group(2).strip('"'), m.group(3)))
+    return name, ports
+
+
+def check_timing(mlir_path, opts):
+    """Delays need --timing.  Verilator ignores them under --no-timing and
+    asks for one of the two options otherwise; the back end here always
+    schedules them, so both cases are errors instead of a silent difference."""
+    if opts.timing:
+        return
+    with open(mlir_path, encoding="utf-8", errors="replace") as f:
+        delayed = any(re.search(r"\bllhd\.wait\b.*\bdelay\b", line) for line in f)
+    if not delayed:
+        return
+    if opts.timing is None:
+        die("the design has delays: use --timing (as with Verilator, which asks for "
+            "--timing or --no-timing)")
+    die("unsupported: --no-timing with a design that has delays (Verilator ignores the "
+        "delays; arcv cannot, the result would differ)")
+
+
+def type_bits(ty):
+    m = re.fullmatch(r"i(\d+)", ty)
+    if m:
+        return int(m.group(1))
+    if ty == "!seq.clock":
+        return 1
+    return None
+
+
+CXX_KEYWORDS = set("""alignas alignof and and_eq asm auto bitand bitor bool break case catch char
+class compl const constexpr const_cast continue decltype default delete do double dynamic_cast
+else enum explicit export extern false float for friend goto if inline int long mutable namespace
+new noexcept not not_eq nullptr operator or or_eq private protected public register
+reinterpret_cast return short signed sizeof static static_assert static_cast struct switch
+template this thread_local throw true try typedef typeid typename union unsigned using virtual
+void volatile wchar_t while xor xor_eq""".split())
+
+
+def mangle(name):
+    """Verilator's identifier encoding: characters outside [A-Za-z0-9_] and the
+    second underscore of a pair become __0<hex>."""
+    s = "".join(ch if (ch.isascii() and ch.isalnum()) or ch == "_" else "__0%02X" % ord(ch)
+                for ch in name.replace("__", "\0"))
+    s = s.replace("__000", "___05F")
+    if s in CXX_KEYWORDS:
+        s = "__SYM__" + s
+    return s
+
+
+class Port:
+    """A port of the top module and its C++ type: the runtime's integer type
+    of the smallest fitting size, or VlWide<N> (N 32-bit words) above 64 bits."""
+
+    def __init__(self, direction, name, bits):
+        self.dir = direction
+        self.name = name
+        self.cname = mangle(name)
+        self.bits = bits
+        self.offset = None  # byte offset in the Arc model state, if allocated
+        self.words = (bits + 31) // 32
+        self.state_bytes = (bits + 7) // 8
+        self.wide = bits > 64
+        if bits <= 8:
+            self.ctype, self.size = "CData", 1
+        elif bits <= 16:
+            self.ctype, self.size = "SData", 2
+        elif bits <= 32:
+            self.ctype, self.size = "IData", 4
+        elif bits <= 64:
+            self.ctype, self.size = "QData", 8
+        else:
+            self.ctype, self.size = f"VlWide<{self.words}>", 4 * self.words
+
+    @property
+    def aliased(self):
+        """The member can refer directly to the Arc state when the state slot
+        has exactly the size of the C++ type."""
+        return self.offset is not None and self.state_bytes == self.size
+
+
+# ---------------------------------------------------------------------------
+# Generated files
+# ---------------------------------------------------------------------------
+# What the generated C++ and makefiles must contain is set by two things: the
+# public declarations of the runtime (`verilated.h`, `verilated_vcd_c.h`,
+# `verilated.mk`) and what application code written for a Verilator model
+# refers to (class name, port members, eval(), final(), trace(), rootp, the
+# file names).  Everything else (layout, private names, comments, the main
+# program, the make rules) is arcv's own.
+
+NOTE = "arcv output for design '{top}' (circt-verilog + arcilator); regenerated on every run."
+
+# Pure virtual members of VerilatedModel that the runtime's evaluation loop
+# would call.  An arcv model evaluates through the Arc runtime instead, so
+# they are overridden as no-ops.
+MODEL_HOOKS_VOID = ["evalBegin", "evalEnd", "evalStatic", "evalInitial", "evalSample",
+                    "evalPostponed", "evalFinal", "dumpTriggersStl", "dumpTriggersIco",
+                    "dumpTriggersAct", "dumpTriggersNba", "dumpTriggersObs", "dumpTriggersReact"]
+MODEL_HOOKS_BOOL = ["evalAct", "evalInact", "evalNba", "evalObs", "evalReact"]
+MODEL_HOOKS_BOOL_ARG = ["evalStl", "evalIco"]
+
+
+def gen_header(p, top, ports, trace):
+    members = "\n".join(f"    {x.ctype}& {x.cname};  // {x.dir}, {x.bits} bit" +
+                        ("" if x.bits == 1 else "s") for x in ports)
+    hooks = [f"    void {h}() override {{}}" for h in MODEL_HOOKS_VOID]
+    hooks += [f"    bool {h}() override {{ return false; }}" for h in MODEL_HOOKS_BOOL]
+    hooks += [f"    bool {h}(bool) override {{ return false; }}" for h in MODEL_HOOKS_BOOL_ARG]
+    if trace:
+        hooks.append("    std::unique_ptr<VerilatedTraceConfig> traceConfig() const override;")
+    nl = "\n"
+    guard = f"ARCV_MODEL_{p.upper()}_H"
+    return f"""// {NOTE.format(top=top)}
+//
+// Simulation model of '{top}'. Create an object, set the input members, call
+// eval(), read the output members.
+
+#ifndef {guard}
+#define {guard}
+
+#include "verilated.h"
+
+#include <cstdint>
+#include <memory>
+
+#if VERILATOR_VERSION_INTEGER != {RUNTIME_VERSION_INTEGER}
+#error "this model was generated for the Verilator {COMPAT_VERILATOR} runtime; compile it against that version"
+#endif
+
+class {p}___024root;
+struct {p}__ArcvImpl;
+
+class {p} : public VerilatedModel {{
+    {p}__ArcvImpl* const m_impl;  // model state and bookkeeping; must stay the first member
+
+  public:
+    // The model lives in `context`, or in the calling thread's current
+    // context when none is given.
+    explicit {p}(VerilatedContext* context, const char* instanceName = "TOP");
+    explicit {p}(const char* instanceName = "TOP");
+    ~{p}() override;
+    {p}(const {p}&) = delete;
+    {p}& operator=(const {p}&) = delete;
+
+    // Ports of '{top}'.
+{members}
+
+    // Access point for design internals (none are exposed yet).
+    {p}___024root* const rootp;
+
+    // True when the model was built with --trace.
+    static constexpr bool traceCapable = {"true" if trace else "false"};
+
+    // Bring all outputs up to date with the inputs and the context time.
+    void eval();
+    // The two halves of eval() for callers that step several models together.
+    void eval_step();
+    void eval_end_step();
+    // Run the design's final blocks; call once when the simulation is over.
+    void final();
+    // Delay scheduling: whether the design waits for a later time, and which.
+    bool eventsPending();
+    uint64_t nextTimeSlot();
+    // Attach a waveform file object before it is opened.
+    void trace(VerilatedTraceBaseC* file, int levels, int options = 0);
+    // The instance name given at construction.
+    const char* name() const;
+
+    // VerilatedModel interface.
+    const char* hierName() const override;
+    const char* modelName() const override;
+    unsigned threads() const override;
+
+  private:
+    // Callbacks of the runtime's own evaluation loop; unused, see {p}.cpp.
+{nl.join(hooks)}
+    void arcvAttachTrace(VerilatedTraceBaseC* file);
+}};
+
+#endif  // {guard}
+"""
+
+
+def gen_root_header(p, top):
+    guard = f"ARCV_MODEL_{p.upper()}_ROOT_H"
+    return f"""// {NOTE.format(top=top)}
+//
+// Type behind `{p}::rootp`. Design internals are not exposed yet, so it only
+// links back to the model state.
+
+#ifndef {guard}
+#define {guard}
+
+struct {p}__ArcvImpl;
+
+class {p}___024root {{
+  public:
+    {p}__ArcvImpl* arcv = nullptr;
+}};
+
+#endif  // {guard}
+"""
+
+
+def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12):
+    shadows = "\n".join(f"    {x.ctype} {x.cname}{{}};" for x in ports if not x.aliased)
+    inits = []
+    for x in ports:
+        if x.aliased:
+            inits.append(f"    , {x.cname}(*reinterpret_cast<{x.ctype}*>(m_impl->state + {x.offset}))")
+        else:
+            inits.append(f"    , {x.cname}(m_impl->{x.cname})")
+    copy_in, copy_out = [], []
+    for x in ports:
+        if x.aliased or x.offset is None:
+            continue
+        if x.dir == "in":
+            copy_in.append(f"    std::memcpy(state + {x.offset}, &impl.{x.cname}, {x.state_bytes});")
+        else:
+            copy_out.append(f"    impl.{x.cname} = {{}};" if x.wide else f"    impl.{x.cname} = 0;")
+            copy_out.append(f"    std::memcpy(&impl.{x.cname}, state + {x.offset}, {x.state_bytes});")
+    nl = "\n"
+    return f"""// {NOTE.format(top=top)}
+//
+// Connects class {p} to the compiled Arc model: allocation through the Arc
+// runtime, port storage, time, termination and tracing.
+
+#include "{p}.h"
+#include "{p}___024root.h"
+
+#include "circt/Dialect/Arc/Runtime/ArcRuntime.h"
+
+#include <cstring>
+#include <string>
+
+extern "C" {{
+extern ArcRuntimeModelInfo {sym};
+}}
+
+// Layout of the header at the start of every Arc model state.
+enum : unsigned {{
+    kArcTimeFs = 0,  // current time in femtoseconds (u64)
+    kArcTermination = 8,  // 0 running, 1 $finish, 2 failure (u8)
+    kArcNextWakeupFs = 16,  // earliest scheduled wake-up in femtoseconds (u64)
+}};
+
+struct {p}__ArcvImpl {{
+    ArcState* instance = nullptr;
+    uint8_t* state = nullptr;
+    std::string instanceName;
+    uint64_t femtosPerTick = 1;  // one unit of context time (the precision), in femtoseconds
+    bool started = false;  // initial blocks have run
+    bool terminationSeen = false;  // $finish / failure already reported
+    uint32_t traceCodeBase = 0;
+    {p}___024root root;
+    // Ports whose slot in the Arc state is narrower than their C++ type.
+{shadows}
+
+    explicit {p}__ArcvImpl(const char* name)
+        : instance(arcRuntimeAllocateInstance(&{sym}, ""))
+        , instanceName(name ? name : "") {{
+        state = instance->modelState;
+        root.arcv = this;
+    }}
+    ~{p}__ArcvImpl() {{ arcRuntimeDeleteInstance(instance); }}
+
+    uint64_t slot(unsigned offset) const {{
+        uint64_t v;
+        std::memcpy(&v, state + offset, sizeof v);
+        return v;
+    }}
+    void setTime(uint64_t contextTime) {{
+        const uint64_t fs = contextTime * femtosPerTick;
+        std::memcpy(state + kArcTimeFs, &fs, sizeof fs);
+    }}
+    // Pass a termination of the model on to the application, once.
+    void report(VerilatedContext* context, uint64_t status) {{
+        if (status == 0 || terminationSeen) return;
+        terminationSeen = true;
+        if (status == 1) {{
+            context->gotFinish(true);
+        }} else {{
+            VL_FATAL_MT("{top}", 0, "", "the design stopped with an error ($fatal)");
+        }}
+    }}
+}};
+
+{p}::{p}(VerilatedContext* context, const char* instanceName)
+    : VerilatedModel(*(context ? context : Verilated::threadContextp()))
+    , m_impl(new {p}__ArcvImpl(instanceName))
+{nl.join(inits)}
+    , rootp(&m_impl->root) {{
+    VerilatedContext* const ctx = contextp();
+    Verilated::threadContextp(ctx);
+    // Time scale of the design: unit 1e{tunit} s, precision 1e{tprec} s.
+    ctx->timeunit({tunit});
+    ctx->timeprecision({tprec});
+    m_impl->femtosPerTick = UINT64_C({10 ** (15 + tprec)});
+    ctx->addModel(this);
+    ctx->traceBaseModelCbAdd(
+        [this](VerilatedTraceBaseC* file, int, int) {{ arcvAttachTrace(file); }});
+}}
+
+{p}::{p}(const char* instanceName)
+    : {p}(nullptr, instanceName) {{}}
+
+{p}::~{p}() {{ delete m_impl; }}
+
+void {p}::eval() {{
+    eval_step();
+    eval_end_step();
+}}
+
+void {p}::eval_step() {{
+    {p}__ArcvImpl& impl = *m_impl;
+    uint8_t* const state = impl.state;
+    impl.setTime(contextp()->time());
+    if (!impl.started) {{
+        impl.started = true;
+        m_didInit = true;
+        impl.report(contextp(), arcRuntimeInitialize(impl.instance));
+        if (impl.terminationSeen) return;
+    }}
+{nl.join(copy_in)}
+    const uint64_t status = arcRuntimeEval(impl.instance);
+{nl.join(copy_out)}
+    impl.report(contextp(), status);
+}}
+
+void {p}::eval_end_step() {{}}
+
+void {p}::final() {{
+    if (m_impl->started) arcRuntimeFinalize(m_impl->instance);
+}}
+
+bool {p}::eventsPending() {{
+    const uint64_t next = m_impl->slot(kArcNextWakeupFs);
+    return m_impl->started && next != UINT64_MAX && next > m_impl->slot(kArcTimeFs);
+}}
+
+uint64_t {p}::nextTimeSlot() {{
+    if (!eventsPending()) VL_FATAL_MT("{top}", 0, "", "nextTimeSlot() without pending events");
+    const uint64_t tick = m_impl->femtosPerTick;
+    return (m_impl->slot(kArcNextWakeupFs) + tick - 1) / tick;
+}}
+
+void {p}::trace(VerilatedTraceBaseC* file, int levels, int options) {{
+    contextp()->trace(file, levels, options);
+}}
+
+const char* {p}::name() const {{ return m_impl->instanceName.c_str(); }}
+const char* {p}::hierName() const {{ return m_impl->instanceName.c_str(); }}
+const char* {p}::modelName() const {{ return "{p}"; }}
+unsigned {p}::threads() const {{ return 1; }}
+
+{trace_code}
+"""
+
+
+def gen_trace_stub(p, top):
+    return f"""void {p}::arcvAttachTrace(VerilatedTraceBaseC*) {{
+    VL_FATAL_MT("{top}", 0, "", "trace() needs a model built with --trace");
+}}"""
+
+
+def gen_main(p, top):
+    return f"""// {NOTE.format(top=top)}
+//
+// Stand-alone simulation program (--main / --binary): run the design until it
+// finishes or has nothing left to wait for.
+
+#include "{p}.h"
+
+int main(int argc, char** argv) {{
+    VerilatedContext context;
+    context.commandArgs(argc, argv);
+    {p} model(&context);
+    for (;;) {{
+        model.eval();
+        if (context.gotFinish() || !model.eventsPending()) break;
+        context.time(model.nextTimeSlot());
+    }}
+    model.final();
+    return 0;
+}}
+"""
+
+
+def gen_classes_mk(p, top, trace):
+    t = 1 if trace else 0
+    runtime = "verilated verilated_threads" + (" verilated_vcd_c" if trace else "")
+    return f"""# {NOTE.format(top=top)}
+#
+# Object lists and feature switches of model {p}, as variables read by the
+# runtime's verilated.mk.
+
+# Runtime features this model uses (tracing: {t}).
+VM_SC = 0
+VM_PROFC = 0
+VM_TIMING = 0
+VM_COVERAGE = 0
+VM_VPI = 0
+VM_TRACE = {t}
+VM_TRACE_VCD = {t}
+VM_TRACE_FST = 0
+VM_TRACE_SAIF = 0
+
+# One object per source file.
+VM_PARALLEL_BUILDS = 1
+
+# The model class; the design itself is in {p}__arc.o (see {p}.mk).
+VM_CLASSES_FAST += {p}
+
+# Runtime sources every executable needs once.
+VM_GLOBAL_FAST += {runtime}
+"""
+
+
+def gen_mk(p, top, opts, tools, target, arc_obj):
+    mdir = os.path.abspath(opts.mdir)
+
+    def from_mdir(path):
+        return path if os.path.isabs(path) else os.path.relpath(path, mdir)
+
+    cflags = " ".join([f"-I{tools.arc_include}"] + opts.cflags)
+    ldlibs = list(opts.ldflags)
+    for d in tools.libdirs:
+        ldlibs += [f"-L{d}", f"-Wl,-rpath,{d}"]
+    ldlibs.append("-lCIRCTArcRuntime")
+    text = f"""# {NOTE.format(top=top)}
+#
+# Builds model {p}:  make -C <this directory> -f {p}.mk [{target}]
+# The compile and archive rules come from the runtime's verilated.mk; this
+# file supplies its inputs and the rules for what arcv adds.
+
+default: {target}
+
+VERILATOR_ROOT = {tools.verilator_root()}
+VM_PREFIX = {p}
+VM_PREFIX_INCLUDE = <{p}.h>
+# -CFLAGS from the command line, and where the Arc runtime's headers are.
+VM_USER_CFLAGS = {cflags}
+# -LDFLAGS from the command line, and the Arc runtime library.
+VM_USER_LDLIBS = {" ".join(ldlibs)}
+
+include {p}_classes.mk
+include $(VERILATOR_ROOT)/include/verilated.mk
+
+# The design compiled by arcilator is an object arcv already produced.
+$(VM_PREFIX)__ALL.a: {arc_obj}
+"""
+    if opts.exe:
+        # A source is named in its rule as on the command line and found by
+        # make through VPATH: its directory and the directory arcv ran in,
+        # both seen from the make directory.  Makefiles written for Verilator
+        # models rely on this lookup (they extend VPATH themselves).
+        objs, rules, search = [], [], []
+        for src in opts.cppfiles + ["."]:
+            where = os.path.relpath(os.path.dirname(os.path.abspath(src)) if src != "." else ".", mdir)
+            if where not in search:
+                search.append(where)
+        for src in opts.cppfiles:
+            obj = os.path.splitext(os.path.basename(src))[0] + ".o"
+            objs.append(obj)
+            rules.append(f"{obj}: {src}\n\t$(arcv_compile)\n")
+        libs = " ".join(from_mdir(l) for l in opts.libs)
+        text += f"""
+# Application sources and libraries named on the command line (--exe).
+arcv_compile = $(OBJCACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(OPT_FAST) -c $< -o $@
+arcv_app_objs = {" ".join(objs)}
+arcv_app_libs = {libs}
+VPATH += {" ".join(search)}
+
+{nl_join(rules)}
+{target}: $(arcv_app_objs) $(VK_GLOBAL_OBJS) $(VM_PREFIX)__ALL.a $(arcv_app_libs)
+\t$(LINK) $(LDFLAGS) $^ $(LOADLIBES) $(LDLIBS) $(LIBS) -o $@
+"""
+    return text
+
+
+def nl_join(items):
+    return "\n".join(items)
+
+
+def gen_trace(p, top, model, ports):
+    """Trace support for `--trace`: declares every observed state of the Arc
+    model to the runtime's VCD writer and reports its value at each dump()."""
+    # One signal per hierarchical name; a register wins over the wire and the
+    # port copy of the same name.
+    rank = {"register": 0, "wire": 1, "input": 2, "output": 2}
+    sigs = {}
+    for st in model["states"]:
+        if st.get("numBits", 0) <= 0 or st["type"] not in rank:
+            continue
+        old = sigs.get(st["name"])
+        if old is None or rank[st["type"]] < rank[old["type"]]:
+            sigs[st["name"]] = st
+    code = 0
+    tree = {}
+    for name in sorted(sigs):
+        st = sigs[name]
+        st["code"] = code
+        code += max(1, (st["numBits"] + 31) // 32)
+        node = tree
+        parts = name.split("/")
+        for scope in parts[:-1]:
+            node = node.setdefault(("scope", scope), {})
+        node[("sig", parts[-1])] = st
+    decls, dumps = [], {"full": [], "chg": []}
+
+    def cstr(text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def emit(node, indent):
+        pad = "    " * indent
+        for (kind, name), val in node.items():
+            if kind != "sig":
+                continue
+            bits, c = val["numBits"], val["code"]
+            if bits == 1:
+                decls.append(f"{pad}vcd->declBit(base + {c}, {cstr(name)});")
+            elif bits <= 32:
+                decls.append(f"{pad}vcd->declBus(base + {c}, {cstr(name)}, {bits - 1}, 0);")
+            elif bits <= 64:
+                decls.append(f"{pad}vcd->declQuad(base + {c}, {cstr(name)}, {bits - 1}, 0);")
+            else:
+                decls.append(f"{pad}vcd->declWide(base + {c}, {cstr(name)}, {bits - 1}, 0);")
+        for (kind, name), val in node.items():
+            if kind != "scope":
+                continue
+            decls.append(f"{pad}vcd->pushPrefix({cstr(name)}, VerilatedTracePrefixType::SCOPE_MODULE);")
+            emit(val, indent + 1)
+            decls.append(f"{pad}vcd->popPrefix();")
+
+    emit(tree, 1)
+    # The ports of the top module are also listed directly in the instance scope.
+    port_names = {x.name for x in ports}
+    top_decls, decls[:] = decls[:], []
+    emit({k: v for k, v in tree.items() if k[0] == "sig" and k[1] in port_names}, 1)
+    port_decls, decls[:] = decls[:], top_decls
+
+    for name in sorted(sigs):
+        st = sigs[name]
+        bits, c, off = st["numBits"], st["code"], st["offset"]
+        nbytes = (bits + 7) // 8
+        for mode in ("full", "chg"):
+            if bits == 1:
+                call = f"buf->{mode}Bit(old + {c}, arcvRead<CData>(st + {off}, 1));"
+            elif bits <= 8:
+                call = f"buf->{mode}CData(old + {c}, arcvRead<CData>(st + {off}, 1), {bits});"
+            elif bits <= 16:
+                call = f"buf->{mode}SData(old + {c}, arcvRead<SData>(st + {off}, {nbytes}), {bits});"
+            elif bits <= 32:
+                call = f"buf->{mode}IData(old + {c}, arcvRead<IData>(st + {off}, {nbytes}), {bits});"
+            elif bits <= 64:
+                call = f"buf->{mode}QData(old + {c}, arcvRead<QData>(st + {off}, {nbytes}), {bits});"
+            else:
+                words = (bits + 31) // 32
+                call = (f"{{ VlWide<{words}> w{{}}; std::memcpy(w.data(), st + {off}, {nbytes}); "
+                        f"buf->{mode}WData(old + {c}, w, {bits}); }}")
+            dumps[mode].append("    " + call)
+    nl = "\n"
+    return f"""// ---- Waveform tracing -------------------------------------------------------
+// Every observed slot of the Arc state is declared to the VCD writer under its
+// hierarchical name; at each dump the current values are handed over and the
+// writer records the ones that changed.
+
+#include "verilated_vcd_c.h"
+
+namespace {{
+
+template <typename T> T arcvRead(const uint8_t* at, unsigned nbytes) {{
+    T value = 0;
+    std::memcpy(&value, at, nbytes);
+    return value;
+}}
+
+void {p}__arcvDeclare(void* user, VerilatedVcd* vcd, uint32_t base) {{
+    {p}__ArcvImpl* const impl = static_cast<{p}__ArcvImpl*>(user);
+    impl->traceCodeBase = base;
+    vcd->pushPrefix(impl->instanceName.c_str(), VerilatedTracePrefixType::SCOPE_MODULE);
+{nl.join(port_decls)}
+    vcd->pushPrefix("{top}", VerilatedTracePrefixType::SCOPE_MODULE);
+{nl.join(decls)}
+    vcd->popPrefix();
+    vcd->popPrefix();
+}}
+
+void {p}__arcvDumpAll(void* user, VerilatedVcd::Buffer* buf) {{
+    const {p}__ArcvImpl* const impl = static_cast<{p}__ArcvImpl*>(user);
+    const uint8_t* const st = impl->state;
+    uint32_t* const old = buf->oldp(impl->traceCodeBase);
+{nl.join(dumps["full"])}
+}}
+
+void {p}__arcvDumpChanges(void* user, VerilatedVcd::Buffer* buf) {{
+    const {p}__ArcvImpl* const impl = static_cast<{p}__ArcvImpl*>(user);
+    const uint8_t* const st = impl->state;
+    uint32_t* const old = buf->oldp(impl->traceCodeBase);
+{nl.join(dumps["chg"])}
+}}
+
+void {p}__arcvAfterDump(void*, VerilatedVcd*) {{}}
+
+}}  // namespace
+
+std::unique_ptr<VerilatedTraceConfig> {p}::traceConfig() const {{
+    return std::make_unique<VerilatedTraceConfig>(/*useParallel=*/false);
+}}
+
+void {p}::arcvAttachTrace(VerilatedTraceBaseC* file) {{
+    VerilatedVcdC* const vcdFile = dynamic_cast<VerilatedVcdC*>(file);
+    if (!vcdFile) VL_FATAL_MT("{top}", 0, "", "{p}::trace() supports VerilatedVcdC files only");
+    VerilatedVcd* const vcd = vcdFile->spTrace();
+    vcd->addModel(this);
+    vcd->addInitCb(&{p}__arcvDeclare, m_impl, name(), false, {max(code, 1)});
+    vcd->addFullCb(&{p}__arcvDumpAll, 0, m_impl);
+    vcd->addChgCb(&{p}__arcvDumpChanges, 0, m_impl);
+    vcd->addCleanupCb(&{p}__arcvAfterDump, m_impl);
+}}"""
+
+
+# ---------------------------------------------------------------------------
+# Main flow
+# ---------------------------------------------------------------------------
+
+
+def answer_queries(opts):
+    for kind, arg in opts.queries:
+        if kind == "version":
+            print(VERSION)
+            print(f"(command line and model API of Verilator {COMPAT_VERILATOR})")
+        elif kind == "V":
+            print(VERSION)
+            t = Tools()
+            print(f"  CIRCT tools:       {t.bindir}")
+            print(f"  Arc runtime:       {t.arc_include} {':'.join(t.libdirs)}")
+            print(f"  Verilator runtime: {t.verilator_root()}")
+        elif kind == "help":
+            print(__doc__)
+            print("See --help-compat for the option list.")
+        elif kind == "help-compat":
+            names = sorted(list(IGNORED_FLAGS) + [k + " <v>" for k in IGNORED_VALUED])
+            lines, cur = [], "  "
+            for nme in names:
+                item = "--" + nme + "  "
+                if len(cur) + len(item) > 78:
+                    lines.append(cur.rstrip())
+                    cur = "  "
+                cur += item
+            lines.append(cur.rstrip())
+            print(HELP_COMPAT.format(ver=COMPAT_VERILATOR, ignored="\n".join(lines)))
+        elif kind == "getenv":
+            if arg == "VERILATOR_ROOT":
+                print(find_verilator_root())
+            elif arg in ("MAKE",):
+                print(os.environ.get("MAKE", "make"))
+            elif arg in ("PERL", "PYTHON3"):
+                print(os.environ.get(arg, arg.lower()))
+            else:
+                print(os.environ.get(arg, ""))
+        elif kind == "get-supported":
+            # Features of the tool flow: 1 or empty, as Verilator prints.
+            # COROUTINES gates --timing; timing constructs are passed to the
+            # back end, which accepts some of them.
+            print("1" if arg == "COROUTINES" else "")
+    return bool(opts.queries)
+
+
+def timescale_exponents(text):
+    """'1ns/10ps' -> (-9, -11); default 1ps/1ps."""
+    def one(t):
+        m = re.fullmatch(r"\s*(1|10|100)\s*(s|ms|us|ns|ps|fs)\s*", t)
+        if not m:
+            die(f"cannot parse time scale '{text}'")
+        base = {"s": 0, "ms": -3, "us": -6, "ns": -9, "ps": -12, "fs": -15}[m.group(2)]
+        return base + len(m.group(1)) - 1
+    if not text:
+        return -12, -12
+    unit, _, prec = text.partition("/")
+    u = one(unit)
+    return u, one(prec) if prec else u
+
+
+TIME_UNITS = {"s": 0, "ms": -3, "us": -6, "ns": -9, "ps": -12, "fs": -15}
+TIME_LITERAL = r"(1|10|100)\s*(s|ms|us|ns|ps|fs)\b"
+
+
+def time_exponent(magnitude, unit):
+    return TIME_UNITS[unit] + len(magnitude) - 1
+
+
+def scan_timescales(files, incdirs, defines):
+    """Find the time scale of every module in the sources.
+
+    A small preprocessor pass over the source text: it follows `include,
+    evaluates `ifdef/`ifndef/`elsif/`else/`endif against the defined macro
+    names, and records for each module (interface, program) the `timescale in
+    force where it is declared, refined by `timeunit` / `timeprecision`
+    declarations inside it.  All files are one compilation unit, as for
+    Verilator.  Returns {module name: (unit exponent or None, precision
+    exponent or None)}.  Macros that expand to directives or module headers
+    are not seen.
+    """
+    defined = {d.split("=", 1)[0] for d in defines}
+    modules = {}
+    state = {"scale": (None, None), "module": None}
+    token = re.compile(
+        r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|`\w+|\b(?:macromodule|module|interface|program|"
+        r"endmodule|endinterface|endprogram|timeunit|timeprecision)\b", re.S)
+
+    def scan(path, depth):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return
+        conds = []  # per open `ifdef: [this branch active, some branch was taken]
+        pos = 0
+        while True:
+            m = token.search(text, pos)
+            if not m:
+                break
+            pos = m.end()
+            tok = m.group(0)
+            if tok[0] in "/\"":
+                continue
+            active = all(c[0] for c in conds)
+            rest = text[pos:pos + 200]
+            if tok in ("`ifdef", "`ifndef"):
+                name = re.match(r"\s*(\w+)", rest)
+                hit = bool(name) and ((name.group(1) in defined) == (tok == "`ifdef"))
+                conds.append([hit, hit])
+            elif tok == "`elsif" and conds:
+                name = re.match(r"\s*(\w+)", rest)
+                hit = not conds[-1][1] and bool(name) and name.group(1) in defined
+                conds[-1] = [hit, conds[-1][1] or hit]
+            elif tok == "`else" and conds:
+                conds[-1] = [not conds[-1][1], True]
+            elif tok == "`endif" and conds:
+                conds.pop()
+            elif not active:
+                continue
+            elif tok == "`define":
+                name = re.match(r"[ \t]*(\w+)", rest)
+                if name:
+                    defined.add(name.group(1))
+                # Skip the macro body, including continued lines.
+                end = re.compile(r"(?<!\\)\n").search(text, pos)
+                pos = end.end() if end else len(text)
+            elif tok == "`undef":
+                name = re.match(r"\s*(\w+)", rest)
+                if name:
+                    defined.discard(name.group(1))
+            elif tok == "`include" and depth < 32:
+                name = re.match(r'\s*"([^"]+)"', rest)
+                if name:
+                    for d in [os.path.dirname(path)] + incdirs:
+                        cand = os.path.join(d, name.group(1))
+                        if os.path.isfile(cand):
+                            scan(cand, depth + 1)
+                            break
+                    pos += name.end()
+            elif tok == "`timescale":
+                ts = re.match(r"\s*" + TIME_LITERAL + r"\s*/\s*" + TIME_LITERAL, rest)
+                if ts:
+                    state["scale"] = (time_exponent(ts.group(1), ts.group(2)),
+                                      time_exponent(ts.group(3), ts.group(4)))
+            elif tok == "`resetall":
+                state["scale"] = (None, None)
+            elif tok in ("module", "macromodule", "interface", "program"):
+                name = re.match(r"\s+(?:static\s+|automatic\s+)?([A-Za-z_][\w$]*)", rest)
+                if name and state["module"] is None:
+                    state["module"] = name.group(1)
+                    modules[name.group(1)] = state["scale"]
+            elif tok in ("endmodule", "endinterface", "endprogram"):
+                state["module"] = None
+            elif tok in ("timeunit", "timeprecision") and state["module"]:
+                unit, prec = modules[state["module"]]
+                lit = re.match(r"\s*" + TIME_LITERAL + r"(?:\s*/\s*" + TIME_LITERAL + r")?", rest)
+                if lit:
+                    first = time_exponent(lit.group(1), lit.group(2))
+                    if tok == "timeunit":
+                        unit = first
+                        if lit.group(3):
+                            prec = time_exponent(lit.group(3), lit.group(4))
+                    else:
+                        prec = first
+                    modules[state["module"]] = (unit, prec)
+
+    for f in files:
+        scan(f, 0)
+    return modules
+
+
+def design_timescale(opts):
+    """Time scale of the model by Verilator's rules, measured against
+    Verilator 5.054: returns (unit, precision, fallback) as powers of ten.
+
+    - A module without a time scale of its own takes `--timescale` if given,
+      else the first time scale that appears in the sources, else 1ps/1ps.
+      `fallback` is that (unit, precision) pair, for the front end.
+    - The model's time unit is that of the first module in source order.
+    - The precision is the finest precision of any module.
+    """
+    modules = scan_timescales(opts.vfiles + opts.libfiles, opts.incdirs, opts.defines)
+    if opts.timescale:
+        fallback = timescale_exponents(opts.timescale)
+    else:
+        fallback = next(((u, p) for u, p in modules.values() if u is not None), (-12, -12))
+        if fallback[1] is None:
+            fallback = (fallback[0], fallback[0])
+    scales = [(fallback[0] if u is None else u, fallback[1] if p is None else p)
+              for u, p in modules.values()] or [fallback]
+    unit = scales[0][0]
+    prec = min(p for _, p in scales)
+    return unit, min(unit, prec), fallback
+
+
+def exponent_text(e):
+    """-11 -> '10ps'."""
+    for name, base in TIME_UNITS.items():
+        if base <= e < base + 3:
+            return f"{10 ** (e - base)}{name}"
+    die(f"time scale 1e{e} s is out of range")
+
+
+def front_end_args(opts):
+    args = []
+    # Verilator tolerates search directories that do not exist; circt-verilog
+    # fails on them, so they are dropped here.
+    for d in opts.incdirs:
+        if os.path.isdir(d):
+            args += ["-I", d]
+    for d in opts.defines:
+        args += ["-D", d]
+    for u in opts.undefines:
+        args += ["-U", u]
+    for g in opts.params:
+        args += ["-G", g]
+    for d in opts.libdirs:
+        if os.path.isdir(d):
+            args += ["-y", d]
+    for e in opts.libexts:
+        args += ["-Y", e]
+    for l in opts.libfiles:
+        args += ["-l", l]
+    # Verilator reads all sources as one compilation unit: macros and
+    # `timescale carry over from one file to the next.
+    args.append("--single-unit")
+    # Verilator's default language is IEEE 1800-2023.
+    args.append("--Xslang=--std=1800-2023")
+    # Time scale of modules that have none of their own (see design_timescale).
+    fu, fp = opts.fallback_timescale
+    args.append(f"--timescale={exponent_text(fu)}/{exponent_text(fp)}")
+    if opts.top:
+        args.append(f"--top={opts.top}")
+    return args
+
+
+def main(argv):
+    opts = Options()
+    env_args = os.environ.get("VERILATOR_TEST_FLAGS", "")
+    parse_args(shlex.split(env_args) + argv, opts)
+    if opts.unsupported:
+        for o in opts.unsupported:
+            sys.stderr.write(f"%Error: arcv: unsupported option '{o}'\n")
+        sys.stderr.write(f"%Error: Exiting due to {len(opts.unsupported)} error(s)\n")
+        return 1
+    if answer_queries(opts):
+        return 0
+    if not opts.vfiles:
+        die("no Verilog source files given")
+    if opts.mode is None:
+        die("specify --cc, --binary, --lint-only or -E (other output modes are not supported)")
+    if opts.threads > 1:
+        warn(f"--threads {opts.threads}: the model is single-threaded for now")
+    for msg in opts.no_effect:
+        warn(msg)
+
+    # Like Verilator, look for a source file that is not found as given in
+    # the include and library directories.
+    for k, f in enumerate(opts.vfiles):
+        if not os.path.exists(f) and not os.path.isabs(f):
+            for d in opts.incdirs + opts.libdirs:
+                if os.path.isfile(os.path.join(d, f)):
+                    opts.vfiles[k] = os.path.join(d, f)
+                    break
+
+    tunit, tprec, opts.fallback_timescale = design_timescale(opts)
+
+    tools = Tools()
+    cv = tools.tool("circt-verilog")
+
+    if opts.mode in ("lint", "preproc"):
+        flag = "--lint-only" if opts.mode == "lint" else "-E"
+        cmd = [cv, flag] + front_end_args(opts) + opts.vfiles
+        p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        if p.returncode != 0:
+            die(f"circt-verilog failed (exit {p.returncode})", p.stderr.strip())
+        sys.stdout.write(p.stdout)
+        return 0
+
+    mdir = opts.mdir
+    os.makedirs(mdir, exist_ok=True)
+
+    with open(os.path.join(mdir, "arcv.log"), "w", encoding="utf-8") as log:
+        # 1. Front end.
+        base = os.path.join(mdir, "arcv_model")
+        mlir = base + ".mlir"
+        run_stage("circt-verilog", [cv] + front_end_args(opts) + opts.vfiles + ["-o", mlir] +
+                  shlex.split(os.environ.get("ARCV_CIRCT_VERILOG_ARGS", "")), log)
+        top, raw_ports = module_ports(mlir, opts.top)
+        check_timing(mlir, opts)
+        # Verilator: V + the --top-module name, else V + the first source file's base name.
+        prefix = opts.prefix or "V" + mangle(
+            opts.top or os.path.splitext(os.path.basename(opts.vfiles[0]))[0])
+
+        ports = []
+        for direction, name, ty in raw_ports:
+            bits = type_bits(ty)
+            if direction == "inout":
+                die(f"unsupported port '{name}' of '{top}': inout ports are not supported yet")
+            if bits is None:
+                die(f"unsupported port '{name}' of '{top}': type {ty} "
+                    "(only packed vector ports are supported yet)")
+            if bits == 0:
+                continue
+            ports.append(Port(direction, name, bits))
+
+        # 2. arcilator.
+        ll = f"{base}.ll"
+        state = f"{base}.json"
+        arc_cmd = [tools.tool("arcilator"), mlir, f"--state-file={state}", "-o", ll,
+                   "--no-generate-driver"]
+        if opts.trace:
+            arc_cmd += ["--observe-ports", "--observe-wires", "--observe-registers",
+                        "--observe-named-values", "--observe-memories"]
+        arc_cmd += shlex.split(os.environ.get("ARCV_ARCILATOR_ARGS", ""))
+        run_stage("arcilator", arc_cmd, log)
+        with open(state, encoding="utf-8") as f:
+            models = json.load(f)
+        model = next((m for m in models if m["name"] == top), None)
+        if model is None:
+            die(f"arcilator produced no model for '{top}'")
+        byname = {}
+        for s in model["states"]:
+            if s["type"] in ("input", "output"):
+                byname[(s["type"], s["name"])] = s
+        for x in ports:
+            s = byname.get(("input" if x.dir == "in" else "output", x.name))
+            if s is not None:
+                if s["numBits"] != x.bits:
+                    die(f"port '{x.name}': width {x.bits} in the front end output but "
+                        f"{s['numBits']} in the arcilator model")
+                x.offset = s["offset"]
+
+        # 3. Object code. The model's entry points are made private to this
+        # model (so several models can be linked into one program) except for
+        # the model descriptor, which is renamed after the prefix.
+        info_sym = f"arcRuntimeModel_{top}"
+        own_sym = f"{prefix}__arcModel"
+        obj = os.path.join(mdir, f"{prefix}__arc.o")
+        bc = f"{base}.opt.bc"
+        passes = "internalize" + (f",default<O{opts.opt_level}>" if opts.opt_level else "")
+        run_stage("opt", [tools.tool("opt"), f"-passes={passes}",
+                          f"-internalize-public-api-list={info_sym}", ll, "-o", bc], log)
+        run_stage("llc", [tools.tool("llc"), f"-O{opts.opt_level}", "--filetype=obj",
+                          "--relocation-model=pic", bc, "-o", obj], log)
+        objcopy = os.path.join(tools.bindir, "llvm-objcopy")
+        if not os.path.isfile(objcopy):
+            objcopy = shutil.which("objcopy") or shutil.which("llvm-objcopy")
+        if not objcopy:
+            die("cannot find objcopy or llvm-objcopy on PATH")
+        run_stage("objcopy", [objcopy, f"--redefine-sym={info_sym}={own_sym}", obj], log)
+        os.remove(bc)
+        if os.environ.get("ARCV_KEEP", "1") == "0":
+            for f in (mlir, ll):
+                os.remove(f)
+
+        # 4. Model class, makefiles.
+        if opts.trace:
+            trace_code = gen_trace(prefix, top, model, ports)
+        else:
+            trace_code = gen_trace_stub(prefix, top)
+
+        def write(name, text):
+            path = os.path.join(mdir, name)
+            old = None
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    old = f.read()
+            if old != text:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+
+        write(f"{prefix}.h", gen_header(prefix, top, ports, opts.trace))
+        write(f"{prefix}___024root.h", gen_root_header(prefix, top))
+        # verilated.mk precompiles this header for the model's sources.
+        write(f"{prefix}__pch.h", f'// {NOTE.format(top=top)}\n#include "{prefix}.h"\n')
+        write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec))
+        if opts.main:
+            main_cpp = os.path.join(mdir, f"{prefix}__main.cpp")
+            write(f"{prefix}__main.cpp", gen_main(prefix, top))
+            opts.cppfiles.append(main_cpp)
+        target = f"{prefix}__ALL.a"
+        if opts.exe:
+            target = opts.exe_name or prefix
+        write(f"{prefix}_classes.mk", gen_classes_mk(prefix, top, opts.trace))
+        write(f"{prefix}.mk", gen_mk(prefix, top, opts, tools, target, f"{prefix}__arc.o"))
+
+        # 5. Build.
+        if opts.build:
+            jobs = opts.jobs
+            if jobs is None or jobs == 0:
+                jobs = os.cpu_count() or 1
+            cmd = [os.environ.get("MAKE", "make"), "-C", mdir, "-f", f"{prefix}.mk", f"-j{jobs}"]
+            for mf in opts.makeflags:
+                cmd += shlex.split(mf)
+            log.write("$ " + " ".join(shlex.quote(c) for c in cmd) + "\n")
+            log.flush()
+            p = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+            log.write(p.stdout + p.stderr)
+            if p.returncode != 0:
+                die(f"c++ build failed (exit {p.returncode})", (p.stdout + p.stderr).strip())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
