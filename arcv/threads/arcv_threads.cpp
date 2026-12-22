@@ -75,7 +75,7 @@ struct Pool {
   unsigned spin = 20000;
   bool mainPinned = false;
   bool prof = false;
-  uint64_t joinNs = 0, joins = 0;
+  uint64_t joinNs = 0, joins = 0, localNs = 0, lastSpawn = 0;
 
   static uint64_t now() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -110,8 +110,10 @@ struct Pool {
       w->thread.join();
     }
     if (prof) {
-      fprintf(stderr, "[arcv-threads] joins %llu, waited %.3f s\n",
-              (unsigned long long)joins, joinNs * 1e-9);
+      fprintf(stderr,
+              "[arcv-threads] joins %llu, waited %.3f s; calling thread "
+              "between spawn and join %.3f s\n",
+              (unsigned long long)joins, joinNs * 1e-9, localNs * 1e-9);
       for (size_t i = 0; i < workers.size(); ++i)
         if (workers[i])
           fprintf(stderr, "[arcv-threads] worker %zu: %llu calls, %.3f s\n",
@@ -196,11 +198,15 @@ extern "C" void arcv_par_spawn(void *storage, PartFn fn, uint32_t index) {
   w.fn = fn;
   w.arg = storage;
   w.state.store(1, std::memory_order_release);
+  if (pool().prof)
+    pool().lastSpawn = Pool::now();
 }
 
 extern "C" void arcv_par_join(void *) {
   Pool &p = pool();
   uint64_t t0 = p.prof ? Pool::now() : 0;
+  if (p.prof)
+    p.localNs += t0 - p.lastSpawn;
   for (auto &w : p.workers)
     if (w)
       p.waitIdle(*w);
