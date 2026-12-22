@@ -182,6 +182,9 @@ struct ModuleLowering {
   /// previous if ops for the same reset value.
   std::pair<Value, Value> prevReset;
 
+  /// The update ranks computed so far. See `getUpdateRank`.
+  DenseMap<Value, unsigned> updateRanks;
+
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable)
       : moduleOp(moduleOp), builder(moduleOp), allocBuilder(moduleOp),
         initialBuilder(moduleOp), finalBuilder(moduleOp),
@@ -190,6 +193,8 @@ struct ModuleLowering {
   LogicalResult lowerOp(Operation *op);
   Value getAllocatedState(OpResult result);
   Value detectPosedge(Value clock);
+  unsigned getUpdateRank(Value value);
+  unsigned getWakeRank(CoroutineInstanceOp op);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -244,7 +249,21 @@ LogicalResult ModuleLowering::run() {
     allocatedInputs.push_back(state);
   }
 
-  // Lower the ops.
+  // Lower the coroutine instances first, in the order in which the events they
+  // are sensitive to occur. A process that is resumed by a clock edge runs
+  // before the processes resumed by the state elements that update on that
+  // edge. This only affects the order of side effects, such as the lines
+  // printed during one evaluation. Everything a coroutine depends on is lowered
+  // on demand.
+  SmallVector<std::pair<unsigned, CoroutineInstanceOp>> coroutines;
+  for (auto op : moduleOp.getBodyBlock()->getOps<CoroutineInstanceOp>())
+    coroutines.push_back({getWakeRank(op), op});
+  llvm::stable_sort(coroutines, llvm::less_first());
+  for (auto [rank, op] : coroutines)
+    if (failed(lowerOp(op)))
+      return failure();
+
+  // Lower the remaining ops.
   for (auto &op : moduleOp.getOps()) {
     if (mlir::isMemoryEffectFree(&op) &&
         !isa<hw::OutputOp, sim::ClockedTerminateOp>(op))
@@ -404,6 +423,106 @@ Value ModuleLowering::detectPosedge(Value clock) {
   // Detect a rising edge.
   auto edge = comb::XorOp::create(builder, loc, oldClock, clock);
   return comb::AndOp::create(builder, loc, edge, clock);
+}
+
+/// Compute the update rank of a value: the number of consecutive clocked
+/// updates that have to happen after a change of the module inputs before the
+/// value settles. Module inputs and anything computed from them
+/// combinationally have rank 0. A state element updates one step after its
+/// clock, since its new value only becomes visible once everything triggered by
+/// the same clock edge has sampled the old value (nonblocking assignment). A
+/// state element clocked by a rank 0 clock therefore has rank 1, and one
+/// clocked by a clock divider built from such a state element has rank 2. The
+/// values yielded by a coroutine change when the coroutine runs, which is as
+/// soon as the values it is sensitive to change.
+///
+/// Dependency cycles are broken by assuming a rank of 0 for the value at which
+/// the cycle is detected.
+unsigned ModuleLowering::getUpdateRank(Value value) {
+  // Collect the values that determine the rank of `value`, and return the
+  // amount by which the rank of `value` exceeds the maximum over them.
+  auto getDependencies = [](Value value, SmallVectorImpl<Value> &deps) {
+    auto *op = value.getDefiningOp();
+    if (!op)
+      return 0; // module inputs
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      if (!stateOp.getClock())
+        return 0;
+      deps.push_back(stateOp.getClock());
+      return 1;
+    }
+    if (auto dpiOp = dyn_cast<sim::DPICallOp>(op); dpiOp && dpiOp.getClock()) {
+      deps.push_back(dpiOp.getClock());
+      return 1;
+    }
+    if (auto readOp = dyn_cast<MemoryReadPortOp>(op)) {
+      deps.push_back(readOp.getAddress());
+      for (auto *user : readOp.getMemory().getUsers())
+        if (auto writeOp = dyn_cast<MemoryWritePortOp>(user))
+          if (writeOp.getClock())
+            deps.push_back(writeOp.getClock());
+      return 1;
+    }
+    if (auto instOp = dyn_cast<CoroutineInstanceOp>(op)) {
+      for (auto [arg, sensitive] :
+           llvm::zip(instOp.getArgs(), instOp.getSensitivityMask()))
+        if (sensitive)
+          deps.push_back(arg);
+      return 0;
+    }
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      for (auto *user : probeOp.getSignal().getUsers()) {
+        if (auto assignOp = dyn_cast<llhd::AssignOp>(user)) {
+          deps.push_back(assignOp.getValue());
+          if (assignOp.getEnable())
+            deps.push_back(assignOp.getEnable());
+        }
+      }
+      return 0;
+    }
+    if (isa<InstanceOp, llhd::SignalOp, seq::InitialOp>(op))
+      return 0;
+    llvm::append_range(deps, op->getOperands());
+    return 0;
+  };
+
+  // Do a post-order traversal of the dependencies with an explicit stack, since
+  // chains of combinational logic can be deep.
+  SmallVector<std::pair<Value, bool>> worklist;
+  SmallVector<Value> deps;
+  worklist.push_back({value, false});
+  while (!worklist.empty()) {
+    auto [current, visited] = worklist.pop_back_val();
+    deps.clear();
+    unsigned increment = getDependencies(current, deps);
+    if (!visited) {
+      // Insert a preliminary rank of 0, which is what cycles observe.
+      if (!updateRanks.insert({current, 0}).second)
+        continue;
+      worklist.push_back({current, true});
+      for (auto dep : deps)
+        if (!updateRanks.contains(dep))
+          worklist.push_back({dep, false});
+      continue;
+    }
+    unsigned rank = 0;
+    for (auto dep : deps)
+      rank = std::max(rank, updateRanks.lookup(dep));
+    updateRanks[current] = rank + increment;
+  }
+  return updateRanks.lookup(value);
+}
+
+/// Compute the update rank of the latest value a coroutine instance is
+/// sensitive to. This is the rank of the event that resumes the coroutine. A
+/// coroutine without sensitivities is resumed by the passage of time only and
+/// has rank 0.
+unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
+  unsigned rank = 0;
+  for (auto [arg, sensitive] : llvm::zip(op.getArgs(), op.getSensitivityMask()))
+    if (sensitive)
+      rank = std::max(rank, getUpdateRank(arg));
+  return rank;
 }
 
 /// Get the builder appropriate for the given phase.
@@ -895,12 +1014,29 @@ LogicalResult OpLowering::lower(InstanceOp op) {
 LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   assert(phase == Phase::New);
 
-  // A coroutine samples its arguments in the New phase, so that a re-entry sees
-  // the up-to-date values produced in the same evaluation and the change
-  // detector below compares against fresh values.
+  // A coroutine samples the arguments it is sensitive to in the New phase, so
+  // that a re-entry sees the up-to-date values produced in the same evaluation
+  // and the change detector below compares against fresh values.
+  //
+  // The other arguments are values the coroutine merely reads when it runs. A
+  // process resumed by an event runs before the nonblocking updates caused by
+  // that same event become visible: `always @(posedge clk) $display(q)` prints
+  // the value `q` had before the clock edge if `q` is a register on the same
+  // clock. Arguments that settle later than the values the coroutine is
+  // sensitive to are therefore sampled in the Old phase, like the inputs of a
+  // state element (see `getUpdateRank`). All other arguments have settled by
+  // the time the coroutine is resumed and are sampled in the New phase. A
+  // coroutine without sensitivities is resumed by the passage of time only and
+  // is treated like one that is sensitive to the module inputs.
+  unsigned wakeRank = module.getWakeRank(op);
   SmallVector<Value> inputs;
-  for (auto input : op.getArgs())
-    inputs.push_back(lowerValue(input, Phase::New));
+  for (auto [input, sensitive] :
+       llvm::zip(op.getArgs(), op.getSensitivityMask())) {
+    auto inputPhase = Phase::New;
+    if (!sensitive && module.getUpdateRank(input) > wakeRank)
+      inputPhase = Phase::Old;
+    inputs.push_back(lowerValue(input, inputPhase));
+  }
   if (initial)
     return success();
   if (llvm::is_contained(inputs, Value{}))
@@ -970,6 +1106,13 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       anyChange = comb::OrOp::create(module.builder, loc, anyChange, masked);
     }
   }
+
+  // Since the coroutine is going to write new values into the result slots,
+  // insert read ops that keep the old values around for any later ops that
+  // still need them.
+  for (auto [result, slot] : llvm::zip(op.getResults(), resultSlots))
+    module.loweredValues[{result, Phase::Old}] =
+        StateReadOp::create(module.builder, loc, slot);
 
   // Re-enter the coroutine if its scheduled wakeup time has been reached or if
   // an observed argument changed.
