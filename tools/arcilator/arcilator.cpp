@@ -356,6 +356,13 @@ static void bindExecutionEngineSymbol(llvm::orc::SymbolMap &symbolMap,
                                   llvm::JITSymbolFlags::Exported};
 }
 
+// arcv: thread runtime entry points (arcv/threads/arcv_threads.cpp).
+extern "C" {
+void arcv_par_spawn(void *storage, void (*fn)(void *), uint32_t index);
+void arcv_par_join(void *storage);
+void arcv_par_copy(void *storage, uint32_t dst, uint32_t src, uint32_t size);
+}
+
 static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
   auto &runtimeCallbacks = runtime::getArcRuntimeAPICallbacks();
   executionEngine.registerSymbols([&](llvm::orc::MangleAndInterner interner) {
@@ -391,6 +398,12 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameSwapTraceBuffer,
                               runtimeCallbacks.fnSwapTraceBuffer);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_spawn",
+                              &arcv_par_spawn);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_join",
+                              &arcv_par_join);
+    bindExecutionEngineSymbol(symbolMap, interner, "arcv_par_copy",
+                              &arcv_par_copy);
     return symbolMap;
   });
 }

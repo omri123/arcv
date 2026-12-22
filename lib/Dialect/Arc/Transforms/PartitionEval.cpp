@@ -348,6 +348,11 @@ LogicalResult PartitionEvalPass::partition(ModelOp modelOp,
       if (op->getNumRegions() != 0 || !isPure(op))
         top.isOpaque = true;
     });
+    // An operation that uses the result of a serial operation (for example
+    // the state that stores the result of a DPI call) has to stay serial too.
+    for (auto dep : top.deps)
+      if (ops[dep].isOpaque)
+        top.isOpaque = true;
     top.weight = weight;
     top.isUnit = hasEffect || top.isOpaque;
   }

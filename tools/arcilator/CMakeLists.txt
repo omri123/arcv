@@ -48,7 +48,11 @@ set(libs
   MLIRUBDialect
 )
 
-add_circt_tool(arcilator arcilator.cpp DEPENDS ${libs} ${ARCILATOR_JIT_DEPS})
+# arcv: the prototype thread runtime is compiled into the tool so that models
+# built with `--threads=N` can be run by the JIT.
+add_circt_tool(arcilator arcilator.cpp
+  ${CIRCT_MAIN_SRC_DIR}/arcv/threads/arcv_threads.cpp
+  DEPENDS ${libs} ${ARCILATOR_JIT_DEPS})
 if(CIRCT_LIBFST_ENABLED)
   target_compile_definitions(arcilator PRIVATE CIRCT_LIBFST_ENABLED=1)
 endif()
