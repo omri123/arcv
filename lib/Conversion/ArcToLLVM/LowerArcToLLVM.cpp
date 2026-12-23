@@ -1439,8 +1439,100 @@ size_t computeElementByteWidth(ArrayRefType arrayRefType) {
   return llvm::divideCeil(elementBitWidth, 8);
 }
 
+/// Whether the memory of `value` (an arrayref) is only ever read: it is used
+/// only by gets, as the source of copies, as the value of state writes, by
+/// casts to LLVM arrays, and by slices and selects whose results are only read.
+static bool isOnlyRead(Value value) {
+  for (OpOperand &use : value.getUses()) {
+    Operation *user = use.getOwner();
+    if (isa<ArrayRefGetOp, ArrayRefToArrayOp>(user))
+      continue;
+    if (auto copy = dyn_cast<ArrayRefCopyOp>(user)) {
+      if (use.get() == copy.getSource() && copy.getInput() != use.get())
+        continue;
+      return false;
+    }
+    if (auto write = dyn_cast<StateWriteOp>(user)) {
+      if (use.get() == write.getValue() && write.getState() != use.get())
+        continue;
+      return false;
+    }
+    if (auto cast = dyn_cast<UnrealizedConversionCastOp>(user)) {
+      if (cast->getNumResults() == 1 &&
+          isa<LLVM::LLVMArrayType, hw::ArrayType>(cast.getResult(0).getType()))
+        continue;
+      return false;
+    }
+    if (isa<ArrayRefSliceOp>(user) && use.getOperandNumber() == 0 &&
+        isOnlyRead(user->getResult(0)))
+      continue;
+    if (isa<arith::SelectOp>(user) && use.getOperandNumber() != 0 &&
+        isOnlyRead(user->getResult(0)))
+      continue;
+    return false;
+  }
+  return true;
+}
+
+/// Constant arrays that are only read are placed in read-only global memory,
+/// once per distinct constant, instead of being stored into a stack buffer at
+/// every evaluation.
+class ConstantArrayCache {
+public:
+  /// The global holding `init` as an array of `arrayRefType`, or null if the
+  /// element type is not supported.
+  LLVM::GlobalOp getOrCreate(OpBuilder &b, Operation *op,
+                             ArrayRefType arrayRefType, ArrayAttr init) {
+    auto elemType = dyn_cast<IntegerType>(arrayRefType.getElementType());
+    // The arrayref layout pads each element to a power of two of at least one
+    // byte; for integers up to 64 bits that is LLVM's allocation size.
+    if (!elemType || elemType.getWidth() > 64 ||
+        !llvm::all_of(init, [&](Attribute attr) {
+          auto intAttr = dyn_cast<IntegerAttr>(attr);
+          return intAttr && intAttr.getType() == elemType;
+        }))
+      return {};
+    auto key = std::make_pair(Type(arrayRefType), Attribute(init));
+    if (auto it = cache.find(key); it != cache.end())
+      return it->second;
+
+    OpBuilder::InsertionGuard guard(b);
+    auto module = op->getParentOfType<ModuleOp>();
+    b.setInsertionPointToStart(module.getBody());
+    Location loc = op->getLoc();
+    unsigned numElements = arrayRefType.getNumElements();
+    auto globalType = LLVM::LLVMArrayType::get(elemType, numElements);
+    auto name = names.newName("_arc_const_array");
+    auto global = LLVM::GlobalOp::create(
+        b, loc, globalType, /*isConstant=*/true, LLVM::Linkage::Internal, name,
+        /*value=*/Attribute{}, /*alignment=*/0);
+    // Element 0 in memory is the last element of the attribute (see
+    // `ArrayRefCreateOpLowering`).
+    Block *body = b.createBlock(&global.getInitializerRegion());
+    b.setInsertionPointToStart(body);
+    Value array = LLVM::UndefOp::create(b, loc, globalType);
+    for (unsigned i = 0; i < numElements; ++i) {
+      Value elem = LLVM::ConstantOp::create(b, loc, elemType,
+                                            init[numElements - 1 - i]);
+      array = LLVM::InsertValueOp::create(b, loc, array, elem, i);
+    }
+    LLVM::ReturnOp::create(b, loc, array);
+    cache[key] = global;
+    return global;
+  }
+
+  Namespace names;
+
+private:
+  DenseMap<std::pair<Type, Attribute>, LLVM::GlobalOp> cache;
+};
+
 struct ArrayRefAllocOpLowering : public OpConversionPattern<ArrayRefAllocOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ArrayRefAllocOpLowering(const TypeConverter &converter, MLIRContext *context,
+                          const DenseSet<Operation *> &readOnlyConstants,
+                          ConstantArrayCache &constants)
+      : OpConversionPattern(converter, context),
+        readOnlyConstants(readOnlyConstants), constants(constants) {}
 
   LogicalResult
   matchAndRewrite(ArrayRefAllocOp op, OpAdaptor adaptor,
@@ -1448,6 +1540,13 @@ struct ArrayRefAllocOpLowering : public OpConversionPattern<ArrayRefAllocOp> {
     auto ptrTy = LLVM::LLVMPointerType::get(getContext());
     auto i8Ty = rewriter.getI8Type();
     ArrayRefType arrayRefType = op.getType();
+    if (readOnlyConstants.contains(op)) {
+      if (auto global = constants.getOrCreate(rewriter, op, arrayRefType,
+                                              op.getInitAttr())) {
+        rewriter.replaceOpWithNewOp<LLVM::AddressOfOp>(op, global);
+        return success();
+      }
+    }
     size_t byteWidth = computeByteWidth(arrayRefType);
     auto size = LLVM::ConstantOp::create(rewriter, op.getLoc(),
                                          rewriter.getI64Type(), byteWidth);
@@ -1517,6 +1616,8 @@ struct ArrayRefAllocOpLowering : public OpConversionPattern<ArrayRefAllocOp> {
 
 private:
   mutable DenseMap<ArrayRefType, size_t> alignmentCache;
+  const DenseSet<Operation *> &readOnlyConstants;
+  ConstantArrayCache &constants;
 };
 
 struct ArrayRefCreateOpLowering : public OpConversionPattern<ArrayRefCreateOp> {
@@ -1913,7 +2014,6 @@ void LowerArcToLLVMPass::runOnOperation() {
     TimeToIntOpLowering,
     ZeroCountOpLowering,
     ArrayRefCreateOpLowering,
-    ArrayRefAllocOpLowering,
     ArrayRefGetOpLowering,
     ArrayRefInjectOpLowering,
     ArrayRefSliceOpLowering,
@@ -1924,6 +2024,17 @@ void LowerArcToLLVMPass::runOnOperation() {
   >(converter, &getContext());
   // clang-format on
   patterns.add<ExecuteOp>(convert);
+
+  // Constant arrays that are only read live in read-only globals.
+  DenseSet<Operation *> readOnlyConstants;
+  getOperation().walk([&](ArrayRefAllocOp alloc) {
+    if (alloc.getInitAttr() && isOnlyRead(alloc))
+      readOnlyConstants.insert(alloc);
+  });
+  ConstantArrayCache constantArrays;
+  constantArrays.names.add(cache);
+  patterns.add<ArrayRefAllocOpLowering>(converter, &getContext(),
+                                        readOnlyConstants, constantArrays);
 
   StringCache stringCache;
   patterns.add<SimEmitValueOpLowering, SimPrintFormattedProcOpLowering>(

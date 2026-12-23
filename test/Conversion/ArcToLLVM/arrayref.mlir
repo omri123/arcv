@@ -1,5 +1,23 @@
 // RUN: circt-opt %s --lower-arc-to-llvm | FileCheck %s
 
+// A constant array that is only read lives in a read-only global; equal
+// constants share one global. Globals are created at the start of the module,
+// so the zero array (created second, by @ConstantArrayGet below) comes first.
+// Element 0 in memory is the last element of the attribute.
+// CHECK: llvm.mlir.global internal constant @_arc_const_array_0() {{.*}} : !llvm.array<4 x i8>
+// CHECK: llvm.mlir.global internal constant @_arc_const_array() {{.*}} : !llvm.array<4 x i8> {
+// CHECK-NEXT: llvm.mlir.undef : !llvm.array<4 x i8>
+// CHECK-NEXT: llvm.mlir.constant(4 : i8)
+// CHECK-NEXT: llvm.insertvalue {{.*}}[0]
+// CHECK-NEXT: llvm.mlir.constant(3 : i8)
+// CHECK-NEXT: llvm.insertvalue {{.*}}[1]
+// CHECK-NEXT: llvm.mlir.constant(2 : i8)
+// CHECK-NEXT: llvm.insertvalue {{.*}}[2]
+// CHECK-NEXT: llvm.mlir.constant(1 : i8)
+// CHECK-NEXT: llvm.insertvalue {{.*}}[3]
+// CHECK-NEXT: llvm.return
+// CHECK-NOT: llvm.mlir.global internal constant @_arc_const_array
+
 // CHECK-LABEL: @Types
 // CHECK-SAME: %arg0: !llvm.ptr {llvm.dereferenceable = 8 : i64}
 // CHECK-SAME: -> !llvm.ptr
@@ -186,3 +204,45 @@ func.func @ArrayRefInitZeroArray() -> !arc.arrayref<2x!hw.array<1xi32>> {
   return %0 : !arc.arrayref<2x!hw.array<1xi32>>
 }
 
+
+// CHECK-LABEL: @ConstantArrayGet
+// CHECK-NOT: llvm.alloca
+// CHECK: llvm.mlir.addressof @_arc_const_array :
+// CHECK-NOT: llvm.alloca
+// CHECK: llvm.mlir.addressof @_arc_const_array :
+// CHECK-NEXT: llvm.mlir.addressof @_arc_const_array_0 :
+// CHECK-NEXT: llvm.select
+// CHECK-NOT: llvm.alloca
+// CHECK: return
+func.func @ConstantArrayGet(%i: index, %c: i1) -> (i8, i8) {
+  %0 = arc.arrayref.alloc init([1 : i8, 2 : i8, 3 : i8, 4 : i8]) : !arc.arrayref<4xi8>
+  %1 = arc.arrayref.get %0[%i] : !arc.arrayref<4xi8> -> i8
+  %2 = arc.arrayref.alloc init([1 : i8, 2 : i8, 3 : i8, 4 : i8]) : !arc.arrayref<4xi8>
+  %3 = arc.arrayref.alloc init([0 : i8, 0 : i8, 0 : i8, 0 : i8]) : !arc.arrayref<4xi8>
+  %4 = arith.select %c, %2, %3 : !arc.arrayref<4xi8>
+  %5 = arc.arrayref.get %4[%i] : !arc.arrayref<4xi8> -> i8
+  return %1, %5 : i8, i8
+}
+
+// A constant array that may be written keeps its stack buffer.
+// CHECK-LABEL: @ConstantArrayWritten
+// CHECK: llvm.alloca
+// CHECK-NOT: llvm.mlir.addressof
+// CHECK: return
+func.func @ConstantArrayWritten(%i: index, %x: i8) -> i8 {
+  %0 = arc.arrayref.alloc init([1 : i8, 2 : i8, 3 : i8, 5 : i8]) : !arc.arrayref<4xi8>
+  %1 = arc.arrayref.inject %0[%i], %x : !arc.arrayref<4xi8>, i8 -> !arc.arrayref<4xi8>
+  %2 = arc.arrayref.get %1[%i] : !arc.arrayref<4xi8> -> i8
+  return %2 : i8
+}
+
+// Elements wider than 64 bits keep the stack buffer.
+// CHECK-LABEL: @ConstantArrayWide
+// CHECK: llvm.alloca
+// CHECK-NOT: llvm.mlir.addressof
+// CHECK: return
+func.func @ConstantArrayWide(%i: index) -> i65 {
+  %0 = arc.arrayref.alloc init([1 : i65, 2 : i65]) : !arc.arrayref<2xi65>
+  %1 = arc.arrayref.get %0[%i] : !arc.arrayref<2xi65> -> i65
+  return %1 : i65
+}
