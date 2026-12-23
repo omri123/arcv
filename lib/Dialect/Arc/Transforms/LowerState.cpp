@@ -747,6 +747,13 @@ LogicalResult ModuleLowering::checkNewlyAcceptedCoroutines() {
         sensitive.push_back(operand);
     if (sensitive.empty())
       return WalkResult::advance();
+    // A static trigger block sees the changes made at time zero (see
+    // `isStaticTrigger`), unless it waits for a change of a value it computes
+    // itself.
+    if (isStaticTrigger(coroutine) &&
+        !findCoroutine(sensitive, /*throughStates=*/false,
+                       [&](Operation *op) { return op == coroutine; }))
+      return WalkResult::advance();
     if (!cycling.contains(coroutine) &&
         !findCoroutine(sensitive, /*throughStates=*/true,
                        [&](Operation *) { return true; }))

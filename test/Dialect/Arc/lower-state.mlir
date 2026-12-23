@@ -2079,3 +2079,39 @@ hw.module @NoStaticTrigger(in %in: i8) {
   %1 = comb.add %0, %c5 : i8
   arc.coroutine.instance @TriggerBlock(%1) sensitive [true] {seq.static_trigger} : (i8) -> ()
 }
+
+// A static trigger block that waits for a value a cycling process drives is
+// accepted: it sees the change made at time zero.
+
+arc.coroutine.define @CycleGen(%arg: i1) -> (i1, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  %0 = comb.xor %arg, %true : i1
+  arc.coroutine.halt %0, %true, %false, %never : i1, i1, i1, i64
+}
+arc.coroutine.define @TriggerBlockI1(%arg0: i1) -> (i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  cf.br ^bb1(%arg0 : i1)
+^bb1(%0: i1):
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb2(%0 : i1)
+^bb2(%1: i1, %2: i1):
+  %f = sim.fmt.dec %1 : i1
+  sim.proc.print %f
+  cf.br ^bb1(%1 : i1)
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerReaderOfCycle
+// CHECK: arc.coroutine.call @CycleGen
+// CHECK: comb.mux {{.*}} : i1
+// CHECK: arc.coroutine.call @TriggerBlockI1
+// CHECK: arc.coroutine.call @TriggerBlockI1
+hw.module @StaticTriggerReaderOfCycle() {
+  %false = hw.constant false
+  %gk = llhd.sig name "gk" %false : <i1>
+  %0 = llhd.prb %gk : i1
+  %1:2 = arc.coroutine.instance @CycleGen(%0) sensitive [false] : (i1) -> (i1, i1)
+  llhd.assign %gk, %1#0 if %1#1 : i1
+  arc.coroutine.instance @TriggerBlockI1(%0) sensitive [true] {seq.static_trigger} : (i1) -> ()
+}

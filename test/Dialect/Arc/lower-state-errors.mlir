@@ -190,3 +190,27 @@ hw.module @CoroutineUnrelatedReader() {
   // expected-error @below {{'arc.coroutine.instance' op waits for a change of a value that a process computes}}
   arc.coroutine.instance @ReaderCoroutine2(%2) sensitive [true] : (i1) -> ()
 }
+
+// -----
+
+arc.coroutine.define @SelfTrigger(%arg0: i1) -> (i1, i1, i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  cf.br ^bb1(%arg0 : i1)
+^bb1(%0: i1):
+  arc.coroutine.yield (%0, %true, %true, %never : i1, i1, i1, i64), ^bb2
+^bb2(%1: i1):
+  %2 = comb.xor %1, %true : i1
+  cf.br ^bb1(%2 : i1)
+}
+
+// A static trigger block that waits for a change of a value it drives itself
+// (`always @(a) a = ~a;`) keeps the error.
+hw.module @StaticTriggerOnOwnResult() {
+  %false = hw.constant false
+  %a = llhd.sig name "a" %false : <i1>
+  %0 = llhd.prb %a : i1
+  // expected-error @below {{'arc.coroutine.instance' op is on a combinational loop}}
+  %1:2 = arc.coroutine.instance @SelfTrigger(%0) sensitive [true] {seq.static_trigger} : (i1) -> (i1, i1)
+  llhd.assign %a, %1#0 if %1#1 : i1
+}
