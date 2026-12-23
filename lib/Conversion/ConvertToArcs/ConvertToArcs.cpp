@@ -14,6 +14,7 @@
 #include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/ConversionPatternSet.h"
 #include "circt/Support/Namespace.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -56,20 +57,21 @@ static LogicalResult convertInitialValue(seq::CompRegOp reg,
 }
 
 /// Check that a register with a reset is reset to a constant zero, the only
-/// reset value an `arc.state` can represent.
+/// reset value an `arc.state` can represent. This is the same zero test as the
+/// one with which the arc canonicalizer leaves a register's reset in place.
 static LogicalResult checkResetValue(seq::CompRegOp reg) {
   if (!reg.getReset())
     return success();
-  Operation *op = reg.getResetValue().getDefiningOp();
-  if (!op)
+  Value resetValue = reg.getResetValue();
+  APInt constant;
+  if (mlir::matchPattern(resetValue, mlir::m_ConstantInt(&constant)))
+    return constant.isZero()
+               ? success()
+               : reg->emitOpError("is reset to a constant non-zero value; "
+                                  "not supported by ConvertToArcs");
+  if (!resetValue.getDefiningOp())
     return reg->emitOpError(
         "is reset by an input; not supported by ConvertToArcs");
-  if (auto constant = dyn_cast<hw::ConstantOp>(op)) {
-    if (constant.getValue() != 0)
-      return reg->emitOpError("is reset to a constant non-zero value; "
-                              "not supported by ConvertToArcs");
-    return success();
-  }
   return reg->emitOpError("is reset to a value that is not clearly "
                           "constant; not supported by ConvertToArcs");
 }

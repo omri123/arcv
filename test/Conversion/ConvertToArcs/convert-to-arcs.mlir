@@ -547,3 +547,19 @@ hw.module @MergeOnlySameInitial(in %clock: !seq.clock, in %rst: i1, in %a: i4, i
   %5 = comb.xor %sum, %a : i4
   hw.output %0, %1, %2, %3, %4, %5 : i4, i4, i4, i4, i4, i4
 }
+
+// A reset value that is a zero constant other than `hw.constant` is a reset to
+// zero, both for a register absorbed into its input's arc and for one mapped to
+// a shuffling state.
+// CHECK-LABEL: hw.module @ParamValueZeroReset
+hw.module @ParamValueZeroReset(in %clock: !seq.clock, in %rst: i1, in %a: i4, in %b: i4, out x: i4, out y: i4, out z: i4) {
+  // CHECK-DAG: arc.state @{{.+}}(%a, %b) clock %clock reset %rst latency 1 : (i4, i4) -> i4
+  // CHECK-DAG: arc.state @{{.+}}(%{{.+}}) clock %clock reset %rst latency 1 : (i4) -> i4
+  %z = hw.param.value i4 = 0
+  %diff = comb.sub %a, %b : i4
+  %0 = seq.compreg %diff, %clock reset %rst, %z : i4
+  %sum = comb.add %a, %b : i4
+  %1 = seq.compreg %sum, %clock reset %rst, %z : i4
+  %2 = comb.xor %sum, %a : i4
+  hw.output %0, %1, %2 : i4, i4, i4
+}

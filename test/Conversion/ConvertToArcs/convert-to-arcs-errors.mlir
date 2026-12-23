@@ -19,3 +19,14 @@ hw.module @NonZeroResetTrivial(in %clock: !seq.clock, in %rst: i1, in %a: i4, ou
   %0 = seq.compreg %a, %clock reset %rst, %c5_i4 : i4
   hw.output %0 : i4
 }
+
+// -----
+
+hw.module @ParamValueNonZeroReset(in %clock: !seq.clock, in %rst: i1, in %a: i4, in %b: i4, out x: i4, out y: i4) {
+  %c5 = hw.param.value i4 = 5
+  %sum = comb.add %a, %b : i4
+  // expected-error @below {{is reset to a constant non-zero value}}
+  %0 = seq.compreg %sum, %clock reset %rst, %c5 : i4
+  %1 = comb.xor %sum, %a : i4
+  hw.output %0, %1 : i4, i4
+}
