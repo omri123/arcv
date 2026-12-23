@@ -2679,3 +2679,47 @@ moore.module @TypedInstanceWithAttrs(in %a : !moore.l1, out y : !moore.l1) {
   %y = moore.instance "u0" @TypedChild(in: %a: !moore.l1) -> (out: !moore.l1) {sv.attributes = [#sv.attribute<"keep_hierarchy">]}
   moore.output %y : !moore.l1
 }
+
+// A change event on a select or an expression is only an event if the value of
+// the expression changes: it is compared before and after the wait. A change of
+// a whole variable needs no comparison.
+// CHECK-LABEL: hw.module @WaitEventSelect
+moore.module @WaitEventSelect() {
+  %a = moore.variable : <i4>
+  %b = moore.variable : <i4>
+  // CHECK: llhd.process attributes {llhd.initial} {
+  moore.procedure initial {
+    // CHECK:   [[BEFORE:%.+]] = llhd.prb %a
+    // CHECK:   [[BEFORE_BIT:%.+]] = comb.extract [[BEFORE]] from 1 : (i4) -> i2
+    // CHECK:   llhd.wait ({{.+}}), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK:   [[AFTER:%.+]] = llhd.prb %a
+    // CHECK:   [[AFTER_BIT:%.+]] = comb.extract [[AFTER]] from 1 : (i4) -> i2
+    // CHECK:   [[CHANGED:%.+]] = comb.icmp bin ne [[BEFORE_BIT]], [[AFTER_BIT]] : i2
+    // CHECK:   cf.cond_br [[CHANGED]]
+    moore.wait_event {
+      %0 = moore.read %a : ref<i4>
+      %1 = moore.extract %0 from 1 : i4 -> i2
+      moore.detect_event any %1 : i2
+    }
+    moore.return
+  }
+  // CHECK: llhd.process attributes {llhd.initial} {
+  moore.procedure initial {
+    // CHECK:   llhd.wait ({{.+}}), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK:   [[SUM:%.+]] = comb.add
+    // CHECK:   [[CHANGED:%.+]] = comb.icmp bin ne {{%.+}}, [[SUM]] : i4
+    // CHECK:   [[CHANGED2:%.+]] = comb.icmp bin ne
+    // CHECK:   [[ANY:%.+]] = comb.or bin [[CHANGED]], [[CHANGED2]]
+    // CHECK:   cf.cond_br [[ANY]]
+    moore.wait_event {
+      %0 = moore.read %a : ref<i4>
+      %1 = moore.read %b : ref<i4>
+      %2 = moore.add %0, %1 : i4
+      moore.detect_event any %2 : i4
+      moore.detect_event any %1 : i4
+    }
+    moore.return
+  }
+}

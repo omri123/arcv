@@ -750,14 +750,32 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
     SmallVector<Value> valuesBefore;
     rewriter.setInsertionPointToEnd(waitBlock);
     auto clonedOp = cast<WaitEventOp>(rewriter.clone(*op));
+    // If every event is a change of a whole variable (`@(a or b)`), a change
+    // of an observed value is an event, and no comparison is needed. A change
+    // of a select or an expression (`@(a[0])`, `@(a + b)`) is only an event if
+    // the value of the expression changed, so it is compared like an edge.
+    // Values that are not integers can only be compared as a whole.
     bool allDetectsAreAnyChange = true;
+    bool anyNotInt = false;
     for (auto detectOp :
          llvm::make_early_inc_range(clonedOp.getOps<DetectEventOp>())) {
-      if (detectOp.getEdge() != Edge::AnyChange || detectOp.getCondition())
+      auto input = detectOp.getInput();
+      bool wholeValue =
+          input.getDefiningOp<ReadOp>() ||
+          !clonedOp->isAncestor(input.getParentRegion()->getParentOp());
+      if (detectOp.getEdge() != Edge::AnyChange || detectOp.getCondition() ||
+          !wholeValue)
         allDetectsAreAnyChange = false;
-      valuesBefore.push_back(detectOp.getInput());
+      if (!isa<IntType>(input.getType()))
+        anyNotInt = true;
+      valuesBefore.push_back(input);
       rewriter.eraseOp(detectOp);
     }
+    if (anyNotInt && llvm::all_of(detectOps, [](DetectEventOp detectOp) {
+          return detectOp.getEdge() == Edge::AnyChange &&
+                 !detectOp.getCondition();
+        }))
+      allDetectsAreAnyChange = true;
 
     // Determine the values used during event detection that are defined outside
     // the `wait_event`'s body region. We want to wait for a change on these
