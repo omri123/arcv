@@ -688,6 +688,26 @@ bool Context::mayHaveSideEffects(
   return false;
 }
 
+/// Check whether `type` is a packed type of known size that a zero integer
+/// converts to: no unions, whose conversions are not lowered further down.
+static bool isZeroInitializable(Type type) {
+  auto packed = dyn_cast<moore::PackedType>(type);
+  if (!packed || !packed.getBitSize())
+    return false;
+  std::function<bool(Type)> hasUnion = [&](Type t) -> bool {
+    if (isa<moore::UnionType>(t))
+      return true;
+    if (auto array = dyn_cast<moore::ArrayType>(t))
+      return hasUnion(array.getElementType());
+    if (auto strukt = dyn_cast<moore::StructType>(t))
+      return llvm::any_of(strukt.getMembers(), [&](const auto &member) {
+        return hasUnion(member.type);
+      });
+    return false;
+  };
+  return !hasUnion(type);
+}
+
 namespace {
 /// A visitor handling expressions that can be lowered as lvalue and rvalue.
 struct ExprVisitor {
@@ -2580,11 +2600,15 @@ struct RvalueExprVisitor : public ExprVisitor {
     }
 
     // Convert the call arguments. Input arguments are converted to an rvalue.
-    // All other arguments are converted to lvalues and passed into the
-    // function by reference. If a call argument's type doesn't match the
-    // declared argument's type, `output` and `inout` arguments are instead
-    // routed through a local temporary of the declared type, converting on
-    // copy-in and copy-out. See IEEE 1800-2017 §13.5 and §4.9.7.
+    // `ref` arguments are passed by reference. `output` and `inout` arguments
+    // are passed by value (IEEE 1800-2017 §13.5.1): each gets a local temporary
+    // of the declared type, initialized from the call argument for `inout`
+    // (copy-in), and copied back to the call argument after the call returns
+    // (copy-out), left to right, converting as needed (§4.9.7). The callee
+    // never sees the caller's variable under the argument's name, so writes to
+    // the argument are not visible to the caller before the call returns and
+    // an `output` argument the callee does not assign copies out the
+    // temporary's initial value.
     struct Writeback {
       Value temp;
       Value lvalue;
@@ -2626,14 +2650,27 @@ struct RvalueExprVisitor : public ExprVisitor {
             return {};
           }
           value = lvalue;
-        } else if (lvalue.getType() == refType) {
-          value = lvalue;
         } else {
           Value copyIn;
           if (declArg->direction == slang::ast::ArgumentDirection::InOut) {
             copyIn = moore::ReadOp::create(builder, loc, lvalue);
             copyIn = context.materializeConversion(unpackedType, copyIn,
                                                    expr->type->isSigned(), loc);
+            if (!copyIn)
+              return {};
+          } else if (isZeroInitializable(unpackedType)) {
+            // An `output` argument starts at its type's default value (X for
+            // four-valued types, §6.8). The callee may leave it unassigned on
+            // some paths and still copies it out; start it at zero, which is
+            // what a two-valued simulation of the X shows and what Verilator
+            // does, rather than leaving the temporary undefined.
+            auto packed = cast<moore::PackedType>(unpackedType);
+            auto intType = moore::IntType::get(context.getContext(),
+                                               *packed.getBitSize(),
+                                               packed.getDomain());
+            copyIn = moore::ConstantOp::create(builder, loc, intType, 0);
+            copyIn =
+                context.materializeConversion(unpackedType, copyIn, false, loc);
             if (!copyIn)
               return {};
           }

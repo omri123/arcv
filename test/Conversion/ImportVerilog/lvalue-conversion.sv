@@ -29,7 +29,8 @@ module LvalueConversions;
     // CHECK: moore.blocking_assign %r, [[CVT1]] : f64
     funcInout(r);
 
-    // CHECK: [[TMP1:%.+]] = moore.variable : <i64>
+    // CHECK: [[ZERO1:%.+]] = moore.constant 0 : i64
+    // CHECK: [[TMP1:%.+]] = moore.variable [[ZERO1]] : <i64>
     // CHECK: func.call @funcOutput([[TMP1]])
     // CHECK: [[OUT1:%.+]] = moore.read [[TMP1]] : ref<i64>
     // CHECK: [[CVT2:%.+]] = moore.sint_to_real [[OUT1]] : i64 -> f64
@@ -45,7 +46,8 @@ module LvalueConversions;
     // CHECK: moore.blocking_assign %r, [[CVT4]] : f64
     taskInout(r);
 
-    // CHECK: [[TMP3:%.+]] = moore.variable : <i64>
+    // CHECK: [[ZERO3:%.+]] = moore.constant 0 : i64
+    // CHECK: [[TMP3:%.+]] = moore.variable [[ZERO3]] : <i64>
     // CHECK: moore.call_coroutine @taskOutput([[TMP3]])
     // CHECK: [[OUT3:%.+]] = moore.read [[TMP3]] : ref<i64>
     // CHECK: [[CVT5:%.+]] = moore.sint_to_real [[OUT3]] : i64 -> f64

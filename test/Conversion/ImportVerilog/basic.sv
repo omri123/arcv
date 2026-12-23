@@ -2321,8 +2321,17 @@ function void funcArgs2();
   // CHECK: %z = moore.variable
   // CHECK: %w = moore.variable
   int x, y, z, w;
+  // Output and inout arguments go through temporaries (copy-in, copy-out).
   // CHECK: [[TMP:%.+]] = moore.constant 42
-  // CHECK: call @funcArgs1([[TMP]], %x, %y, %z, %w)
+  // CHECK: [[ZERO:%.+]] = moore.constant 0 : i32
+  // CHECK: [[B:%.+]] = moore.variable [[ZERO]] : <i32>
+  // CHECK: [[YIN:%.+]] = moore.read %y
+  // CHECK: [[C:%.+]] = moore.variable [[YIN]] : <i32>
+  // CHECK: call @funcArgs1([[TMP]], [[B]], [[C]], %z, %w)
+  // CHECK: [[BOUT:%.+]] = moore.read [[B]]
+  // CHECK: moore.blocking_assign %x, [[BOUT]]
+  // CHECK: [[COUT:%.+]] = moore.read [[C]]
+  // CHECK: moore.blocking_assign %y, [[COUT]]
   funcArgs1(42, x, y, z, w);
   // CHECK: return
 endfunction
