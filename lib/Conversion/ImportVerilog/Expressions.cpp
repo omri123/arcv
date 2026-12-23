@@ -741,6 +741,30 @@ static Value materializeDefaultValue(OpBuilder &builder, Location loc,
       return {};
     return moore::StructCreateOp::create(builder, loc, strukt, fields);
   }
+  // A union holds the default value of one member. Packed unions: all members
+  // have the union's width; take one of the union's domain, so that a union
+  // with a four-valued member starts at X. Unpacked unions: the first member.
+  auto unionOf = [&](Type unionType, ArrayRef<moore::StructLikeMember> members,
+                     std::optional<moore::Domain> domain) -> Value {
+    const moore::StructLikeMember *chosen = nullptr;
+    for (const auto &member : members) {
+      if (!domain || member.type.getDomain() == *domain) {
+        chosen = &member;
+        break;
+      }
+    }
+    if (!chosen)
+      return {};
+    auto value = materializeDefaultValue(builder, loc, chosen->type);
+    if (!value)
+      return {};
+    return moore::UnionCreateOp::create(builder, loc, unionType, value,
+                                        chosen->name);
+  };
+  if (auto onion = dyn_cast<moore::UnionType>(type))
+    return unionOf(onion, onion.getMembers(), onion.getDomain());
+  if (auto onion = dyn_cast<moore::UnpackedUnionType>(type))
+    return unionOf(onion, onion.getMembers(), std::nullopt);
   return {};
 }
 

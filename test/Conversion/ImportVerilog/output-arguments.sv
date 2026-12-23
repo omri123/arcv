@@ -168,6 +168,22 @@ function automatic void UnpackedOutputs(ref logic [7:0] a [2], ref mixed_t m);
   MixedOut(m);
 endfunction
 
+typedef union packed { logic [7:0] w; bit [7:0] b; } union_t;
+function automatic void UnionOut(output union_t u);
+  u.b = 8'd1;
+endfunction
+
+// CHECK-LABEL: func.func private @UnionOutput(
+// CHECK-SAME: [[U:%.+]]: !moore.ref<union<{w: l8, b: i8}>>
+function automatic void UnionOutput(ref union_t u);
+  // A packed union with a four-valued member starts at X through that member.
+  // CHECK: [[X:%.+]] = moore.constant hXX : l8
+  // CHECK: [[D:%.+]] = moore.union_create [[X]] {fieldName = "w"} : l8 -> union<{w: l8, b: i8}>
+  // CHECK: [[T:%.+]] = moore.variable [[D]] : <union<{w: l8, b: i8}>>
+  // CHECK: call @UnionOut([[T]])
+  UnionOut(u);
+endfunction
+
 module OutputArgs;
   int x, y;
   logic [7:0] v;
@@ -175,6 +191,7 @@ module OutputArgs;
   pair_t p;
   logic [7:0] ua [2];
   mixed_t mx;
+  union_t un;
   initial begin
     OutputCopyOut(x, y);
     OutputAliased(x);
@@ -184,5 +201,6 @@ module OutputArgs;
     TaskCopyOut(x);
     OutputStartsAtDefault(w, p);
     UnpackedOutputs(ua, mx);
+    UnionOutput(un);
   end
 endmodule
