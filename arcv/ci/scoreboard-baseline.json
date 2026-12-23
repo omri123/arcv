@@ -5,25 +5,25 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT f198f5d63",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT f198f5d63; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e3a6d1168",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e3a6d1168; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
  "summary": {
   "probes": {
    "design": {
-    "arcilator": 10,
+    "arcilator": 11,
     "circt-verilog": 17,
     "tests": 19
    },
    "tb": {
-    "arcilator": 1,
+    "arcilator": 2,
     "circt-verilog": 7,
     "tests": 11
    },
    "total": {
-    "arcilator": 11,
+    "arcilator": 13,
     "circt-verilog": 24,
     "tests": 30
    }
@@ -231,13 +231,10 @@
    "suite": "probes"
   },
   "probe/d08_imm_assert": {
-   "errors": {
-    "arc_build": "error: 'llhd.drv' op operand #0 must be a reference to a signal or variable, but got '!arc.state<i8>'"
-   },
    "feature": "immediate assertion in clocked logic",
    "kind": "design",
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "probes"
@@ -354,13 +351,10 @@
    "suite": "probes"
   },
   "probe/t01_timed_tb": {
-   "errors": {
-    "arc_sim": "error: 'arc.coroutine.instance' op is on a combinational loop: the process reads a value it drives and waits for a change of a value; such a process is not supported (it would miss a change made at ti"
-   },
    "feature": "basic timed testbench: clock by #delay, $display, $finish",
    "kind": "tb",
    "stages": {
-    "arc_sim": "fail",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "probes"
