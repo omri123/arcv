@@ -430,12 +430,26 @@ class Tools:
             self.libdirs = [d for d in libdirs.split(":") if d]
         else:
             self.libdirs = [os.path.join(root, "lib")]
-            cache = os.path.join(root, "CMakeCache.txt")
-            if os.path.isfile(cache):
-                with open(cache, encoding="utf-8", errors="replace") as f:
-                    m = re.search(r"^LLVM_DIR:[A-Z]*=(.*)/lib/cmake/llvm$", f.read(), re.M)
+        llvm_dir = None
+        cache = os.path.join(root, "CMakeCache.txt")
+        if os.path.isfile(cache):
+            with open(cache, encoding="utf-8", errors="replace") as f:
+                m = re.search(r"^LLVM_DIR:[A-Z]*=(.*)$", f.read(), re.M)
+            if m:
+                llvm_dir = m.group(1).strip()
+        if llvm_dir and not libdirs:
+            self.libdirs.append(os.path.normpath(os.path.join(llvm_dir, "..", "..")))
+        # LLVM headers for the output helper (gen_io_helper).
+        inc = os.environ.get("ARCV_LLVM_INCLUDE")
+        self.llvm_includes = [d for d in (inc or "").split(":") if d]
+        if not inc and llvm_dir:
+            try:
+                with open(os.path.join(llvm_dir, "LLVMConfig.cmake"), encoding="utf-8") as f:
+                    m = re.search(r'^set\(LLVM_INCLUDE_DIRS "([^"]*)"\)', f.read(), re.M)
                 if m:
-                    self.libdirs.append(os.path.join(m.group(1), "lib"))
+                    self.llvm_includes = [d for d in m.group(1).split(";") if d]
+            except OSError:
+                pass
         self._vroot = None
 
     def tool(self, name):
@@ -569,6 +583,8 @@ def module_ports(mlir_path, top):
             break
     ports = []
     for item in split_top_level(rest[1:end]):
+        # The front end output carries locations (`loc(#loc3)`) after the type.
+        item = re.sub(r"\s+loc\(.*\)\s*$", "", item)
         m = re.match(r"\s*(in|out|inout)\s+%?(\"[^\"]*\"|[\w$.]+)\s*:\s*(.*\S)\s*$", item)
         if not m:
             die(f"cannot parse port '{item.strip()}' of module '{name}'")
@@ -580,17 +596,112 @@ def check_timing(mlir_path, opts):
     """Delays need --timing.  Verilator ignores them under --no-timing and
     asks for one of the two options otherwise; the back end here always
     schedules them, so both cases are errors instead of a silent difference."""
-    if opts.timing:
-        return
     with open(mlir_path, encoding="utf-8", errors="replace") as f:
         delayed = any(re.search(r"\bllhd\.wait\b.*\bdelay\b", line) for line in f)
-    if not delayed:
-        return
+    if opts.timing or not delayed:
+        return delayed
     if opts.timing is None:
         die("the design has delays: use --timing (as with Verilator, which asks for "
             "--timing or --no-timing)")
     die("unsupported: --no-timing with a design that has delays (Verilator ignores the "
         "delays; arcv cannot, the result would differ)")
+
+
+LOC_ALIAS = re.compile(r"^(#loc\d*) = loc\((.*)\)\s*$")
+
+
+def source_line(loc, aliases, depth=0):
+    """First `"file":line` of an MLIR location, following `#locN` aliases (the
+    callee comes first in a call-site location, the first part in a fused
+    one).  Returns (file, line) or None."""
+    if depth > 64:
+        return None
+    for m in re.finditer(r'#loc\d*|"((?:[^"\\]|\\.)*)":(\d+):\d+', loc):
+        if m.group(0).startswith("#"):
+            found = source_line(aliases.get(m.group(0), ""), aliases, depth + 1)
+            if found:
+                return found
+        else:
+            return mlir_unescape(m.group(1)), int(m.group(2))
+    return None
+
+
+def mlir_unescape(text):
+    out = bytearray()
+    i = 0
+    raw = text.encode("utf-8")
+    while i < len(raw):
+        c = raw[i]
+        if c == 0x5C and i + 1 < len(raw):  # backslash
+            nxt = raw[i + 1:i + 3]
+            if re.fullmatch(rb"[0-9A-Fa-f]{2}", nxt):
+                out.append(int(nxt, 16))
+                i += 3
+                continue
+            out.append(raw[i + 1])
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def mlir_string(text):
+    """MLIR string literal: printable ASCII as is, everything else as \\XX."""
+    out = []
+    for b in text.encode("utf-8"):
+        ch = chr(b)
+        out.append(ch if 0x20 <= b < 0x7F and ch not in '"\\' else "\\%02X" % b)
+    return '"' + "".join(out) + '"'
+
+
+def instrument_terminations(mlir_path, sources=()):
+    """Verilator's runtime prints `- <file>:<line>: Verilog $finish` each time a
+    `$finish` runs, in the order of the design's own output.  The front end
+    lowers `$finish` to `sim.terminate success` and does not print anything,
+    so a print of that line is inserted before each of them here, with the
+    source line from the location.
+
+    `$stop` (`sim.pause`) and `$fatal` (`sim.terminate failure`) are reported
+    by the generated model class instead (Verilator prints nothing for them
+    once the simulation has finished, which only the model can tell).  Returns
+    the distinct (file, line) of those failure sites."""
+    with open(mlir_path, encoding="utf-8", errors="replace") as f:
+        lines = f.read().split("\n")
+    aliases = {}
+    for line in lines:
+        m = LOC_ALIAS.match(line)
+        if m:
+            aliases[m.group(1)] = m.group(2)
+    # Verilator names a source file as it was given on the command line; the
+    # front end may name it relative to the working directory instead.
+    spelled = {os.path.realpath(f): f for f in sources}
+
+    def given(where):
+        if where:
+            return spelled.get(os.path.realpath(where[0]), where[0]), where[1]
+        return where
+
+    out, failures, count = [], [], 0
+    op = re.compile(r"^(\s*)(sim\.terminate\s+(success|failure)|sim\.pause)\b.*?\bloc\((.*)\)\s*$")
+    for line in lines:
+        m = op.match(line)
+        if m:
+            where = given(source_line(m.group(4), aliases))
+            if m.group(3) == "success":
+                file, num = where if where else ("", 0)
+                msg = f"- {file}:{num}: Verilog $finish\n"
+                name = f"%arcv_finish_message_{count}"
+                count += 1
+                out.append(f"{m.group(1)}{name} = sim.fmt.literal {mlir_string(msg)}")
+                out.append(f"{m.group(1)}sim.proc.print {name}")
+            elif where not in failures:
+                failures.append(where)
+        out.append(line)
+    if count:
+        with open(mlir_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(out))
+    return failures
 
 
 def type_bits(ty):
@@ -777,7 +888,7 @@ class {p}___024root {{
 """
 
 
-def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12):
+def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=None):
     shadows = "\n".join(f"    {x.ctype} {x.cname}{{}};" for x in ports if not x.aliased)
     inits = []
     for x in ports:
@@ -795,6 +906,10 @@ def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12):
             copy_out.append(f"    impl.{x.cname} = {{}};" if x.wide else f"    impl.{x.cname} = 0;")
             copy_out.append(f"    std::memcpy(&impl.{x.cname}, state + {x.offset}, {x.state_bytes});")
     nl = "\n"
+    # Source position reported for $stop / $fatal: known when the design has
+    # one such statement, else Verilator's message without a position.
+    stop_file, stop_line = stop_site or ("", 0)
+    stop_file = cxx_string(stop_file)
     return f"""// {NOTE.format(top=top)}
 //
 // Connects class {p} to the compiled Arc model: allocation through the Arc
@@ -805,11 +920,15 @@ def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12):
 
 #include "circt/Dialect/Arc/Runtime/ArcRuntime.h"
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
 extern "C" {{
 extern ArcRuntimeModelInfo {sym};
+// Writes out what the model printed (the Arc runtime buffers it apart from
+// stdio); defined in {p}__arcvio.o.
+void {p}__arcvFlushModelOutput();
 }}
 
 // Layout of the header at the start of every Arc model state.
@@ -848,14 +967,27 @@ struct {p}__ArcvImpl {{
         const uint64_t fs = contextTime * femtosPerTick;
         std::memcpy(state + kArcTimeFs, &fs, sizeof fs);
     }}
+    // Call one of the model's functions so that its output lands between
+    // the application's output before and after the call, as with a model
+    // that prints through stdio.
+    template <typename Fn> uint64_t call(Fn fn) {{
+        std::fflush(stdout);
+        const uint64_t status = fn();
+        {p}__arcvFlushModelOutput();
+        return status;
+    }}
     // Pass a termination of the model on to the application, once.
+    // `$finish` (1): the model printed Verilator's `- <file>:<line>: Verilog
+    // $finish` line itself; the context records the finish.  `$stop` or
+    // `$fatal` (2): Verilator's handling of `$stop`, through its runtime
+    // (message, then exit with status 1 unless the context is told otherwise).
     void report(VerilatedContext* context, uint64_t status) {{
         if (status == 0 || terminationSeen) return;
         terminationSeen = true;
         if (status == 1) {{
             context->gotFinish(true);
         }} else {{
-            VL_FATAL_MT("{top}", 0, "", "the design stopped with an error ($fatal)");
+            vl_stop({stop_file}, {stop_line}, instanceName.c_str());
         }}
     }}
 }};
@@ -866,6 +998,7 @@ struct {p}__ArcvImpl {{
 {nl.join(inits)}
     , rootp(&m_impl->root) {{
     VerilatedContext* const ctx = contextp();
+    VerilatedContext::checkMagic(ctx);  // a deleted context is an error, as for Verilator models
     Verilated::threadContextp(ctx);
     // Time scale of the design: unit 1e{tunit} s, precision 1e{tprec} s.
     ctx->timeunit({tunit});
@@ -893,11 +1026,23 @@ void {p}::eval_step() {{
     if (!impl.started) {{
         impl.started = true;
         m_didInit = true;
-        impl.report(contextp(), arcRuntimeInitialize(impl.instance));
-        if (impl.terminationSeen) return;
+        impl.report(contextp(), impl.call([&] {{ return arcRuntimeInitialize(impl.instance); }}));
     }}
 {nl.join(copy_in)}
-    const uint64_t status = arcRuntimeEval(impl.instance);
+    uint64_t status;
+    if (!impl.terminationSeen) {{
+        status = impl.call([&] {{ return arcRuntimeEval(impl.instance); }});
+    }} else {{
+        // A Verilator model keeps evaluating after $finish: processes woken
+        // by input changes still run.  The Arc runtime would skip the model,
+        // so its eval function is called directly; the termination flag
+        // stays set in the state, and the model itself no longer resumes
+        // processes that wait for time or for the end of the simulation.
+        status = impl.call([&] {{
+            if ({sym}.evalFn) {sym}.evalFn(state);
+            return impl.slot(kArcTermination) & 0xff;
+        }});
+    }}
 {nl.join(copy_out)}
     impl.report(contextp(), status);
 }}
@@ -905,7 +1050,9 @@ void {p}::eval_step() {{
 void {p}::eval_end_step() {{}}
 
 void {p}::final() {{
-    if (m_impl->started) arcRuntimeFinalize(m_impl->instance);
+    {p}__ArcvImpl& impl = *m_impl;
+    if (!impl.started) return;
+    impl.report(contextp(), impl.call([&] {{ return arcRuntimeFinalize(impl.instance); }}));
 }}
 
 bool {p}::eventsPending() {{
@@ -932,30 +1079,69 @@ unsigned {p}::threads() const {{ return 1; }}
 """
 
 
+def cxx_string(text):
+    out = []
+    for b in text.encode("utf-8"):
+        ch = chr(b)
+        out.append(ch if 0x20 <= b < 0x7F and ch not in '"\\?' else "\\%03o" % b)
+    return '"' + "".join(out) + '"'
+
+
+def gen_io_helper(p, top):
+    """Source of {p}__arcvio.o.  The Arc runtime prints the model's $display
+    output through LLVM's buffered stdout stream, not through stdio; this
+    helper writes that buffer out.  It is compiled by arcv against the LLVM
+    headers of the CIRCT build, so the generated model and the application
+    need no LLVM headers."""
+    return f"""// {NOTE.format(top=top)}
+//
+// Flush of the model's output stream (see {p}.cpp).
+
+#include "llvm/Support/raw_ostream.h"
+
+#include <cstdint>
+
+extern "C" uint8_t* arcRuntimeIR_getStdoutStream();
+
+extern "C" void {p}__arcvFlushModelOutput() {{
+    reinterpret_cast<llvm::raw_ostream*>(arcRuntimeIR_getStdoutStream())->flush();
+}}
+"""
+
+
 def gen_trace_stub(p, top):
     return f"""void {p}::arcvAttachTrace(VerilatedTraceBaseC*) {{
     VL_FATAL_MT("{top}", 0, "", "trace() needs a model built with --trace");
 }}"""
 
 
-def gen_main(p, top):
+def gen_main(p, top, timing, delays):
+    """--main / --binary: Verilator's stand-alone program in behaviour (run
+    until $finish; with --timing until no event is left; one time unit per
+    step for a design without delays; final blocks; the runtime's summary)."""
+    if timing and delays:
+        advance = "if (!model.eventsPending()) break;\n        context.time(model.nextTimeSlot());"
+    elif timing:
+        advance = "if (!model.eventsPending()) break;\n        context.time(context.time() + 1);"
+    else:
+        advance = "context.time(context.time() + 1);"
     return f"""// {NOTE.format(top=top)}
 //
-// Stand-alone simulation program (--main / --binary): run the design until it
-// finishes or has nothing left to wait for.
+// Stand-alone simulation program (--main / --binary).
 
 #include "{p}.h"
 
 int main(int argc, char** argv) {{
     VerilatedContext context;
     context.commandArgs(argc, argv);
-    {p} model(&context);
+    {p} model(&context, "TOP");
     for (;;) {{
+        if (context.gotFinish()) break;
         model.eval();
-        if (context.gotFinish() || !model.eventsPending()) break;
-        context.time(model.nextTimeSlot());
+        {advance}
     }}
     model.final();
+    context.statsPrintSummary();
     return 0;
 }}
 """
@@ -991,7 +1177,7 @@ VM_GLOBAL_FAST += {runtime}
 """
 
 
-def gen_mk(p, top, opts, tools, target, arc_obj):
+def gen_mk(p, top, opts, tools, target, arc_objs):
     mdir = os.path.abspath(opts.mdir)
 
     def from_mdir(path):
@@ -1002,6 +1188,10 @@ def gen_mk(p, top, opts, tools, target, arc_obj):
     for d in tools.libdirs:
         ldlibs += [f"-L{d}", f"-Wl,-rpath,{d}"]
     ldlibs.append("-lCIRCTArcRuntime")
+    # The output flush helper calls into LLVMSupport (shared or static).
+    if any(os.path.exists(os.path.join(d, n)) for d in tools.libdirs
+           for n in ("libLLVMSupport.so", "libLLVMSupport.a")):
+        ldlibs.append("-lLLVMSupport")
     text = f"""# {NOTE.format(top=top)}
 #
 # Builds model {p}:  make -C <this directory> -f {p}.mk [{target}]
@@ -1021,8 +1211,9 @@ VM_USER_LDLIBS = {" ".join(ldlibs)}
 include {p}_classes.mk
 include $(VERILATOR_ROOT)/include/verilated.mk
 
-# The design compiled by arcilator is an object arcv already produced.
-$(VM_PREFIX)__ALL.a: {arc_obj}
+# The design compiled by arcilator and the output helper are objects arcv
+# already produced.
+$(VM_PREFIX)__ALL.a: {" ".join(arc_objs)}
 """
     if opts.exe:
         # A source is named in its rule as on the command line and found by
@@ -1407,8 +1598,10 @@ def front_end_args(opts):
     for d in opts.incdirs:
         if os.path.isdir(d):
             args += ["-I", d]
+    # A define without a value is empty for Verilator; the front end would
+    # make it 1.
     for d in opts.defines:
-        args += ["-D", d]
+        args += ["-D", d if "=" in d else d + "="]
     for u in opts.undefines:
         args += ["-U", u]
     for g in opts.params:
@@ -1483,10 +1676,13 @@ def main(argv):
         # 1. Front end.
         base = os.path.join(mdir, "arcv_model")
         mlir = base + ".mlir"
-        run_stage("circt-verilog", [cv] + front_end_args(opts) + opts.vfiles + ["-o", mlir] +
+        # With locations: they give the source lines of $finish, $stop, $fatal.
+        run_stage("circt-verilog", [cv] + front_end_args(opts) + opts.vfiles +
+                  ["--mlir-print-debuginfo", "-o", mlir] +
                   shlex.split(os.environ.get("ARCV_CIRCT_VERILOG_ARGS", "")), log)
         top, raw_ports = module_ports(mlir, opts.top)
-        check_timing(mlir, opts)
+        delays = check_timing(mlir, opts)
+        stop_sites = instrument_terminations(mlir, opts.vfiles + opts.libfiles)
         # Verilator: V + the --top-module name, else V + the first source file's base name.
         prefix = opts.prefix or "V" + mangle(
             opts.top or os.path.splitext(os.path.basename(opts.vfiles[0]))[0])
@@ -1548,6 +1744,17 @@ def main(argv):
         if not objcopy:
             die("cannot find objcopy or llvm-objcopy on PATH")
         run_stage("objcopy", [objcopy, f"--redefine-sym={info_sym}={own_sym}", obj], log)
+        # Output helper, compiled here against LLVM's headers.
+        io_src = os.path.join(mdir, f"{prefix}__arcvio.cpp")
+        io_obj = os.path.join(mdir, f"{prefix}__arcvio.o")
+        with open(io_src, "w", encoding="utf-8") as f:
+            f.write(gen_io_helper(prefix, top))
+        if not tools.llvm_includes:
+            die("cannot find the LLVM headers of the CIRCT build; set ARCV_LLVM_INCLUDE")
+        cxx = shlex.split(os.environ.get("CXX", "") or "c++")
+        run_stage("c++ (output helper)", cxx + ["-std=c++17", "-O2", "-fPIC", "-DNDEBUG",
+                  "-DLLVM_DISABLE_ABI_BREAKING_CHECKS_ENFORCING=1"] +
+                  [f"-I{d}" for d in tools.llvm_includes] + ["-c", io_src, "-o", io_obj], log)
         os.remove(bc)
         if os.environ.get("ARCV_KEEP", "1") == "0":
             for f in (mlir, ll):
@@ -1573,16 +1780,19 @@ def main(argv):
         write(f"{prefix}___024root.h", gen_root_header(prefix, top))
         # verilated.mk precompiles this header for the model's sources.
         write(f"{prefix}__pch.h", f'// {NOTE.format(top=top)}\n#include "{prefix}.h"\n')
-        write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec))
+        stop_site = stop_sites[0] if len(stop_sites) == 1 else None
+        write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec,
+                                          stop_site))
         if opts.main:
             main_cpp = os.path.join(mdir, f"{prefix}__main.cpp")
-            write(f"{prefix}__main.cpp", gen_main(prefix, top))
+            write(f"{prefix}__main.cpp", gen_main(prefix, top, opts.timing, delays))
             opts.cppfiles.append(main_cpp)
         target = f"{prefix}__ALL.a"
         if opts.exe:
             target = opts.exe_name or prefix
         write(f"{prefix}_classes.mk", gen_classes_mk(prefix, top, opts.trace))
-        write(f"{prefix}.mk", gen_mk(prefix, top, opts, tools, target, f"{prefix}__arc.o"))
+        write(f"{prefix}.mk", gen_mk(prefix, top, opts, tools, target,
+                                     [f"{prefix}__arc.o", f"{prefix}__arcvio.o"]))
 
         # 5. Build.
         if opts.build:

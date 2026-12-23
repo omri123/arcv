@@ -1,0 +1,4 @@
+Hello from the design
+- hello.sv:5: Verilog $finish
+evals=1
+exit=0

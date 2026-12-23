@@ -173,6 +173,61 @@ class CommandLine(unittest.TestCase):
                          ["1ps", "10ps", "100ps", "1ns", "1s"])
 
 
+class FrontEndText(unittest.TestCase):
+    """Rewrites of the front end's input and output that need no tools."""
+
+    def test_define_without_value_is_empty(self):
+        o = parse("+define+A+B=2", "-DC", "t.v")
+        o.fallback_timescale = (-12, -12)
+        args = arcv.front_end_args(o)
+        self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "-D"], ["A=", "B=2", "C="])
+
+    def test_ports_with_locations(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.mlir")
+            with open(path, "w") as f:
+                f.write('#loc2 = loc("t.sv":1:16)\nmodule {\n  hw.module @t(in %clk : !seq.clock loc(#loc2), '
+                        'in %d : i8 loc("t.sv":1:30), out q : i8) {\n  }\n}\n')
+            self.assertEqual(arcv.module_ports(path, "t"),
+                             ("t", [("in", "clk", "!seq.clock"), ("in", "d", "i8"), ("out", "q", "i8")]))
+
+    def test_termination_messages(self):
+        """A print of Verilator's `$finish` line is inserted before each
+        `sim.terminate success`, with the line from the location (aliases,
+        call sites, file names as given); failure sites are returned."""
+        text = "\n".join([
+            '#loc1 = loc("dir/a.sv":7:5 to :12)',
+            '#loc3 = loc(callsite(#loc1 at #loc4))',
+            '#loc4 = loc("a.sv":20:3)',
+            'module {',
+            '  llhd.process {',
+            '    sim.terminate success, quiet loc(#loc3)',
+            '    sim.terminate failure, quiet loc("a\\22b.sv":9:1)',
+            '    sim.pause quiet loc(#loc4)',
+            '    sim.terminate success, quiet loc(unknown)',
+            '  }',
+            '}',
+        ])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.mlir")
+            with open(path, "w") as f:
+                f.write(text)
+            failures = arcv.instrument_terminations(path)
+            with open(path) as f:
+                out = f.read().splitlines()
+        self.assertEqual(failures, [('a"b.sv', 9), ("a.sv", 20)])
+        self.assertEqual(out[5:7], [
+            '    %arcv_finish_message_0 = sim.fmt.literal "- dir/a.sv:7: Verilog $finish\\0A"',
+            '    sim.proc.print %arcv_finish_message_0'])
+        self.assertIn('    %arcv_finish_message_1 = sim.fmt.literal "- :0: Verilog $finish\\0A"', out)
+        self.assertEqual(sum("sim.proc.print" in line for line in out), 2)
+
+    def test_names_for_cxx_and_mlir(self):
+        self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
+        self.assertEqual(arcv.mlir_string('x"\n'), '"x\\22\\0A"')
+        self.assertEqual(arcv.mlir_unescape("a\\22b\\0A"), 'a"b\n')
+
+
 class TimescaleScan(unittest.TestCase):
     """Time scale of a design from its sources (rules measured on Verilator 5.054)."""
 
@@ -279,18 +334,19 @@ def vcd_timescale(path):
 
 # Reasons for expected failures: differences from Verilator that are not in the
 # driver.  Each is described, with its case, in compat-design.md section 9.
-OUTPUT = ("model output is not interleaved with the application's, and %0t, %x and %o "
-          "are padded differently")
+OUTPUT = "%0t, and %x and %o after a %-5d, are padded differently"
 FIRST_EVAL = "the first eval() sees clock edges that Verilator does not"
 ERRORS = "$error and failing assertions do not stop the simulation"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
+FATAL = "the message of $fatal has another form than Verilator's ([time] %Fatal: <file>:<line>: ...)"
 
 
 class Case:
-    def __init__(self, ident, design, top, flags=(), args=(), xfail=None, lines=None, vcd=False):
+    def __init__(self, ident, design, top, flags=(), args=(), xfail=None, lines=None, vcd=False,
+                 harness=None):
         self.ident = ident  # name of the test and of cases/<ident>.expect
         self.design = design  # cases/<design>.sv and, unless given, cases/<design>.cpp
-        self.harness = design.split("_")[0] if design.startswith("timescale") else design
+        self.harness = harness or (design.split("_")[0] if design.startswith("timescale") else design)
         self.top = top
         self.flags = tuple(flags)
         self.args = tuple(args)  # after the waveform file name, which is argv[1]
@@ -316,6 +372,14 @@ ALL_CASES = [
     Case("formats", "formats", "f", xfail=OUTPUT),
     Case("errors", "errors", "e", xfail=ERRORS),
     Case("xvalues", "xvalues", "x", xfail=XVALUES),
+    # $finish, $stop, $fatal: messages, gotFinish(), exit status, evaluation
+    # after $finish, final blocks, a $stop after $finish (ignored).
+    Case("finish", "finish", "t", args=["0"]),
+    Case("finish_stop", "finish", "t", args=["1"]),
+    Case("stop", "stop", "s", args=["0"]),
+    Case("fatal", "fatal", "s", args=["0"], harness="stop", xfail=FATAL),
+    # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
+    Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().
     Case("delays", "delays", "d", flags=["--timing"]),
     # Waveforms: one instance, two instances in one file, file opened late.
@@ -428,6 +492,27 @@ class Flow(unittest.TestCase):
         out = subprocess.run([os.path.join(mdir, "Vcounter")], capture_output=True, text=True).stdout
         with open(os.path.join(CASES, "counter.expect")) as f:
             self.assertEqual(out.splitlines()[-1], f.read().splitlines()[-2])
+
+    def test_binary(self):
+        """--binary: the generated main runs to $finish (or to the last event) and
+        prints the runtime's summary; output recorded from Verilator 5.054."""
+        expect = {
+            "hello": ["Hello from the design", "- hello.sv:5: Verilog $finish",
+                      "- S i m u l a t i o n   R e p o r t: Verilator 5.054 2026-11-01",
+                      "- Verilator: $finish at 0s; walltime"],
+            "delays": ["- S i m u l a t i o n   R e p o r t: Verilator 5.054 2026-11-01",
+                       "- Verilator: end at 45ns; walltime"],
+        }
+        for design, top in (("hello", "top"), ("delays", "d")):
+            mdir = os.path.join(self.dir, design)
+            p = run_arcv("--binary", "-j", "2", "--top-module", top, "--Mdir", mdir, "--prefix", "Vb",
+                         os.path.join(CASES, design + ".sv"))
+            self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+            r = subprocess.run([os.path.join(mdir, "Vb")], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0)
+            out = r.stdout.replace(CASES + os.sep, "").splitlines()
+            out = [re.sub(r"; walltime.*", "; walltime", line) for line in out]
+            self.assertEqual(out[:len(expect[design])], expect[design])
 
     def test_delays_need_timing(self):
         """Delays without --timing are an error, not a silently different simulation."""

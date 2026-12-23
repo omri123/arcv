@@ -1,0 +1,12 @@
+i=0 cyc=1 fin=0
+i=1 cyc=1 fin=0
+i=2 cyc=2 fin=0
+i=3 cyc=2 fin=0
+i=4 cyc=3 fin=0
+i=5 cyc=3 fin=0
+i=6 cyc=4 fin=0
+i=7 cyc=4 fin=0
+[9] %Fatal: fatal.sv:4: Assertion failed in TOP.s: boom at 4
+%Error: fatal.sv:4: Verilog $stop
+Aborting...
+exit=1
