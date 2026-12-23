@@ -1724,12 +1724,23 @@ hw.module @InitialClockFromSignal(in %d: i42, in %c: i1) {
   %q = arc.state @IdI42Arc(%d) clock %2 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
 }
 
-// A clock that is a module input may start nonzero (the harness sets it before
-// the first evaluation) and is not simple: nothing changes in the module.
+// A clock that is a module input is a simple clock: its detectors start at the
+// input's value when the initial phase runs (the value the caller wrote
+// before it, zero if none), directly and inverted.
 // CHECK-LABEL: arc.model @InitialClockFromInput
 hw.module @InitialClockFromInput(in %clock: !seq.clock, in %d: i42) {
-  // CHECK-NOT: arc.initial
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[IN:%.+]] = arc.state_read %in_clock : <!seq.clock>
+  // CHECK-NEXT:   [[INI1:%.+]] = seq.from_clock [[IN]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[INI1]] : <i1>
+  // CHECK:        [[IN2:%.+]] = arc.state_read %in_clock : <!seq.clock>
+  // CHECK-NEXT:   [[INV:%.+]] = seq.clock_inv [[IN2]]
+  // CHECK-NEXT:   [[INVI1:%.+]] = seq.from_clock [[INV]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[INVI1]] : <i1>
+  // CHECK-NEXT: }
   %q = arc.state @IdI42Arc(%d) clock %clock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  %nclock = seq.clock_inv %clock
+  %n = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["n"], seq.simple_clock} : (i42) -> i42
 }
 
 // A clock divider (a state marked `arc.static_init`) on a clock that starts at
@@ -1789,13 +1800,15 @@ hw.module @InitialClockFromStateBit(in %c: i1, in %d: i42) {
   %r = arc.state @IdI42Arc(%d) clock %bitclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
 }
 
-// All or nothing per module: any clock that may start nonzero and is not
-// simple, or a consumer of such a clock that is not a marked state, keeps
-// every detector of the module starting at zero. Each module below has the
+// Per source: a consumer of a simple clock of a source that is not a marked
+// state, or a clock that is not simple and is computed from the source, keeps
+// the detectors of every simple clock of that source starting at zero; a
+// clock of another source does not affect them. Each module below has the
 // initialized clock of `InitialClockFromState` plus one such element.
 // CHECK-LABEL: arc.model @InitialClockNotSimpleElsewhere
 hw.module @InitialClockNotSimpleElsewhere(in %c: i1, in %e: i1, in %d: i42) {
-  // Only the clock signal's own initial value is written.
+  // The gated clock is computed from `div`: only the clock signal's own
+  // initial value is written.
   // CHECK:      arc.initial {
   // CHECK-NEXT:   %false = hw.constant false
   // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
@@ -1812,6 +1825,34 @@ hw.module @InitialClockNotSimpleElsewhere(in %c: i1, in %e: i1, in %d: i42) {
   %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
   // A gated clock `~(div & e)`: not simple.
   %g = comb.and %div, %e : i1
+  %ng = comb.xor %g, %true : i1
+  %gclock = seq.to_clock %ng
+  %r = arc.state @IdI42Arc(%d) clock %gclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// CHECK-LABEL: arc.model @InitialClockNotSimpleOtherSource
+hw.module @InitialClockNotSimpleOtherSource(in %c: i1, in %e: i1, in %f: i1, in %d: i42) {
+  // A gated clock of other signals does not affect the detector of `~div`,
+  // which starts at the clock's initial value.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK:        [[DIV:%.+]] = arc.state_read {{%.+}} : <i1>
+  // CHECK-NEXT:   comb.xor [[DIV]], {{%.+}} : i1
+  // CHECK:        arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  // A gated clock `~(e & f)` of two inputs: not simple.
+  %g = comb.and %e, %f : i1
   %ng = comb.xor %g, %true : i1
   %gclock = seq.to_clock %ng
   %r = arc.state @IdI42Arc(%d) clock %gclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
@@ -1864,10 +1905,17 @@ hw.module @InitialClockMemoryConsumer(in %c: i1, in %a: i2, in %b: i42, out z: i
 
 // CHECK-LABEL: arc.model @InitialClockInputElsewhere
 hw.module @InitialClockInputElsewhere(in %c: i1, in %clock2: !seq.clock, in %d: i42) {
-  // Only the clock signal's own initial value is written.
+  // A register on another clock, a module input, does not affect the
+  // detector of `~div`; both detectors start at their clock's initial value.
   // CHECK:      arc.initial {
   // CHECK-NEXT:   %false = hw.constant false
   // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK:        [[DIV:%.+]] = arc.state_read {{%.+}} : <i1>
+  // CHECK-NEXT:   comb.xor [[DIV]], {{%.+}} : i1
+  // CHECK:        arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK-NEXT:   [[IN:%.+]] = arc.state_read %in_clock2 : <!seq.clock>
+  // CHECK-NEXT:   [[INI1:%.+]] = seq.from_clock [[IN]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[INI1]] : <i1>
   // CHECK-NEXT: }
   %false = hw.constant false
   %true = hw.constant true

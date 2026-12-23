@@ -296,11 +296,41 @@ struct SimpleClockChecker {
   const slang::analysis::AnalysisManager &analysis;
   SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
 
+  /// An input port of a top-level module that nothing else drives. Its value
+  /// is the caller's: Verilator takes the previous value of an event on it at
+  /// the first evaluation, arcilator in the model's initial phase.
+  bool isTopLevelInput(const slang::ast::ValueSymbol &symbol) {
+    using slang::analysis::DriverFlags;
+    auto *body = symbol.getParentScope()
+                     ->asSymbol()
+                     .as_if<slang::ast::InstanceBodySymbol>();
+    if (!body || !body->parentInstance || !body->parentInstance->isTopLevel())
+      return false;
+    if (!symbol.getType().isIntegral())
+      return false;
+    bool isInput = false;
+    for (auto *port : body->getPortList()) {
+      auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
+      if (portSymbol && portSymbol->internalSymbol == &symbol &&
+          portSymbol->direction == slang::ast::ArgumentDirection::In)
+        isInput = true;
+    }
+    if (!isInput)
+      return false;
+    for (auto *driver : analysis.getDrivers(symbol))
+      if (!driver->flags.has(DriverFlags::InputPort))
+        return false;
+    return true;
+  }
+
   /// A variable that only procedural blocks write (not a port, not a
-  /// combinational procedure, not a clocking block), of a packed type.
+  /// combinational procedure, not a clocking block), of a packed type, or an
+  /// input of a top-level module (see `isTopLevelInput`).
   bool isPlainVariable(const slang::ast::ValueSymbol &symbol) {
     using slang::analysis::DriverFlags;
     using slang::analysis::DriverKind;
+    if (isTopLevelInput(symbol))
+      return true;
     if (symbol.kind != slang::ast::SymbolKind::Variable ||
         !symbol.getType().isIntegral())
       return false;
@@ -394,6 +424,8 @@ struct SimpleClockChecker {
     }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
       if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
+        if (isTopLevelInput(*net))
+          return true;
         auto *driver = getAliasDriver(*net);
         return driver && isSimple(*driver);
       }

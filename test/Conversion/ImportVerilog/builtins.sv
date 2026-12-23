@@ -921,7 +921,7 @@ module SampleValueBuiltinsDefaultClocking #() (
   always_comb comb_assign_past = $past(data_i);
 
   // Test overriden clock for $past in a procedure
-  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
   // CHECK-NEXT: moore.wait_event {
   // CHECK-NEXT:   [[CLKEDGE:%.+]] = moore.read [[CLK2WIRE]] : net<l1>
   // CHECK-NEXT:   moore.detect_event posedge [[CLKEDGE]] : l1

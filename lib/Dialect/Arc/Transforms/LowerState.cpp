@@ -194,11 +194,13 @@ struct ModuleLowering {
     /// The clock is a simple clock of a source whose initial value is its
     /// static value, so its initial value can be computed.
     bool simple = false;
+    /// The source of a simple clock: a signal or a state result.
+    Value source;
   };
   DenseMap<Value, ClockInfo> clockInfos;
-  /// Whether edge detectors start at the clock's initial value in this
-  /// module. See `decideInitialClocks`.
-  bool initialClocks = false;
+  /// The sources of simple clocks whose edge detectors start at the clock's
+  /// initial value. See `decideInitialClocks`.
+  DenseSet<Value> initialClockSources;
   /// The previous enable and the value it was lowered to. This is used to reuse
   /// previous if ops for the same enable value.
   std::pair<Value, Value> prevEnable;
@@ -526,8 +528,9 @@ Value ModuleLowering::detectPosedge(Value clock, Value initialClock) {
 /// clock casts, clock inversions, inversions (`xor` with all ones) and bit
 /// selections only, possibly inside arcs, and the source's initial value is
 /// its static value: a signal (its initializer is the declaration's;
-/// procedural assignments drive it later) or a state result marked
-/// `arc.static_init` (see LLHD's Deseq). Its initial value is then the value
+/// procedural assignments drive it later), a state result marked
+/// `arc.static_init` (see LLHD's Deseq), or a module input (its value when the
+/// initial phase runs). Its initial value is then the value
 /// of the event before time zero.
 ///
 /// `mayStartNonzero` is cleared only if the clock provably starts at zero: the
@@ -546,8 +549,17 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
   for (unsigned steps = 0; steps < 1000; ++steps) {
     // Leave an arc through its argument.
     if (auto arg = dyn_cast<BlockArgument>(value)) {
-      if (calls.empty() || !isa<DefineOp>(arg.getOwner()->getParentOp()))
-        return info; // module input
+      if (calls.empty() || !isa<DefineOp>(arg.getOwner()->getParentOp())) {
+        // A module input: its initial value is the one the caller wrote
+        // before the initial phase (zero if none), which is what Verilator
+        // compares the first evaluation against when the caller writes the
+        // inputs before it.
+        if (calls.empty() && arg.getOwner() == moduleOp.getBodyBlock()) {
+          info.simple = true;
+          info.source = arg;
+        }
+        return info;
+      }
       value = calls.pop_back_val().getInputs()[arg.getArgNumber()];
       continue;
     }
@@ -599,6 +611,7 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
                        init.isZero());
       info.mayStartNonzero = inverted || !zeroInit;
       info.simple = true;
+      info.source = signalOp.getResult();
       return info;
     }
     if (auto stateOp = dyn_cast<StateOp>(op)) {
@@ -609,6 +622,8 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
       info.simple = flags &&
                     flags.size() == (int64_t)stateOp.getNumResults() &&
                     flags[index];
+      if (info.simple)
+        info.source = value;
       return info;
     }
     return info;
@@ -616,21 +631,51 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
   return info;
 }
 
-/// Decide, for the whole module, whether edge detectors start at the clock's
-/// initial value. All of them do, or none: fixing the time-zero edge of some
-/// clocks only would change the relation between clock domains that the base
-/// behaviour gets wrong in the same way on every clock. They do only if every
-/// consumer of a clock that may start nonzero (see `getClockInfo`) is a state
-/// element marked `seq.simple_clock` (its event expression is a simple clock
-/// in the source, see ImportVerilog) on a simple clock. Any other consumer of
-/// such a clock (an unmarked state from another front end or a later pass, a
-/// memory write port, a DPI call, a triggered op, a clocked terminate) keeps
-/// every detector of the module starting at zero. In that case a consumer of a
-/// clock that may start nonzero in a design with a newly accepted coroutine is
-/// an error: see below.
+/// Decide, per source of simple clocks, whether edge detectors start at the
+/// clock's initial value. The detectors of every simple clock of a source
+/// (the source itself, its inversion, bits of it; see `getClockInfo`) that may
+/// start nonzero do, or none of them: two consumers of one source never see
+/// different first edges. They do only if every consumer of such a clock is a
+/// state element marked `seq.simple_clock` (its event expression is a simple
+/// clock in the source, see ImportVerilog). Any other consumer (an unmarked
+/// state from another front end or a later pass, a memory write port, a DPI
+/// call, a triggered op, a clocked terminate) keeps the detectors of that
+/// source starting at zero, and so does a clock that is not simple for every
+/// signal, state and input it is computed from (its own detectors start at
+/// zero anyway). Clocks of other sources are not affected. Fixing the first
+/// edge of one clock domain can change a relation to another domain whose
+/// first edge stays wrong (both counted a spurious edge before).
+///
+/// A consumer of a clock that may start nonzero and keeps starting at zero, in
+/// a design with a newly accepted coroutine, is an error: see below.
 LogicalResult ModuleLowering::decideInitialClocks() {
-  bool ok = true;
+  DenseMap<Value, bool> sourceOk;
   SmallVector<std::pair<Operation *, Value>> consumers;
+  // The signals, state results and module inputs a clock that is not simple
+  // is computed from (through any logic, and through all inputs of an arc).
+  auto vetoSources = [&](Value clock) {
+    SmallVector<Value> worklist{clock};
+    DenseSet<Value> seen;
+    while (!worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      auto *op = value.getDefiningOp();
+      if (!op) {
+        sourceOk[value] = false; // module input
+        continue;
+      }
+      if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+        sourceOk[probeOp.getSignal()] = false;
+        continue;
+      }
+      if (isa<StateOp>(op)) {
+        sourceOk[value] = false;
+        continue;
+      }
+      worklist.append(op->operand_begin(), op->operand_end());
+    }
+  };
   auto check = [&](Operation *op, Value clock, bool marked) {
     if (!clock)
       return;
@@ -638,8 +683,13 @@ LogicalResult ModuleLowering::decideInitialClocks() {
     if (!info.mayStartNonzero)
       return;
     consumers.push_back({op, clock});
-    if (!(marked && info.simple))
-      ok = false;
+    if (!info.simple) {
+      vetoSources(clock);
+      return;
+    }
+    auto [it, inserted] = sourceOk.try_emplace(info.source, true);
+    if (!marked)
+      it->second = false;
   };
   moduleOp.walk([&](Operation *op) {
     if (auto stateOp = dyn_cast<StateOp>(op))
@@ -653,25 +703,31 @@ LogicalResult ModuleLowering::decideInitialClocks() {
     else if (auto terminateOp = dyn_cast<sim::ClockedTerminateOp>(op))
       check(op, terminateOp.getClock(), false);
   });
-  initialClocks = ok;
-  if (ok)
-    return success();
+  initialClockSources.clear();
+  for (auto [source, ok] : sourceOk)
+    if (ok)
+      initialClockSources.insert(source);
 
-  // The detectors keep starting at zero, so a clock that may start nonzero
-  // shows an edge in the first evaluation that a simulator may not see. A
-  // design with a coroutine that the base rejected (see
+  // The detectors of the other clocks keep starting at zero, so a clock that
+  // may start nonzero shows an edge in the first evaluation that a simulator
+  // may not see. A design with a coroutine that the base rejected (see
   // `checkNewlyAcceptedCoroutines`) must not turn from an error into a possibly
-  // wrong first edge: report the first consumer of a clock that may start
-  // nonzero instead.
-  if (consumers.empty() || !hasNewlyAcceptedCoroutine)
+  // wrong first edge: report the first consumer of such a clock instead.
+  if (!hasNewlyAcceptedCoroutine)
     return success();
-  return consumers.front().first->emitOpError()
-         << "is clocked by a clock that may be nonzero before the first "
-            "evaluation, in a design with a process that reads a value it "
-            "drives or carries a formatted string across a wait; arcilator "
-            "cannot decide whether the first evaluation sees an edge "
-            "(supported there: a variable, its inversion or a bit of it as "
-            "the clock of every register)";
+  for (auto [op, clock] : consumers) {
+    auto info = getClockInfo(clock);
+    if (info.simple && initialClockSources.contains(info.source))
+      continue;
+    return op->emitOpError()
+           << "is clocked by a clock that may be nonzero before the first "
+              "evaluation, in a design with a process that reads a value it "
+              "drives or carries a formatted string across a wait; arcilator "
+              "cannot decide whether the first evaluation sees an edge "
+              "(supported there: a variable, its inversion or a bit of it as "
+              "the clock of every register)";
+  }
+  return success();
 }
 
 /// Find the coroutines that used to be rejected and are accepted now:
@@ -2624,11 +2680,13 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
 }
 
 /// Whether the edge detectors of a clock start at the clock's initial value:
-/// if the module allows it at all (see `decideInitialClocks`) and the clock
-/// may start nonzero. Then the clock is simple, and its initial value is that
-/// of the event before time zero.
+/// if the clock may start nonzero and is a simple clock of a source decided by
+/// `decideInitialClocks`. Its initial value is then that of the event before
+/// time zero.
 bool OpLowering::startsAtInitialClock(Value clock) {
-  return module.initialClocks && module.getClockInfo(clock).mayStartNonzero;
+  auto info = module.getClockInfo(clock);
+  return info.mayStartNonzero && info.simple &&
+         module.initialClockSources.contains(info.source);
 }
 
 /// Lower a clock that is used by `createIfClockOp` later: its New value, and

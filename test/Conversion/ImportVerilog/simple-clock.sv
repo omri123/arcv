@@ -75,3 +75,21 @@ module Child(input bit i, output bit o);
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge i) a <= 1;
 endmodule
+
+// An input of a top-level module that nothing else drives is a simple clock:
+// its value is the caller's. An input the module also drives, or an output
+// driven by a continuous assignment, is not.
+// CHECK-LABEL: moore.module @TopInput
+module TopInput(input bit clk, input wire w, input bit d, output bit o);
+  int a;
+  assign d = 1;
+  assign o = clk;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge clk) a <= 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge w) a <= 2;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge d) a <= 3;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge o) a <= 4;
+endmodule
