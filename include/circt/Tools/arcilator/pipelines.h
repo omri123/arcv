@@ -96,6 +96,11 @@ struct ArcStateLoweringOptions
     : mlir::PassPipelineOptions<ArcStateLoweringOptions> {
   Option<bool> shouldInline{*this, "inline", llvm::cl::desc("Inline arcs"),
                             llvm::cl::init(true)};
+  Option<bool> shouldCacheStableValues{
+      *this, "cache-stable-values",
+      llvm::cl::desc("Compute logic that depends only on clocked states once "
+                     "per change of those states"),
+      llvm::cl::init(true)};
   Option<bool> shouldGroupArrayStates{
       *this, "group-array-states",
       llvm::cl::desc("Keep register files written as separate registers in "

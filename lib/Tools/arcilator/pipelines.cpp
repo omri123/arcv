@@ -131,6 +131,10 @@ void circt::populateArcStateLoweringPipeline(
   pm.addPass(createCSEPass());
   pm.addPass(arc::createArcCanonicalizer());
   pm.addPass(arc::createLowerCoroutinesPass());
+  if (options.shouldCacheStableValues) {
+    pm.addPass(arc::createCacheStableValues());
+    pm.addPass(createCSEPass());
+  }
 }
 
 void circt::populateArcStateAllocationPipeline(

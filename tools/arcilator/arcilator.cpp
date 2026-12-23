@@ -146,6 +146,12 @@ static llvm::cl::opt<bool> shouldUpdateArraysInPlace(
     llvm::cl::desc("Update array states element by element"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> shouldCacheStableValues(
+    "cache-stable-values",
+    llvm::cl::desc("Compute logic that depends only on clocked states once "
+                   "per change of those states"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldGroupArrayStates(
     "group-array-states",
     llvm::cl::desc("Keep register files written as separate registers in one "
@@ -438,6 +444,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
 
   ArcStateLoweringOptions loweringOpt;
   loweringOpt.shouldInline = shouldInline;
+  loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;
   populateArcStateLoweringPipeline(pm, loweringOpt);
 

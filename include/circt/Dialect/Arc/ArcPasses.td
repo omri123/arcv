@@ -509,6 +509,32 @@ def RemoveDeadStates : Pass<"arc-remove-dead-states", "mlir::ModuleOp"> {
   ];
 }
 
+def CacheStableValues : Pass<"arc-cache-stable-values", "mlir::ModuleOp"> {
+  let summary = "Compute logic that depends only on stable states once per "
+                "change of those states";
+  let description = [{
+    In each `arc.model` after state lowering, finds the top-level logic after
+    the last clocked update that depends only on states written exclusively
+    inside nested regions (clocked updates, resets), moves it into an
+    `scf.if` that runs only when such a state may have changed since the
+    previous evaluation, and caches the values the rest of the evaluation uses
+    in new states. A new state flag, false at allocation, is cleared before
+    every write to one of those states. Models with an operation that may
+    write the state storage in an unknown way are left unchanged.
+  }];
+  let dependentDialects = ["arc::ArcDialect", "comb::CombDialect",
+                           "hw::HWDialect", "mlir::scf::SCFDialect"];
+  let options = [
+    Option<"minOps", "min-ops", "unsigned", "16",
+      "Minimum number of operations to move for a model to be changed">
+  ];
+  let statistics = [
+    Statistic<"numModelsChanged", "models-changed", "Models changed">,
+    Statistic<"numOpsMoved", "ops-moved", "Operations moved under the guard">,
+    Statistic<"numValuesCached", "values-cached", "Values cached in states">,
+  ];
+}
+
 def GroupArrayStates : Pass<"arc-group-array-states", "mlir::ModuleOp"> {
   let summary = "Keep register files written as separate registers in one "
                 "array state";
