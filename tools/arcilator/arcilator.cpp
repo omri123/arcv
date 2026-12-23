@@ -165,6 +165,11 @@ static llvm::cl::opt<bool> shouldDetectResets(
     llvm::cl::desc("Infer reset conditions for states to avoid computation"),
     llvm::cl::init(false), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> shouldRemoveDeadStates(
+    "remove-dead-states",
+    llvm::cl::desc("Remove states whose values reach no output or effect"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool>
     shouldMakeLUTs("lookup-tables",
                    llvm::cl::desc("Optimize arcs into lookup tables"),
@@ -418,6 +423,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   optimizationOpt.shouldDetectEnables = shouldDetectEnables;
   optimizationOpt.shouldDetectResets = shouldDetectResets;
   optimizationOpt.shouldMakeLUTs = shouldMakeLUTs;
+  optimizationOpt.shouldRemoveDeadStates = shouldRemoveDeadStates;
   populateArcOptimizationPipeline(pm, optimizationOpt);
 
   // Lower stateful arcs into explicit state reads and writes.

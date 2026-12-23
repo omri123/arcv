@@ -28,6 +28,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   MuxToControlFlow.cpp
   OutlineArcs.cpp
   PrintCostModel.cpp
+  RemoveDeadStates.cpp
   RemoveI0Types.cpp
   ResolveXMRRef.cpp
   SimplifyVariadicOps.cpp

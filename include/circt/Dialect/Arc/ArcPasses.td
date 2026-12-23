@@ -485,6 +485,25 @@ def StripSV : Pass<"arc-strip-sv", "mlir::ModuleOp"> {
   ];
 }
 
+def RemoveDeadStates : Pass<"arc-remove-dead-states", "mlir::ModuleOp"> {
+  let summary = "Remove states whose values reach no output or effect";
+  let description = [{
+    Removes `arc.state` operations of pure arcs, and side-effect free
+    operations, in the bodies of `hw.module`s whose values cannot reach a
+    module output or an operation with an effect, directly or through other
+    states. Unlike the canonicalizer this also removes states that only feed
+    themselves or each other, such as the registers of a protocol checker
+    whose assertions have been stripped. Observed states (with a `name` or
+    `names` attribute) are kept.
+  }];
+  let dependentDialects = ["arc::ArcDialect"];
+  let statistics = [
+    Statistic<"numStatesRemoved", "states-removed", "Dead states removed">,
+    Statistic<"numOpsRemoved", "ops-removed",
+      "Dead operations removed (states included)">,
+  ];
+}
+
 def RemoveI0Types : Pass<"arc-remove-i0-types", "mlir::ModuleOp"> {
   let summary = "Remove i0 types completely";
   let description = [{

@@ -82,6 +82,11 @@ struct ArcOptimizationOptions
   Option<bool> shouldMakeLUTs{
       *this, "lookup-tables",
       llvm::cl::desc("Optimize arcs into lookup tables"), llvm::cl::init(true)};
+
+  Option<bool> shouldRemoveDeadStates{
+      *this, "remove-dead-states",
+      llvm::cl::desc("Remove states whose values reach no output or effect"),
+      llvm::cl::init(true)};
 };
 void populateArcOptimizationPipeline(
     mlir::OpPassManager &pm, const ArcOptimizationOptions &options = {});

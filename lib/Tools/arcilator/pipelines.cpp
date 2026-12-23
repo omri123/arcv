@@ -82,6 +82,8 @@ void circt::populateArcOptimizationPipeline(
     OpPassManager &pm, const ArcOptimizationOptions &options) {
   // Perform arc-level optimizations that are not specific to software
   // simulation.
+  if (options.shouldRemoveDeadStates)
+    pm.addPass(arc::createRemoveDeadStates());
   pm.addPass(arc::createSplitLoops());
   if (options.shouldDedup)
     pm.addPass(arc::createDedup());
