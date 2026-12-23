@@ -756,8 +756,12 @@ hw.module @CoroutineSensitiveInstance(in %in: i42, out o: i42) {
   // CHECK: [[NOW:%.+]] = arc.current_time [[CTX]]
   // CHECK: [[WK:%.+]] = arc.state_read [[WAKEUP]] : <i64>
   // CHECK: [[TIMEREADY:%.+]] = comb.icmp uge [[NOW]], [[WK]] : i64
+  // CHECK: [[STATUS:%.+]] = arc.get_termination_status [[CTX]]
+  // CHECK: [[FAILURE:%.+]] = hw.constant 2 : i8
+  // CHECK: [[NOTFAILED:%.+]] = comb.icmp ne [[STATUS]], [[FAILURE]] : i8
   // CHECK: [[READY:%.+]] = comb.or [[TIMEREADY]], [[ANYCHANGE]] : i1
-  // CHECK: scf.if [[READY]] {
+  // CHECK: [[GO:%.+]] = comb.and [[READY]], [[NOTFAILED]] : i1
+  // CHECK: scf.if [[GO]] {
   // CHECK:   [[OLDSTATE:%.+]] = arc.state_read [[STATE]] : <!arc.coroutine_state<@DummyCoroutine>>
   // CHECK:   [[OLDPC:%.+]] = arc.state_read [[PC]] : <!arc.coroutine_pc<@DummyCoroutine>>
   // CHECK:   [[RS:%.+]], [[RPC:%.+]], [[RES:%.+]]:3 = arc.coroutine.call @DummyCoroutine([[OLDSTATE]], [[OLDPC]], [[ARG]])
@@ -796,13 +800,32 @@ hw.module @CoroutineInsensitiveInstance(in %in: i42, out o: i42) {
 
   // CHECK: [[FALSE:%.+]] = hw.constant false
   // CHECK: [[READY:%.+]] = comb.or %{{.+}}, [[FALSE]] : i1
-  // CHECK: scf.if [[READY]] {
+  // CHECK: [[GO:%.+]] = comb.and [[READY]], {{%.+}} : i1
+  // CHECK: scf.if [[GO]] {
   // CHECK:   arc.coroutine.call @DummyCoroutine
   // CHECK: }
 
   %0 = arc.coroutine.instance @DummyCoroutine(%in) sensitive [false] : (i42) -> i42
 
   func.call @ConsumeI42(%0) : (i42) -> ()
+  hw.output %0 : i42
+}
+
+// A timing coroutine is no longer resumed by a change once the simulation has
+// terminated; it is still resumed by time.
+// CHECK-LABEL: arc.model @TimingCoroutineInstance
+hw.module @TimingCoroutineInstance(in %in: i42, out o: i42) {
+  // CHECK: [[ANYCHANGE:%.+]] = comb.or {{%.+}}, {{%.+}} : i1
+  // CHECK: [[TIMEREADY:%.+]] = comb.icmp uge
+  // CHECK: [[STATUS:%.+]] = arc.get_termination_status
+  // CHECK: [[NOTFAILED:%.+]] = comb.icmp ne [[STATUS]], {{%.+}} : i8
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i8
+  // CHECK: [[ALIVE:%.+]] = comb.icmp eq [[STATUS]], [[ZERO]] : i8
+  // CHECK: [[ONCHANGE:%.+]] = comb.and [[ANYCHANGE]], [[ALIVE]] : i1
+  // CHECK: [[READY:%.+]] = comb.or [[TIMEREADY]], [[ONCHANGE]] : i1
+  // CHECK: [[GO:%.+]] = comb.and [[READY]], [[NOTFAILED]] : i1
+  // CHECK: scf.if [[GO]] {
+  %0 = arc.coroutine.instance @DummyCoroutine(%in) sensitive [true] {arc.timing_coroutine} : (i42) -> i42
   hw.output %0 : i42
 }
 
@@ -1991,7 +2014,8 @@ hw.module @StaticTriggerBlock() {
   // CHECK:   [[ANY:%.+]] = comb.or {{%.+}}, [[MASKED]] : i1
   // CHECK:   [[TRUE:%.+]] = hw.constant true
   // CHECK:   [[NOTSTARTED:%.+]] = comb.xor [[STARTEDVAL]], [[TRUE]] : i1
-  // CHECK:   [[AGAIN:%.+]] = comb.and [[ANY]], [[NOTSTARTED]] : i1
+  // CHECK:   [[NOTYET:%.+]] = comb.and [[ANY]], [[NOTSTARTED]] : i1
+  // CHECK:   [[AGAIN:%.+]] = comb.and [[NOTYET]], {{%.+}} : i1
   // CHECK:   arc.state_write [[STARTED]] = [[TRUE]] : <i1>
   // CHECK:   scf.if [[AGAIN]] {
   // CHECK:     arc.coroutine.call @TriggerBlock({{%.+}}, {{%.+}}, [[ARG]])

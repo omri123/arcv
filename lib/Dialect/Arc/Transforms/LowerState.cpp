@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "circt/Dialect/Arc/ArcConstants.h"
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Comb/CombDialect.h"
@@ -2199,7 +2200,6 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   auto wakeup = StateReadOp::create(module.builder, loc, wakeupSlot);
   auto timeReady = comb::ICmpOp::create(module.builder, loc,
                                         comb::ICmpPredicate::uge, now, wakeup);
-  auto ready = comb::OrOp::create(module.builder, loc, timeReady, anyChange);
   // A static trigger block remembers whether it has run: its first run starts
   // from the values before time zero.
   Value startedSlot, started;
@@ -2210,6 +2210,37 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
                              module.storageArg);
     started = StateReadOp::create(module.builder, loc, startedSlot);
   }
+
+  // Once the simulation has terminated, follow Verilator, which finishes the
+  // time step after a `$finish`:
+  // - after a failure (`$fatal`, `$stop`) no process runs anymore, not even
+  //   later in the same evaluation, since Verilator aborts at once;
+  // - after a success (`$finish`) the processes due at this time and the
+  //   `always` blocks woken by a change still run, but a timing coroutine (a
+  //   process that suspends inside its body or ends, see LowerProcesses) is no
+  //   longer resumed by a change, as Verilator's trigger schedulers stop
+  //   resuming coroutines once the simulation has finished.
+  // `changeAllowed` says whether a change may resume the coroutine; it also
+  // gates the time-zero re-resume of a static trigger block below.
+  auto status = GetTerminationStatusOp::create(module.builder, loc,
+                                               module.arcContext);
+  auto i8Type = module.builder.getI8Type();
+  auto failureStatus =
+      hw::ConstantOp::create(module.builder, loc, i8Type, kTerminateFailure);
+  auto notFailed = comb::ICmpOp::create(
+      module.builder, loc, comb::ICmpPredicate::ne, status, failureStatus);
+  Value changeAllowed = notFailed;
+  Value resumeOnChange = anyChange;
+  if (op->hasAttr("arc.timing_coroutine")) {
+    auto zero = hw::ConstantOp::create(module.builder, loc, i8Type, 0);
+    changeAllowed = comb::ICmpOp::create(
+        module.builder, loc, comb::ICmpPredicate::eq, status, zero);
+    resumeOnChange =
+        comb::AndOp::create(module.builder, loc, anyChange, changeAllowed);
+  }
+  Value ready =
+      comb::OrOp::create(module.builder, loc, timeReady, resumeOnChange);
+  ready = comb::AndOp::create(module.builder, loc, ready, notFailed);
 
   // Call the coroutine with the given arguments and store what it returns.
   // Returns the new observe mask (null if the coroutine has no arguments).
@@ -2290,6 +2321,7 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       auto notStarted =
           comb::XorOp::create(module.builder, loc, started, trueValue);
       rerun = comb::AndOp::create(module.builder, loc, rerun, notStarted);
+      rerun = comb::AndOp::create(module.builder, loc, rerun, changeAllowed);
       StateWriteOp::create(module.builder, loc, startedSlot, trueValue);
       auto rerunOp = scf::IfOp::create(module.builder, loc, rerun,
                                        /*withElseRegion=*/false);

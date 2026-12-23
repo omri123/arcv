@@ -4,15 +4,23 @@
 // RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.fatal.err
 // RUN: circt-verilog %s --top=stop | not arcilator --run --jit-entry=stop_main 2> %t.stop.err | FileCheck --check-prefix=STOP --match-full-lines %s
 // RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.stop.err
+// RUN: circt-verilog %s --top=loop | arcilator --run --jit-entry=loop_main | FileCheck --check-prefix=LOOP --match-full-lines %s
+// RUN: circt-verilog %s --top=fatalstep | not arcilator --run --jit-entry=fatalstep_main 2> %t.step.err | FileCheck --check-prefix=STEP --match-full-lines %s
+// RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.step.err
+// RUN: circt-verilog %s --top=finishfatal | arcilator --run --jit-entry=finishfatal_main | FileCheck --check-prefix=FF --match-full-lines %s
+// RUN: circt-verilog %s --top=waitafter | arcilator --run --jit-entry=waitafter_main | FileCheck --check-prefix=WAIT --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
 // `$finish` ends the simulation at the end of the current time step, as in
 // Verilator 5.054 (the reference): the rest of the finishing process runs until it suspends,
 // the other processes of the time step run, later time steps do not, and the
-// final procedures run. `$fatal` and `$stop` end it at once with a failure:
-// nothing after them in the process runs, no final procedure runs, and
-// arcilator exits with a non-zero code. The expected output is Verilator's.
+// final procedures run; an `initial` procedure waiting for a change is not
+// resumed anymore. A `$finish` inside a loop leaves the innermost loop.
+// `$fatal` and `$stop` end it at once with a failure: nothing after them runs,
+// neither in the process nor in other processes of the same time step, no
+// final procedure runs, and arcilator exits with a non-zero code; after a
+// `$finish` they are ignored. The expected output is Verilator's.
 
 module top;
   int x = 0;
@@ -81,3 +89,50 @@ endmodule
 // STOP-NOT:  not printed
 
 // ERR: simulation terminated with failure status 2
+
+module loop;
+  int exp_v [4] = '{1, 2, 3, 4};
+  int got_v [4] = '{1, 9, 9, 4};
+  initial begin
+    for (int i = 0; i < 4; i++)
+      if (got_v[i] != exp_v[i]) begin $display("FAIL at %0d", i); $finish; end
+    $display("PASS");
+    forever begin $display("forever"); $finish; end
+    $display("done");
+  end
+endmodule
+
+// LOOP:      FAIL at 1
+// LOOP-NEXT: PASS
+// LOOP-NEXT: forever
+// LOOP-NEXT: done
+
+module fatalstep;
+  initial begin #10 $display("checking"); $fatal(1, "timeout"); end
+  initial begin #10 $display("not printed"); end
+  always #10 $display("not printed");
+endmodule
+
+// STEP:      checking
+// STEP-NEXT: Fatal: timeout
+// STEP-NOT:  not printed
+
+module finishfatal;
+  initial begin #1 $finish; $fatal(1, "after finish"); $display("still here"); end
+  final $display("final");
+endmodule
+
+// FF:      Fatal: after finish
+// FF-NEXT: still here
+// FF-NEXT: final
+
+module waitafter;
+  int s = 0;
+  initial begin #3 s = 1; end
+  initial begin #3 $finish; end
+  initial begin wait (s == 1); $display("not printed"); end
+  final $display("final s=%0d", s);
+endmodule
+
+// WAIT:     final s=1
+// WAIT-NOT: not printed

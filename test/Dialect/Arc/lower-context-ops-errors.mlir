@@ -1,17 +1,17 @@
 // RUN: circt-opt %s --arc-lower-context-ops --split-input-file --verify-diagnostics
 
-// A `$fatal` in a function that was not inlined would run into the
-// `ub.unreachable` after it.
+// A `$fatal` or `$stop` in a function that was not inlined cannot stop the
+// process that calls it.
 func.func private @Fatal() {
   // expected-error @below {{with a failure status outside a process}}
   sim.terminate failure, quiet
-  ub.unreachable
+  return
 }
 
 // -----
 
 func.func private @Stop() {
-  // expected-error @below {{outside a process}}
+  // expected-error @below {{with a failure status outside a process}}
   sim.pause quiet
   return
 }

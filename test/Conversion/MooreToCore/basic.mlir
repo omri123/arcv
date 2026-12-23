@@ -702,7 +702,7 @@ moore.module @WaitEventObservesNet() {
   // CHECK: %a = llhd.net wire : <i1>
   // CHECK-NEXT: [[PRB:%.+]] = llhd.prb_net %a : i1
   %a = moore.net wire : <i1>
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK: llhd.wait ([[PRB]] : i1)
     moore.wait_event {
@@ -850,7 +850,7 @@ moore.module @UnpackedStruct() {
   // CHECK: %[[USTRUCT:.*]] = llhd.sig %[[INIT]] : <!hw.struct<a: i32, b: i32>>
   %ms = moore.variable : <ustruct<{a: i32, b: i32}>>
 
-// CHECK: llhd.process {
+// CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK: %[[STRUCT_0:.*]] = hw.struct_create (%[[C0_32]], %[[C1_32]]) : !hw.struct<a: i32, b: i32>
     %2 = moore.struct_create %1, %0 : !moore.i32, !moore.i32 -> ustruct<{a: i32, b: i32}>
@@ -1072,7 +1072,7 @@ func.func @MathBuiltins(%arg0: !moore.i32, %arg1: !moore.l42,
 
 // CHECK-LABEL: hw.module @Procedures
 moore.module @Procedures() {
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   func.call @dummyA()
   // CHECK:   llhd.halt
   // CHECK: }
@@ -1090,7 +1090,7 @@ moore.module @Procedures() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[BB:.+]]
   // CHECK: ^[[BB]]:
   // CHECK:   func.call @dummyA()
@@ -1101,7 +1101,7 @@ moore.module @Procedures() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[BB:.+]]
   // CHECK: ^[[BB]]:
   // CHECK:   func.call @dummyA()
@@ -1162,7 +1162,7 @@ moore.module @WaitEvent() {
 
   // A `wait_event` without any `detect_event` ops never resumes, so the
   // process halts.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   func.call @dummyA()
   // CHECK-NEXT: llhd.halt
   // CHECK: }
@@ -1176,7 +1176,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %a
     // CHECK:   llhd.wait ([[PRB_A0]] : {{.+}}), ^[[CHECK:.+]]
@@ -1190,7 +1190,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE_A:%.+]] = llhd.prb %a
     // CHECK:   [[BEFORE_B:%.+]] = llhd.prb %b
@@ -1209,7 +1209,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   llhd.wait ([[PRB_A2]], [[PRB_B1]], [[PRB_C]], [[PRB_D1]] : {{.+}}), ^[[CHECK:.+]]
     // CHECK: ^[[CHECK]]:
@@ -1227,7 +1227,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %a
     // CHECK:   llhd.wait ([[PRB_A3]] : {{.+}}), ^[[CHECK:.+]]
@@ -1244,7 +1244,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %a
     // CHECK:   llhd.wait ([[PRB_A4]] : {{.+}}), ^[[CHECK:.+]]
@@ -1261,7 +1261,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %a
     // CHECK:   llhd.wait ([[PRB_A5]] : {{.+}}), ^[[CHECK:.+]]
@@ -1281,7 +1281,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %d
     // CHECK:   llhd.wait ([[PRB_D2]] : {{.+}}), ^[[CHECK:.+]]
@@ -1300,7 +1300,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %d
     // CHECK:   llhd.wait ([[PRB_D3]] : {{.+}}), ^[[CHECK:.+]]
@@ -1319,7 +1319,7 @@ moore.module @WaitEvent() {
     moore.return
   }
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK:   [[BEFORE:%.+]] = llhd.prb %d
     // CHECK:   llhd.wait ([[PRB_D4]] : {{.+}}), ^[[CHECK:.+]]
@@ -1343,7 +1343,7 @@ moore.module @WaitEvent() {
 
   // CHECK: [[PRB_A:%.+]] = llhd.prb %a
   // CHECK: [[PRB_B:%.+]] = llhd.prb %b
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   %cond = moore.constant 0 : i1
   moore.procedure always_comb {
     // CHECK:   cf.br ^[[BB1:.+]]
@@ -1364,7 +1364,7 @@ moore.module @WaitEvent() {
   }
 
   // CHECK: [[PRB_E:%.+]] = llhd.prb %e
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[BB1:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK:   llhd.prb %e
@@ -1379,7 +1379,7 @@ moore.module @WaitEvent() {
   // CHECK: %e = llhd.sig %false
   %e = moore.variable : <i1>
 
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   moore.procedure initial {
     // CHECK: llhd.wait ([[PRB_A6]], [[PRB_B2]] :
     moore.wait_event {
@@ -1400,7 +1400,7 @@ moore.module @WaitEvent() {
 // CHECK-LABEL: hw.module @EmptyWaitEvent(
 moore.module @EmptyWaitEvent(out out : !moore.l32) {
   // CHECK: [[OUT:%.+]] = llhd.sig : <i32>
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br
   // CHECK: ^bb
   // CHECK:   llhd.halt
@@ -1426,7 +1426,7 @@ moore.module @WaitLevel() {
   %b = moore.variable : <i8>
 
   // A level wait on a single signal.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[V:%.+]] = llhd.prb
@@ -1446,7 +1446,7 @@ moore.module @WaitLevel() {
   }
 
   // A level wait on a condition computed from multiple signals.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK: ^[[CHECK2:[a-z0-9]+]]:
   // CHECK:   comb.icmp
   // CHECK:   comb.and
@@ -1467,7 +1467,7 @@ moore.module @WaitLevel() {
 // CHECK-LABEL: hw.module @WaitLevelConstant
 moore.module @WaitLevelConstant() {
   // A constant condition has nothing to observe, and resumes immediately.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[TRUE:%.+]] = hw.constant true
@@ -1490,7 +1490,7 @@ moore.module @WaitLevelFourState(in %in : !moore.l1) {
   %x = moore.variable : <l1>
   // 4-state variable condition, probed inside the body and observed outside.
   // CHECK: [[OBS:%.+]] = llhd.prb %x : i1
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[V:%.+]] = llhd.prb %x : i1
@@ -1506,7 +1506,7 @@ moore.module @WaitLevelFourState(in %in : !moore.l1) {
   }
 
   // Condition defined outside the process (module port).
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   cf.cond_br %in, ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
@@ -1523,7 +1523,7 @@ moore.module @WaitLevelFourState(in %in : !moore.l1) {
 // CHECK-LABEL: hw.module @WaitLevelMultiple
 moore.module @WaitLevelMultiple(in %a : !moore.i1, in %b : !moore.i1) {
   // Several waits in one process, with code in between and after.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   call @dummyA()
   // CHECK:   cf.br ^[[A_CHECK:[a-z0-9]+]]
   // CHECK: ^[[A_CHECK]]:
@@ -1562,7 +1562,7 @@ moore.module @WaitLevelMultiple(in %a : !moore.i1, in %b : !moore.i1) {
   }
 
   // In a looping procedure the resume block branches back to the start.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[LOOP:[a-z0-9]+]]
   // CHECK: ^[[LOOP]]:
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
@@ -1583,7 +1583,7 @@ moore.module @WaitLevelMultiple(in %a : !moore.i1, in %b : !moore.i1) {
 // CHECK-LABEL: hw.module @WaitLevelNoDetect
 moore.module @WaitLevelNoDetect() {
   // Without any `detect_level` op the process can never resume, and halts.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK-NEXT: llhd.halt
   moore.procedure initial {
     moore.wait_level {
@@ -1595,7 +1595,7 @@ moore.module @WaitLevelNoDetect() {
 // CHECK-LABEL: hw.module @WaitLevelMultipleDetects
 moore.module @WaitLevelMultipleDetects(in %a : !moore.i1, in %b : !moore.i1) {
   // Multiple levels resume the process if any of them is true.
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[OR:%.+]] = comb.or bin %a, %b
@@ -1613,7 +1613,7 @@ moore.module @WaitLevelMultipleDetects(in %a : !moore.i1, in %b : !moore.i1) {
 
 // CHECK-LABEL: hw.module @WaitDelay
 moore.module @WaitDelay(in %d: !moore.time) {
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   [[TMP:%.+]] = llhd.constant_time <1000000fs, 0d>
   // CHECK:   func.call @dummyA()
   // CHECK:   llhd.wait delay [[TMP]], ^[[RESUME1:.+]]

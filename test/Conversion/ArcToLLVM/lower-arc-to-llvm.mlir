@@ -365,6 +365,17 @@ func.func @NextWakeup(%state: !arc.storage, %t: i64) -> i64 {
 }
 
 
+// CHECK-LABEL: llvm.func @test_termination_status
+// CHECK-SAME: (%[[STATE:.*]]: !llvm.ptr)
+func.func @test_termination_status(%state: !arc.storage) -> i8 {
+  %ctx = arc.as_context %state : !arc.storage
+  // CHECK-NEXT: %[[GEP:.*]] = llvm.getelementptr %[[STATE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
+  // CHECK-NEXT: %[[VAL:.*]] = llvm.load %[[GEP]] : !llvm.ptr -> i8
+  // CHECK-NEXT: llvm.return %[[VAL]]
+  %0 = arc.get_termination_status %ctx
+  return %0 : i8
+}
+
 // CHECK-LABEL: llvm.func @test_success_eval
 // CHECK-SAME: (%[[STATE:.*]]: !llvm.ptr, %[[COND:.*]]: i1)
 func.func @test_success_eval(%state: !arc.storage, %cond: i1) {

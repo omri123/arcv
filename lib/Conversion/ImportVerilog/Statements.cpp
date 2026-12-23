@@ -1414,9 +1414,18 @@ struct StmtVisitor {
     if (nameId == ksn::Finish) {
       // The simulation ends at the end of the current time step. The rest of
       // the calling process keeps running until it suspends, as in Verilator,
-      // so `$finish` does not end the block.
+      // so `$finish` does not end the block. Like Verilator, a `$finish`
+      // inside a loop leaves the innermost enclosing loop, as a `break` does.
       createFinishMessage(args.size() >= 1 ? args[0] : nullptr);
       moore::FinishBIOp::create(builder, loc, 0);
+      // Inside a `fork` the enclosing loop is not left (Verilator ends the
+      // fork branch instead).
+      if (!context.loopStack.empty() &&
+          context.loopStack.back().breakBlock->getParent() ==
+              builder.getInsertionBlock()->getParent()) {
+        cf::BranchOp::create(builder, loc, context.loopStack.back().breakBlock);
+        setTerminated();
+      }
       return true;
     }
 
@@ -1636,13 +1645,12 @@ struct StmtVisitor {
       moore::SeverityBIOp::create(builder, loc, *severity, message);
 
       // Handle the `$fatal` case which behaves like a `$finish` with a failure
-      // status. Unlike `$finish`, it ends the block: the process does not
-      // continue after it.
+      // status. Whether the process continues after it is up to the
+      // simulator: arcilator stops it unless the simulation has already
+      // finished, as Verilator does.
       if (severity == Severity::Fatal) {
         createFinishMessage(verbosityExpr);
         moore::FinishBIOp::create(builder, loc, 1);
-        moore::UnreachableOp::create(builder, loc);
-        setTerminated();
       }
       return true;
     }

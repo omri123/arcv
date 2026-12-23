@@ -10,35 +10,40 @@ func.func @Terminate() {
   // CHECK-NEXT: [[CTX:%.+]] = arc.inferred_context
   // CHECK-NEXT: arc.terminate [[CTX]], true
   sim.terminate success, quiet
-  // CHECK-NEXT: [[CTX:%.+]] = arc.inferred_context
-  // CHECK-NEXT: arc.terminate [[CTX]], false
-  sim.terminate failure, verbose
   // CHECK-NEXT: return
   return
 }
 
-// A `sim.pause` (`$stop`) ends the simulation with a failure, as in Verilator.
-// In a process, it also ends its block: the rest of the block and the
-// blocks only reachable through it are erased.
-// CHECK-LABEL: hw.module @PauseInProcess
-hw.module @PauseInProcess(in %c: i1) {
+// A failure (`$fatal`, and `sim.pause` for `$stop`) in a process stops the
+// process right there unless the simulation has already terminated (then the
+// process continues, as in Verilator).
+// CHECK-LABEL: hw.module @FailureInProcess
+hw.module @FailureInProcess(in %c: i1) {
   // CHECK: llhd.process {
   // CHECK-NEXT: cf.cond_br %c, ^[[STOP:.+]], ^[[GO:.+]]
   // CHECK-NEXT: ^[[STOP]]:
   // CHECK-NEXT: [[CTX:%.+]] = arc.inferred_context
+  // CHECK-NEXT: [[ST:%.+]] = arc.get_termination_status [[CTX]]
+  // CHECK-NEXT: [[ZERO:%.+]] = hw.constant 0 : i8
+  // CHECK-NEXT: [[FIRST:%.+]] = comb.icmp eq [[ST]], [[ZERO]] : i8
   // CHECK-NEXT: arc.terminate [[CTX]], false
+  // CHECK-NEXT: cf.cond_br [[FIRST]], ^[[HALT:.+]], ^[[REST:.+]]
+  // CHECK-NEXT: ^[[HALT]]:
   // CHECK-NEXT: ub.unreachable
-  // CHECK-NEXT: ^[[GO]]:
-  // CHECK-NEXT: llhd.halt
-  // CHECK-NEXT: }
+  // CHECK-NEXT: ^[[REST]]:
+  // CHECK-NEXT: sim.proc.print
+  // CHECK-NEXT: [[CTX2:%.+]] = arc.inferred_context
+  // CHECK-NEXT: [[ST2:%.+]] = arc.get_termination_status [[CTX2]]
+  // CHECK:      arc.terminate [[CTX2]], false
+  // CHECK:      sim.proc.print
+  // CHECK:      llhd.halt
   %msg = sim.fmt.literal "after"
   llhd.process {
     cf.cond_br %c, ^stop, ^go
   ^stop:
-    sim.pause quiet
+    sim.terminate failure, quiet
     sim.proc.print %msg
-    cf.br ^more
-  ^more:
+    sim.pause quiet
     sim.proc.print %msg
     cf.br ^go
   ^go:

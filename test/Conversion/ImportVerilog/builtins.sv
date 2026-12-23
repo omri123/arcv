@@ -37,6 +37,16 @@ function void SimulationControlBuiltins(bit x);
   // CHECK-NOT: moore.unreachable
   if (x) $finish(2);
 
+  // Like Verilator, a `$finish` in a loop leaves the innermost loop.
+  // CHECK: cf.cond_br {{%.+}}, ^[[BODY:.+]], ^[[EXIT:.+]]
+  // CHECK: ^[[BODY]]:
+  // CHECK: moore.builtin.finish 0
+  // CHECK-NEXT: cf.br ^[[EXIT]]
+  // CHECK: ^[[EXIT]]:
+  // CHECK: moore.builtin.stop
+  while (x) $finish(0);
+  $stop(0);
+
   // Ignore `$exit` until we have support for programs.
   // CHECK-NOT: moore.builtin.finish
   $exit;
@@ -242,21 +252,25 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   // CHECK: moore.builtin.severity fatal [[TMP]]
   // CHECK: moore.builtin.finish_message false
   // CHECK: moore.builtin.finish 1
-  // CHECK: moore.unreachable
+  // CHECK-NOT: moore.unreachable
   if (0) $fatal;
   // CHECK-NOT: moore.builtin.finish_message
-  // CHECK: moore.unreachable
+  // CHECK: moore.builtin.finish 1
+  // CHECK-NOT: moore.unreachable
   if (0) $fatal(0);
   // CHECK: moore.builtin.finish_message true
-  // CHECK: moore.unreachable
+  // CHECK: moore.builtin.finish 1
+  // CHECK-NOT: moore.unreachable
   if (0) $fatal(2);
   // CHECK: [[TMP:%.+]] = moore.fmt.int
   // CHECK: moore.builtin.severity fatal [[TMP]]
-  // CHECK: moore.unreachable
+  // CHECK: moore.builtin.finish 1
+  // CHECK-NOT: moore.unreachable
   if (0) $fatal(1, "%d", x);
   // CHECK: [[TMP:%.+]] = moore.fmt.real
   // CHECK: moore.builtin.severity fatal [[TMP]]
-  // CHECK: moore.unreachable
+  // CHECK: moore.builtin.finish 1
+  // CHECK-NOT: moore.unreachable
   if (0) $fatal(1, "%f", r);
 endfunction
 
@@ -453,7 +467,8 @@ function void SeverityBuiltinEdgeCase(string testStr);
   // CHECK-NEXT: [[FMTLIT:%.+]] = moore.fmt.literal " 23"
   // CHECK-NEXT: [[FMTCONCAT:%.+]] = moore.fmt.concat ([[FMTSTR]], [[FMTLIT]])
   // CHECK-NEXT: moore.builtin.severity fatal [[FMTCONCAT]]
-  // CHECK: moore.unreachable
+  // CHECK: moore.builtin.finish 1
+  // CHECK-NOT: moore.unreachable
   $fatal(1, $sformatf("%s 23", testStr));
 endfunction
 

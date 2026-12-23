@@ -84,6 +84,9 @@ private:
   /// Whether `rematerializeOutsideValues` recomputes a value without a known
   /// bit width that is live across a wait.
   bool recomputedUnsized = false;
+  /// Whether the process is a timing coroutine in Verilator's sense (see
+  /// `run`).
+  bool timingCoroutine = false;
   void collectCaptures();
   void createCoroutine();
   void addEntryAndResumeBlockArguments();
@@ -665,6 +668,8 @@ void ProcessLowering::buildInstance() {
   // compares its events against their values before time zero.
   if (processOp->hasAttr("seq.static_trigger"))
     instanceOp->setAttr("seq.static_trigger", builder.getUnitAttr());
+  if (timingCoroutine)
+    instanceOp->setAttr("arc.timing_coroutine", builder.getUnitAttr());
 
   processOp.replaceAllUsesWith(instanceOp.getResults());
   processOp.erase();
@@ -675,6 +680,22 @@ LogicalResult ProcessLowering::run() {
     return failure();
   rematerializeOutsideValues();
   collectCaptures();
+
+  // An `initial` procedure (marked by MooreToCore) and a process that
+  // suspends in the middle of its body or ends are what Verilator runs as a
+  // timing coroutine; an `always @(...)` block that only waits at the top of
+  // its loop is not. Verilator stops resuming timing coroutines on a value
+  // change once the simulation has finished, see `LowerState`.
+  unsigned numWaits = 0, numHalts = 0;
+  processOp.walk([&](Operation *op) {
+    if (isa<llhd::WaitOp>(op))
+      ++numWaits;
+    else if (isa<llhd::HaltOp>(op))
+      ++numHalts;
+  });
+  timingCoroutine = processOp->hasAttr("llhd.initial") || numWaits > 1 ||
+                    numHalts > 0;
+
   createCoroutine();
   addEntryAndResumeBlockArguments();
   if (failed(rewriteTerminators()))

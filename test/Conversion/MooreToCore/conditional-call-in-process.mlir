@@ -7,7 +7,7 @@ func.func private @rhs() -> !moore.i32
 // These must lower to CFG branches without leaving orphaned scf.yield ops.
 // CHECK-LABEL: hw.module @ConditionalCallInInitial
 moore.module @ConditionalCallInInitial() {
-  // CHECK: llhd.process {
+  // CHECK: llhd.process {{(attributes \{llhd.initial\} )?}}{
   // CHECK:   [[COND:%.+]] = hw.constant true
   // CHECK:   cf.cond_br [[COND]], ^[[THEN:bb[0-9]+]], ^[[ELSE:bb[0-9]+]]
   // CHECK: ^[[THEN]]:

@@ -1078,6 +1078,26 @@ struct GetNextWakeupOpLowering
   }
 };
 
+// Loads the termination flag (i8) from the model's storage at
+// `kTerminateFlagOffset`.
+struct GetTerminationStatusOpLowering
+    : public OpConversionPattern<arc::GetTerminationStatusOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(arc::GetTerminationStatusOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    Value flagPtr = LLVM::GEPOp::create(
+        rewriter, loc, ptrType, rewriter.getI8Type(), adaptor.getArcContext(),
+        ArrayRef<LLVM::GEPArg>{arc::kTerminateFlagOffset});
+    rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, rewriter.getI8Type(),
+                                              flagPtr);
+    return success();
+  }
+};
+
 // Stores the next wakeup time (i64 femtoseconds) to the model's storage at
 // `kNextWakeupOffset`.
 struct SetNextWakeupOpLowering
@@ -1874,6 +1894,7 @@ void LowerArcToLLVMPass::runOnOperation() {
     ConstantTimeOpLowering,
     CurrentTimeOpLowering,
     GetNextWakeupOpLowering,
+    GetTerminationStatusOpLowering,
     IntToTimeOpLowering,
     MemoryReadOpLowering,
     MemoryWriteOpLowering,

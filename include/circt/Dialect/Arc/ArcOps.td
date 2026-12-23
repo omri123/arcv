@@ -610,6 +610,20 @@ def TerminateOp : ArcOp<"terminate", [
   let assemblyFormat = [{ $arcContext `,` $success attr-dict }];
 }
 
+def GetTerminationStatusOp : ArcOp<"get_termination_status", [
+  MemoryEffects<[MemRead]>
+]> {
+  let summary = "Read the model's termination status";
+  let description = [{
+    Reads the termination flag from the model's context: 0 while the
+    simulation is running, otherwise the status written by the first
+    `arc.terminate` (1 for success, 2 for failure).
+  }];
+  let arguments = (ins ContextType:$arcContext);
+  let results = (outs I8:$status);
+  let assemblyFormat = [{ $arcContext attr-dict }];
+}
+
 def GetNextWakeupOp : ArcOp<"get_next_wakeup", [
   MemoryEffects<[MemRead]>
 ]> {

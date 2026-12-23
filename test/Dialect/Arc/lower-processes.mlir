@@ -30,7 +30,7 @@
 // CHECK-LABEL: hw.module @Foo
 // CHECK-SAME:    (in %a : i32, out x : i32)
 hw.module @Foo(in %a: i32, out x: i32) {
-  // CHECK: [[OUT:%.+]] = arc.coroutine.instance @Foo.llhd.process(%a) sensitive [false] : (i32) -> i32
+  // CHECK: [[OUT:%.+]] = arc.coroutine.instance @Foo.llhd.process(%a) sensitive [false] {{(\{arc.timing_coroutine\} )?}}: (i32) -> i32
   // CHECK: hw.output [[OUT]]
   %c1_i32 = hw.constant 1 : i32
   %c2_i32 = hw.constant 2 : i32
@@ -59,7 +59,7 @@ hw.module @Foo(in %a: i32, out x: i32) {
 
 // CHECK-LABEL: hw.module @NoResults
 hw.module @NoResults() {
-  // CHECK: arc.coroutine.instance @NoResults.llhd.process() sensitive [] : () -> ()
+  // CHECK: arc.coroutine.instance @NoResults.llhd.process() sensitive [] {{(\{arc.timing_coroutine\} )?}}: () -> ()
   %t = llhd.constant_time <1ns, 0d>
   llhd.process {
     llhd.wait delay %t, ^bb1
@@ -77,7 +77,7 @@ hw.module @NoResults() {
 
 // CHECK-LABEL: hw.module @NoCaptures
 hw.module @NoCaptures(out o: i32) {
-  // CHECK: arc.coroutine.instance @NoCaptures.llhd.process() sensitive [] : () -> i32
+  // CHECK: arc.coroutine.instance @NoCaptures.llhd.process() sensitive [] {{(\{arc.timing_coroutine\} )?}}: () -> i32
   %c7 = hw.constant 7 : i32
   %t = llhd.constant_time <5ns, 0d>
   %r = llhd.process -> i32 {
@@ -98,7 +98,7 @@ hw.module @NoCaptures(out o: i32) {
 
 // CHECK-LABEL: hw.module @MultiResult
 hw.module @MultiResult(out a: i32, out b: i8) {
-  // CHECK: arc.coroutine.instance @MultiResult.llhd.process() sensitive [] : () -> (i32, i8)
+  // CHECK: arc.coroutine.instance @MultiResult.llhd.process() sensitive [] {{(\{arc.timing_coroutine\} )?}}: () -> (i32, i8)
   %c32 = hw.constant 9 : i32
   %c8 = hw.constant 3 : i8
   %t = llhd.constant_time <1ns, 0d>
@@ -119,7 +119,7 @@ hw.module @MultiResult(out a: i32, out b: i8) {
 
 // CHECK-LABEL: hw.module @MultiCapture
 hw.module @MultiCapture(in %a: i32, in %b: i8, out o: i32) {
-  // CHECK: arc.coroutine.instance @MultiCapture.llhd.process(%a, %b) sensitive [false, false] : (i32, i8) -> i32
+  // CHECK: arc.coroutine.instance @MultiCapture.llhd.process(%a, %b) sensitive [false, false] {{(\{arc.timing_coroutine\} )?}}: (i32, i8) -> i32
   %c1 = hw.constant 1 : i32
   %t = llhd.constant_time <1ns, 0d>
   %res = llhd.process -> i32 {
@@ -514,7 +514,7 @@ hw.module @ObserveOnly(in %clk: i1) {
 
 // CHECK-LABEL: hw.module @ObserveAndDelay
 hw.module @ObserveAndDelay(in %clk: i1) {
-  // CHECK: arc.coroutine.instance @ObserveAndDelay.llhd.process(%clk) sensitive [true] : (i1)
+  // CHECK: arc.coroutine.instance @ObserveAndDelay.llhd.process(%clk) sensitive [true] {{(\{arc.timing_coroutine\} )?}}: (i1)
   %t = llhd.constant_time <1ns, 0d>
   llhd.process {
     llhd.wait delay %t, (%clk : i1), ^bb1
@@ -555,7 +555,7 @@ hw.module @ObserveMulti(in %a: i1, in %b: i1) {
 
 // CHECK-LABEL: hw.module @ObserveSome
 hw.module @ObserveSome(in %a: i1, in %b: i1) {
-  // CHECK: arc.coroutine.instance @ObserveSome.llhd.process(%a, %b) sensitive [false, true] : (i1, i1)
+  // CHECK: arc.coroutine.instance @ObserveSome.llhd.process(%a, %b) sensitive [false, true] {{(\{arc.timing_coroutine\} )?}}: (i1, i1)
   %t = llhd.constant_time <1ns, 0d>
   llhd.process -> i1 {
     llhd.wait yield (%a : i1), delay %t, (%b : i1), ^bb1
@@ -643,7 +643,7 @@ hw.module @Remat(in %a: i8, out x: i4) {
 // first-edge guard.
 
 // CHECK-LABEL: hw.module @RematUnsized
-// CHECK: arc.coroutine.instance @RematUnsized.llhd.process({{.*}}) sensitive [{{.*}}] {arc.recomputed_unsized}
+// CHECK: arc.coroutine.instance @RematUnsized.llhd.process({{.*}}) sensitive [{{.*}}] {arc.recomputed_unsized
 hw.module @RematUnsized(in %a: i8) {
   %0 = llhd.constant_time <1000000fs, 0d>
   llhd.process {
@@ -696,6 +696,32 @@ hw.module @Unreachable(in %clk: i1) {
     %ctx = arc.inferred_context
     arc.terminate %ctx, false
     ub.unreachable
+  }
+  hw.output
+}
+
+// An `initial` procedure, and a process that suspends in its body or halts, is
+// a timing coroutine; an `always` block waiting only at the top of its loop is
+// not.
+// CHECK-LABEL: hw.module @TimingCoroutines
+// CHECK: arc.coroutine.instance {{.*}} sensitive [true] {arc.timing_coroutine}
+// CHECK: arc.coroutine.instance {{.*}} sensitive [true] {arc.timing_coroutine}
+// CHECK: arc.coroutine.instance {{.*}} sensitive [true] :
+hw.module @TimingCoroutines(in %x: i1) {
+  llhd.process attributes {llhd.initial} {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%x : i1), ^bb1
+  }
+  llhd.process {
+    llhd.wait (%x : i1), ^bb1
+  ^bb1:
+    llhd.halt
+  }
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%x : i1), ^bb1
   }
   hw.output
 }

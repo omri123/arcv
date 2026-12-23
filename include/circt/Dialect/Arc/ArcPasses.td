@@ -208,10 +208,13 @@ def LowerContextOpsPass : Pass<"arc-lower-context-ops"> {
     Convert the ops of other dialects that require the model context, such as
     `llhd.current_time`, `sim.terminate` and `sim.pause`, into their Arc
     counterparts. This pass produces `arc.inferred_context` ops that are
-    expected to be resolved later by `arc-infer-context`. A `sim.pause` in a
-    process also ends its block with a `ub.unreachable`.
+    expected to be resolved later by `arc-infer-context`. A termination with
+    a failure status (`$fatal`, `$stop`) in a process also stops the process
+    there, unless the simulation has already terminated.
   }];
-  let dependentDialects = ["arc::ArcDialect", "llhd::LLHDDialect",
+  let dependentDialects = ["arc::ArcDialect", "comb::CombDialect",
+                           "hw::HWDialect", "llhd::LLHDDialect",
+                           "mlir::cf::ControlFlowDialect",
                            "mlir::ub::UBDialect"];
 }
 

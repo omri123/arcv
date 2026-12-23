@@ -551,9 +551,12 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
     if (op.getKind() == ProcedureKind::Initial ||
         op.getKind() == ProcedureKind::Final) {
       Operation *newOp;
-      if (op.getKind() == ProcedureKind::Initial)
+      if (op.getKind() == ProcedureKind::Initial) {
         newOp = llhd::ProcessOp::create(rewriter, loc, TypeRange{});
-      else
+        // Mark the process as an `initial` procedure: arcilator treats it as
+        // a timing coroutine, like Verilator (see its LowerProcesses).
+        newOp->setAttr("llhd.initial", rewriter.getUnitAttr());
+      } else
         newOp = llhd::FinalOp::create(rewriter, loc);
       auto &body = newOp->getRegion(0);
       rewriter.inlineRegionBefore(op.getBody(), body, body.end());
