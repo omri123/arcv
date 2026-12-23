@@ -688,24 +688,60 @@ bool Context::mayHaveSideEffects(
   return false;
 }
 
-/// Check whether `type` is a packed type of known size that a zero integer
-/// converts to: no unions, whose conversions are not lowered further down.
-static bool isZeroInitializable(Type type) {
-  auto packed = dyn_cast<moore::PackedType>(type);
-  if (!packed || !packed.getBitSize())
-    return false;
-  std::function<bool(Type)> hasUnion = [&](Type t) -> bool {
-    if (isa<moore::UnionType>(t))
-      return true;
-    if (auto array = dyn_cast<moore::ArrayType>(t))
-      return hasUnion(array.getElementType());
-    if (auto strukt = dyn_cast<moore::StructType>(t))
-      return llvm::any_of(strukt.getMembers(), [&](const auto &member) {
-        return hasUnion(member.type);
-      });
-    return false;
+/// Materialize the default value of a variable of `type` (IEEE 1800-2017 §6.8,
+/// Table 6-7): X for the bits of four-valued integral types, zero for
+/// two-valued ones, element by element and field by field for arrays and
+/// structs. Returns a null value for types this does not cover (unions,
+/// strings, dynamic arrays, queues, class handles, ...).
+static Value materializeDefaultValue(OpBuilder &builder, Location loc,
+                                     Type type) {
+  if (auto intType = dyn_cast<moore::IntType>(type)) {
+    auto width = intType.getWidth();
+    auto value = intType.getDomain() == moore::Domain::FourValued
+                     ? FVInt::getAllX(width)
+                     : FVInt::getZero(width);
+    return moore::ConstantOp::create(builder, loc, intType, value);
+  }
+  auto arrayOf = [&](Type elementType, unsigned size) -> SmallVector<Value> {
+    auto element = materializeDefaultValue(builder, loc, elementType);
+    if (!element)
+      return {};
+    return SmallVector<Value>(size, element);
   };
-  return !hasUnion(type);
+  if (auto array = dyn_cast<moore::ArrayType>(type)) {
+    auto elements = arrayOf(array.getElementType(), array.getSize());
+    if (elements.empty())
+      return {};
+    return moore::ArrayCreateOp::create(builder, loc, array, elements);
+  }
+  if (auto array = dyn_cast<moore::UnpackedArrayType>(type)) {
+    auto elements = arrayOf(array.getElementType(), array.getSize());
+    if (elements.empty())
+      return {};
+    return moore::ArrayCreateOp::create(builder, loc, array, elements);
+  }
+  auto fieldsOf = [&](ArrayRef<moore::StructLikeMember> members,
+                      SmallVectorImpl<Value> &fields) {
+    for (const auto &member : members) {
+      auto field = materializeDefaultValue(builder, loc, member.type);
+      if (!field)
+        return false;
+      fields.push_back(field);
+    }
+    return true;
+  };
+  SmallVector<Value> fields;
+  if (auto strukt = dyn_cast<moore::StructType>(type)) {
+    if (!fieldsOf(strukt.getMembers(), fields))
+      return {};
+    return moore::StructCreateOp::create(builder, loc, strukt, fields);
+  }
+  if (auto strukt = dyn_cast<moore::UnpackedStructType>(type)) {
+    if (!fieldsOf(strukt.getMembers(), fields))
+      return {};
+    return moore::StructCreateOp::create(builder, loc, strukt, fields);
+  }
+  return {};
 }
 
 namespace {
@@ -2658,21 +2694,13 @@ struct RvalueExprVisitor : public ExprVisitor {
                                                    expr->type->isSigned(), loc);
             if (!copyIn)
               return {};
-          } else if (isZeroInitializable(unpackedType)) {
+          } else {
             // An `output` argument starts at its type's default value (X for
-            // four-valued types, §6.8). The callee may leave it unassigned on
-            // some paths and still copies it out; start it at zero, which is
-            // what a two-valued simulation of the X shows and what Verilator
-            // does, rather than leaving the temporary undefined.
-            auto packed = cast<moore::PackedType>(unpackedType);
-            auto intType = moore::IntType::get(context.getContext(),
-                                               *packed.getBitSize(),
-                                               packed.getDomain());
-            copyIn = moore::ConstantOp::create(builder, loc, intType, 0);
-            copyIn =
-                context.materializeConversion(unpackedType, copyIn, false, loc);
-            if (!copyIn)
-              return {};
+            // four-valued bits, §6.8; arcilator simulates X as zero, as
+            // Verilator does). The callee may leave it unassigned on some
+            // paths and still copies it out; and a temporary without an
+            // initial value cannot be lowered for every type.
+            copyIn = materializeDefaultValue(builder, loc, unpackedType);
           }
           value = moore::VariableOp::create(builder, loc, refType, StringAttr{},
                                             copyIn);

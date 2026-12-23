@@ -401,7 +401,9 @@ class Gen:
     # Use the variables after the statements, whether or not they had a
     # default: a variable assigned by every branch above can be read here.
     self.defined = sorted(set(self.defined + self.candidates))
-    free = r.random() < 0.15
+    # Draw only where the old generator drew (it short-circuited), so that
+    # `--latch-reads --z-items` reproduces the modules of older versions.
+    free = not self.free_reads and r.random() < 0.15
     self.free_reads = self.free_reads or (free and not self.strict)
     for _ in range(r.choice([0, 1, 1, 2])):
       body += self.assign("    ") if r.random() < 0.7 else self.stmt("    ", 1)

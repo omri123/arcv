@@ -4,7 +4,8 @@
 
 // Output and inout arguments are passed by value (IEEE 1800-2017 13.5.1):
 // the callee works on a local temporary, which is copied to the call argument
-// when the call returns, left to right. An output temporary starts at zero.
+// when the call returns, left to right. An output temporary starts at its
+// type's default value.
 // `ref` arguments are passed by reference.
 
 int a;
@@ -110,23 +111,55 @@ function automatic void PairOut(output pair_t p);
   p.x = 2'd1;
 endfunction
 
-// CHECK-LABEL: func.func private @OutputStartsAtZero(
+// CHECK-LABEL: func.func private @OutputStartsAtDefault(
 // CHECK-SAME: [[V:%.+]]: !moore.ref<l4>, [[P:%.+]]: !moore.ref<struct<{x: l2, y: l2}>>
-function automatic void OutputStartsAtZero(ref logic [3:0] v, ref pair_t p);
-  // An output the callee may leave unassigned copies out zero.
-  // CHECK: [[Z:%.+]] = moore.constant 0 : l4
-  // CHECK: [[T:%.+]] = moore.variable [[Z]] : <l4>
+function automatic void OutputStartsAtDefault(ref logic [3:0] v, ref pair_t p);
+  // An output the callee may leave unassigned copies out its default value:
+  // X for four-valued bits.
+  // CHECK: [[X:%.+]] = moore.constant hX : l4
+  // CHECK: [[T:%.+]] = moore.variable [[X]] : <l4>
   // CHECK: call @Maybe({{%.+}}, [[T]])
   // CHECK: [[R:%.+]] = moore.read [[T]]
   // CHECK: moore.blocking_assign [[V]], [[R]]
   Maybe(0, v);
-  // CHECK: [[ZI:%.+]] = moore.constant 0 : l4
-  // CHECK: [[ZS:%.+]] = moore.sbv_to_packed [[ZI]] : struct<{x: l2, y: l2}>
-  // CHECK: [[TS:%.+]] = moore.variable [[ZS]] : <struct<{x: l2, y: l2}>>
+  // CHECK: [[FX:%.+]] = moore.constant bXX : l2
+  // CHECK: [[FY:%.+]] = moore.constant bXX : l2
+  // CHECK: [[S:%.+]] = moore.struct_create [[FX]], [[FY]] : !moore.l2, !moore.l2 -> struct<{x: l2, y: l2}>
+  // CHECK: [[TS:%.+]] = moore.variable [[S]] : <struct<{x: l2, y: l2}>>
   // CHECK: call @PairOut([[TS]])
   // CHECK: [[RS:%.+]] = moore.read [[TS]]
   // CHECK: moore.blocking_assign [[P]], [[RS]]
   PairOut(p);
+endfunction
+
+function automatic void ArrayOut(output logic [7:0] o [2]);
+  o[0] = 8'd1;
+  o[1] = 8'd2;
+endfunction
+
+typedef struct { bit [3:0] b; logic [3:0] l; } mixed_t;
+function automatic void MixedOut(output mixed_t m);
+  m.l = 4'd3;
+endfunction
+
+// CHECK-LABEL: func.func private @UnpackedOutputs(
+// CHECK-SAME: [[A:%.+]]: !moore.ref<uarray<2 x l8>>, [[M:%.+]]: !moore.ref<ustruct<{b: i4, l: l4}>>
+function automatic void UnpackedOutputs(ref logic [7:0] a [2], ref mixed_t m);
+  // Unpacked outputs start at their default value element by element and
+  // field by field: X for `logic`, zero for `bit`.
+  // CHECK: [[E:%.+]] = moore.constant hXX : l8
+  // CHECK: [[AD:%.+]] = moore.array_create [[E]], [[E]] : !moore.l8, !moore.l8 -> uarray<2 x l8>
+  // CHECK: [[TA:%.+]] = moore.variable [[AD]] : <uarray<2 x l8>>
+  // CHECK: call @ArrayOut([[TA]])
+  // CHECK: [[RA:%.+]] = moore.read [[TA]]
+  // CHECK: moore.blocking_assign [[A]], [[RA]]
+  ArrayOut(a);
+  // CHECK: [[B:%.+]] = moore.constant 0 : i4
+  // CHECK: [[L:%.+]] = moore.constant hX : l4
+  // CHECK: [[MD:%.+]] = moore.struct_create [[B]], [[L]] : !moore.i4, !moore.l4 -> ustruct<{b: i4, l: l4}>
+  // CHECK: [[TM:%.+]] = moore.variable [[MD]] : <ustruct<{b: i4, l: l4}>>
+  // CHECK: call @MixedOut([[TM]])
+  MixedOut(m);
 endfunction
 
 module OutputArgs;
@@ -134,6 +167,8 @@ module OutputArgs;
   logic [7:0] v;
   logic [3:0] w;
   pair_t p;
+  logic [7:0] ua [2];
+  mixed_t mx;
   initial begin
     OutputCopyOut(x, y);
     OutputAliased(x);
@@ -141,6 +176,7 @@ module OutputArgs;
     RefStaysByReference(x);
     PartSelectActual(v);
     TaskCopyOut(x);
-    OutputStartsAtZero(w, p);
+    OutputStartsAtDefault(w, p);
+    UnpackedOutputs(ua, mx);
   end
 endmodule
