@@ -152,7 +152,13 @@ function automatic void UnpackedOutputs(ref logic [7:0] a [2], ref mixed_t m);
   // CHECK: [[TA:%.+]] = moore.variable [[AD]] : <uarray<2 x l8>>
   // CHECK: call @ArrayOut([[TA]])
   // CHECK: [[RA:%.+]] = moore.read [[TA]]
-  // CHECK: moore.blocking_assign [[A]], [[RA]]
+  // The copy-out is element by element.
+  // CHECK: [[A0:%.+]] = moore.extract_ref [[A]] from 0
+  // CHECK: [[R0:%.+]] = moore.extract [[RA]] from 0
+  // CHECK: moore.blocking_assign [[A0]], [[R0]] : l8
+  // CHECK: [[A1:%.+]] = moore.extract_ref [[A]] from 1
+  // CHECK: [[R1:%.+]] = moore.extract [[RA]] from 1
+  // CHECK: moore.blocking_assign [[A1]], [[R1]] : l8
   ArrayOut(a);
   // CHECK: [[B:%.+]] = moore.constant 0 : i4
   // CHECK: [[L:%.+]] = moore.constant hX : l4

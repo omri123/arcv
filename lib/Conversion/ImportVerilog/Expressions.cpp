@@ -2534,6 +2534,32 @@ struct RvalueExprVisitor : public ExprVisitor {
                                               explicitArguments);
   }
 
+  /// Copy an output or inout argument's value back to its call argument. A
+  /// small fixed-size unpacked array is copied element by element, as the
+  /// callee's assignments to its elements would have been: a whole-array
+  /// assignment turns a variable that is otherwise assigned per element into
+  /// one array-typed register, which arcilator handles in fewer places.
+  void copyOut(Value lvalue, Value rvalue) {
+    auto refType = dyn_cast<moore::RefType>(lvalue.getType());
+    auto arrayType =
+        refType ? dyn_cast<moore::UnpackedArrayType>(refType.getNestedType())
+                : moore::UnpackedArrayType();
+    if (!arrayType || rvalue.getType() != arrayType ||
+        arrayType.getSize() > 64) {
+      moore::BlockingAssignOp::create(builder, loc, lvalue, rvalue);
+      return;
+    }
+    auto elementType = arrayType.getElementType();
+    auto elementRefType = moore::RefType::get(elementType);
+    for (unsigned i = 0, e = arrayType.getSize(); i != e; ++i) {
+      Value elementRef =
+          moore::ExtractRefOp::create(builder, loc, elementRefType, lvalue, i);
+      Value element =
+          moore::ExtractOp::create(builder, loc, elementType, rvalue, i);
+      copyOut(elementRef, element);
+    }
+  }
+
   /// Handle subroutine calls.
   Value visitCall(const slang::ast::CallExpression &expr,
                   const slang::ast::SubroutineSymbol *subroutine) {
@@ -2759,7 +2785,7 @@ struct RvalueExprVisitor : public ExprVisitor {
                                              writeback.declIsSigned, loc);
       if (!rvalue)
         return {};
-      moore::BlockingAssignOp::create(builder, loc, writeback.lvalue, rvalue);
+      copyOut(writeback.lvalue, rvalue);
     }
 
     auto result = resultTypes.size() > 0 ? callOp->getOpResult(0) : Value{};
