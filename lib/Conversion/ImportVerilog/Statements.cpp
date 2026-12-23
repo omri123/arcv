@@ -1412,10 +1412,11 @@ struct StmtVisitor {
     }
 
     if (nameId == ksn::Finish) {
+      // The simulation ends at the end of the current time step. The rest of
+      // the calling process keeps running until it suspends, as in Verilator,
+      // so `$finish` does not end the block.
       createFinishMessage(args.size() >= 1 ? args[0] : nullptr);
       moore::FinishBIOp::create(builder, loc, 0);
-      moore::UnreachableOp::create(builder, loc);
-      setTerminated();
       return true;
     }
 
@@ -1634,7 +1635,9 @@ struct StmtVisitor {
         message = moore::FormatLiteralOp::create(builder, loc, "");
       moore::SeverityBIOp::create(builder, loc, *severity, message);
 
-      // Handle the `$fatal` case which behaves like a `$finish`.
+      // Handle the `$fatal` case which behaves like a `$finish` with a failure
+      // status. Unlike `$finish`, it ends the block: the process does not
+      // continue after it.
       if (severity == Severity::Fatal) {
         createFinishMessage(verbosityExpr);
         moore::FinishBIOp::create(builder, loc, 1);

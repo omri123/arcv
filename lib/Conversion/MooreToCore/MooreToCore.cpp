@@ -3829,10 +3829,13 @@ static LogicalResult convert(SeverityBIOp op, SeverityBIOp::Adaptor adaptor,
     break;
   }
 
+  // The message is printed as a line of its own, like a `$display`.
   auto prefix =
       sim::FormatLiteralOp::create(rewriter, op.getLoc(), severityString);
+  auto newline = sim::FormatLiteralOp::create(rewriter, op.getLoc(), "\n");
   auto message = sim::FormatStringConcatOp::create(
-      rewriter, op.getLoc(), ValueRange{prefix, adaptor.getMessage()});
+      rewriter, op.getLoc(),
+      ValueRange{prefix, adaptor.getMessage(), newline});
   rewriter.replaceOpWithNewOp<sim::PrintFormattedProcOp>(op, message);
   return success();
 }

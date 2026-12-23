@@ -26,15 +26,15 @@ function void SimulationControlBuiltins(bit x);
 
   // CHECK: moore.builtin.finish_message false
   // CHECK: moore.builtin.finish 0
-  // CHECK: moore.unreachable
+  // CHECK-NOT: moore.unreachable
   if (x) $finish;
   // CHECK-NOT: moore.builtin.finish_message
   // CHECK: moore.builtin.finish 0
-  // CHECK: moore.unreachable
+  // CHECK-NOT: moore.unreachable
   if (x) $finish(0);
   // CHECK: moore.builtin.finish_message true
   // CHECK: moore.builtin.finish 0
-  // CHECK: moore.unreachable
+  // CHECK-NOT: moore.unreachable
   if (x) $finish(2);
 
   // Ignore `$exit` until we have support for programs.
