@@ -36,9 +36,157 @@ arc.coroutine.define @SensitiveCoroutine(%arg: i42) -> (i42, i1, i64) {
   arc.coroutine.halt %arg, %true, %never : i42, i1, i64
 }
 
-// A coroutine that is sensitive to its own result reads it in the New phase.
+// A coroutine that is sensitive to its own result reads it in the New phase,
+// a combinational loop; it reads a value it drives and waits for a change.
 hw.module @CoroutineSensitiveToOwnResult() {
   // expected-error @below {{'arc.coroutine.instance' op is on a combinational loop}}
-  // expected-remark @below {{computing new phase here}}
   %0 = arc.coroutine.instance @SensitiveCoroutine(%0) sensitive [true] : (i42) -> i42
+}
+
+// -----
+
+arc.coroutine.define @ToggleCoroutine(%arg: i1) -> (i1, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  %0 = comb.xor %arg, %true : i1
+  arc.coroutine.halt %0, %true, %false, %never : i1, i1, i1, i64
+}
+arc.define @IdI42ArcErr(%arg0: i42) -> i42 {
+  arc.output %arg0 : i42
+}
+
+// A clock that may start nonzero (`negedge (clk & en)`) keeps a detector
+// starting at zero, since it is not simple. In a design with a process that
+// reads what it drives (`initial forever #5 clk = ~clk`), which used to be a
+// combinational loop error, that is an error instead of a possibly wrong first
+// edge.
+hw.module @CoroutineCycleNotSimpleClock(in %en: i1, in %d: i42) {
+  %false = hw.constant false
+  %clk = llhd.sig name "clk" %false : <i1>
+  %0 = llhd.prb %clk : i1
+  %1:2 = arc.coroutine.instance @ToggleCoroutine(%0) sensitive [false] : (i1) -> (i1, i1)
+  llhd.assign %clk, %1#0 if %1#1 : i1
+  %2 = comb.and %0, %en : i1
+  %3 = seq.to_clock %2
+  %4 = seq.clock_inv %3
+  // expected-error @below {{'arc.state' op is clocked by a clock that may be nonzero before the first evaluation, in a design with a process that reads a value it drives or carries a formatted string across a wait}}
+  %q = arc.state @IdI42ArcErr(%d) clock %4 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}
+
+// -----
+
+arc.coroutine.define @CountCoroutine(%arg: i8, %clk: i1) -> (i8, i1, i2, i64) {
+  %true = hw.constant 1 : i1
+  %mask = hw.constant 0 : i2
+  %never = hw.constant -1 : i64
+  %c1 = hw.constant 1 : i8
+  %0 = comb.add %arg, %c1 : i8
+  arc.coroutine.halt %0, %true, %mask, %never : i8, i1, i2, i64
+}
+
+// A process that reads what it drives and is resumed by a change of a value
+// (`always @(a) n = n + 1;`) stays a combinational loop error: it would miss a
+// change made at time zero by another process.
+hw.module @CoroutineCycleOnEvent(in %a: i1) {
+  %c0_i8 = hw.constant 0 : i8
+  %n = llhd.sig name "n" %c0_i8 : <i8>
+  %0 = llhd.prb %n : i8
+  // expected-error @below {{'arc.coroutine.instance' op is on a combinational loop: the process reads a value it drives and waits for a change of a value}}
+  %1:2 = arc.coroutine.instance @CountCoroutine(%0, %a) sensitive [false, true] : (i8, i1) -> (i8, i1)
+  llhd.assign %n, %1#0 if %1#1 : i8
+}
+
+// -----
+
+arc.coroutine.define @PrintCoroutine() -> (i1, i0, i64) {
+  %true = hw.constant 1 : i1
+  %mask = hw.constant 0 : i0
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %true, %mask, %never : i1, i0, i64
+}
+arc.define @IdI42ArcErr2(%arg0: i42) -> i42 {
+  arc.output %arg0 : i42
+}
+
+// A coroutine that LowerProcesses marked `arc.recomputed_unsized` (it used to
+// carry a formatted string across a wait, which was rejected) counts as newly
+// accepted for the first-edge guard, like a coroutine cycle.
+hw.module @RecomputedUnsizedNotSimpleClock(in %c: i1, in %en: i1, in %d: i42) {
+  %false = hw.constant false
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %1 = arc.coroutine.instance @PrintCoroutine() sensitive [] {arc.recomputed_unsized} : () -> i1
+  %2 = comb.and %0, %en : i1
+  %3 = seq.to_clock %2
+  %4 = seq.clock_inv %3
+  // expected-error @below {{'arc.state' op is clocked by a clock that may be nonzero before the first evaluation}}
+  %q = arc.state @IdI42ArcErr2(%d) clock %4 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}
+
+// -----
+
+arc.coroutine.define @GenCoroutine(%arg: i1) -> (i1, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  %0 = comb.xor %arg, %true : i1
+  arc.coroutine.halt %0, %true, %false, %never : i1, i1, i1, i64
+}
+arc.coroutine.define @ReaderCoroutine(%clk: i1) -> (i1, i64) {
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %false, %never : i1, i64
+}
+
+// A process resumed by a change of a value that a cycling process drives
+// (`initial begin gk = 1; repeat (6) #4 gk = ~gk; end` and
+// `always @(posedge gk) $display(...)`) would miss a change made at time zero.
+hw.module @CoroutineReaderOfCycle() {
+  %false = hw.constant false
+  %gk = llhd.sig name "gk" %false : <i1>
+  %0 = llhd.prb %gk : i1
+  %1:2 = arc.coroutine.instance @GenCoroutine(%0) sensitive [false] : (i1) -> (i1, i1)
+  llhd.assign %gk, %1#0 if %1#1 : i1
+  // expected-error @below {{'arc.coroutine.instance' op waits for a change of a value that a process computes, in a design with a process that reads a value it drives}}
+  arc.coroutine.instance @ReaderCoroutine(%0) sensitive [true] : (i1) -> ()
+}
+
+// -----
+
+arc.coroutine.define @GenCoroutine2(%arg: i1) -> (i1, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  %0 = comb.xor %arg, %true : i1
+  arc.coroutine.halt %0, %true, %false, %never : i1, i1, i1, i64
+}
+arc.coroutine.define @PulseCoroutine() -> (i1, i1, i0, i64) {
+  %true = hw.constant 1 : i1
+  %mask = hw.constant 0 : i0
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %true, %true, %mask, %never : i1, i1, i0, i64
+}
+arc.coroutine.define @ReaderCoroutine2(%k: i1) -> (i1, i64) {
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %false, %never : i1, i64
+}
+
+// The same for a reader unrelated to the cycling process: in a design with a
+// cycling process, a process resumed by a change of a value that any process
+// drives (`initial k = 1;` and `always @(posedge k)`) is an error.
+hw.module @CoroutineUnrelatedReader() {
+  %false = hw.constant false
+  %gk = llhd.sig name "gk" %false : <i1>
+  %0 = llhd.prb %gk : i1
+  %1:2 = arc.coroutine.instance @GenCoroutine2(%0) sensitive [false] : (i1) -> (i1, i1)
+  llhd.assign %gk, %1#0 if %1#1 : i1
+  %k = llhd.sig name "k" %false : <i1>
+  %2 = llhd.prb %k : i1
+  %3:2 = arc.coroutine.instance @PulseCoroutine() sensitive [] : () -> (i1, i1)
+  llhd.assign %k, %3#0 if %3#1 : i1
+  // expected-error @below {{'arc.coroutine.instance' op waits for a change of a value that a process computes}}
+  arc.coroutine.instance @ReaderCoroutine2(%2) sensitive [true] : (i1) -> ()
 }

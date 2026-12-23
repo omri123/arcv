@@ -233,7 +233,10 @@ struct ModuleLowering {
   Value getAllocatedState(OpResult result);
   Value detectPosedge(Value clock, Value initialClock = {});
   ClockInfo getClockInfo(Value clock);
-  void decideInitialClocks();
+  LogicalResult decideInitialClocks();
+  LogicalResult checkNewlyAcceptedCoroutines();
+  /// Set by `checkNewlyAcceptedCoroutines`.
+  bool hasNewlyAcceptedCoroutine = false;
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
   unsigned getEarliestRank(Value value);
@@ -307,7 +310,8 @@ LogicalResult ModuleLowering::run() {
     allocatedInputs.push_back(state);
   }
 
-  decideInitialClocks();
+  if (failed(checkNewlyAcceptedCoroutines()) || failed(decideInitialClocks()))
+    return failure();
 
   // Lower the coroutine instances first, in the order in which the events they
   // are sensitive to occur. A process that is resumed by a clock edge runs
@@ -614,29 +618,147 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
 /// in the source, see ImportVerilog) on a simple clock. Any other consumer of
 /// such a clock (an unmarked state from another front end or a later pass, a
 /// memory write port, a DPI call, a triggered op, a clocked terminate) keeps
-/// every detector of the module starting at zero.
-void ModuleLowering::decideInitialClocks() {
+/// every detector of the module starting at zero. In that case a consumer of a
+/// clock that may start nonzero in a design with a newly accepted coroutine is
+/// an error: see below.
+LogicalResult ModuleLowering::decideInitialClocks() {
   bool ok = true;
-  auto check = [&](Value clock, bool marked) {
-    if (!clock || !ok)
+  SmallVector<std::pair<Operation *, Value>> consumers;
+  auto check = [&](Operation *op, Value clock, bool marked) {
+    if (!clock)
       return;
     auto info = getClockInfo(clock);
-    if (info.mayStartNonzero && !(marked && info.simple))
+    if (!info.mayStartNonzero)
+      return;
+    consumers.push_back({op, clock});
+    if (!(marked && info.simple))
       ok = false;
   };
   moduleOp.walk([&](Operation *op) {
     if (auto stateOp = dyn_cast<StateOp>(op))
-      check(stateOp.getClock(), op->hasAttr("seq.simple_clock"));
+      check(op, stateOp.getClock(), op->hasAttr("seq.simple_clock"));
     else if (auto writeOp = dyn_cast<MemoryWritePortOp>(op))
-      check(writeOp.getClock(), false);
+      check(op, writeOp.getClock(), false);
     else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
-      check(dpiOp.getClock(), false);
+      check(op, dpiOp.getClock(), false);
     else if (auto triggeredOp = dyn_cast<hw::TriggeredOp>(op))
-      check(triggeredOp.getTrigger(), false);
+      check(op, triggeredOp.getTrigger(), false);
     else if (auto terminateOp = dyn_cast<sim::ClockedTerminateOp>(op))
-      check(terminateOp.getClock(), false);
+      check(op, terminateOp.getClock(), false);
   });
   initialClocks = ok;
+  if (ok)
+    return success();
+
+  // The detectors keep starting at zero, so a clock that may start nonzero
+  // shows an edge in the first evaluation that a simulator may not see. A
+  // design with a coroutine that the base rejected (see
+  // `checkNewlyAcceptedCoroutines`) must not turn from an error into a possibly
+  // wrong first edge: report the first consumer of a clock that may start
+  // nonzero instead.
+  if (consumers.empty() || !hasNewlyAcceptedCoroutine)
+    return success();
+  return consumers.front().first->emitOpError()
+         << "is clocked by a clock that may be nonzero before the first "
+            "evaluation, in a design with a process that reads a value it "
+            "drives or carries a formatted string across a wait; arcilator "
+            "cannot decide whether the first evaluation sees an edge "
+            "(supported there: a variable, its inversion or a bit of it as "
+            "the clock of every register)";
+}
+
+/// Find the coroutines that used to be rejected and are accepted now:
+/// - a coroutine whose inputs depend combinationally on its own results,
+///   directly, through signals that coroutines drive, or through other
+///   coroutines (state elements and module inputs end the search). This was
+///   "`arc.coroutine.instance` op is on a combinational loop";
+/// - a coroutine marked `arc.recomputed_unsized` by LowerProcesses: it used to
+///   carry a value without a known bit width across a wait, which was "state
+///   type must have a known bit width".
+/// In a design with such a coroutine, a coroutine that is resumed by a change
+/// of a value (not only by time) and that cycles itself or whose sensitive
+/// inputs depend on any coroutine is still an error: a process waiting on
+/// `@(a)` misses a change made at time zero by another process.
+LogicalResult ModuleLowering::checkNewlyAcceptedCoroutines() {
+  hasNewlyAcceptedCoroutine = false;
+
+  // Walk the combinational fan-in of `inputs`, through signals to the values
+  // that drive them and, if `throughStates` is set, through state elements.
+  // Returns the first coroutine instance reached that `stop` accepts.
+  auto findCoroutine = [&](ValueRange inputs, bool throughStates,
+                           llvm::function_ref<bool(Operation *)> stop) {
+    SmallVector<Value> worklist(inputs.begin(), inputs.end());
+    DenseSet<Value> seen;
+    DenseSet<Operation *> seenSignals;
+    while (!worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      auto *op = value.getDefiningOp();
+      if (!op || (!throughStates && isa<StateOp>(op)))
+        continue;
+      if (isa<CoroutineInstanceOp>(op) && stop(op))
+        return true;
+      if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+        auto *signal = probeOp.getSignal().getDefiningOp();
+        if (!signal || !seenSignals.insert(signal).second)
+          continue;
+        for (auto *user : probeOp.getSignal().getUsers())
+          if (isa<llhd::AssignOp, llhd::DriveOp>(user))
+            worklist.append(user->operand_begin(), user->operand_end());
+        continue;
+      }
+      worklist.append(op->operand_begin(), op->operand_end());
+    }
+    return false;
+  };
+
+  // Coroutines on a cycle through their own results.
+  SmallPtrSet<Operation *, 4> cycling;
+  moduleOp.walk([&](CoroutineInstanceOp coroutine) {
+    if (coroutine->hasAttr("arc.recomputed_unsized"))
+      hasNewlyAcceptedCoroutine = true;
+    if (findCoroutine(coroutine.getOperands(), /*throughStates=*/false,
+                      [&](Operation *op) { return op == coroutine; }))
+      cycling.insert(coroutine);
+  });
+  if (!cycling.empty())
+    hasNewlyAcceptedCoroutine = true;
+  if (!hasNewlyAcceptedCoroutine)
+    return success();
+
+  // A coroutine resumed by a change of a value misses a change made at time
+  // zero by another process (a base limitation). In a design with a newly
+  // accepted coroutine (which used to be rejected), keep an error for every
+  // such coroutine that cycles itself or whose sensitive inputs depend on any
+  // coroutine (its results or the signals it drives, through any logic,
+  // signals and state elements), instead of a possibly missed first change.
+  auto result = moduleOp.walk([&](CoroutineInstanceOp coroutine) {
+    SmallVector<Value> sensitive;
+    for (auto [operand, isSensitive] :
+         llvm::zip(coroutine.getOperands(), coroutine.getSensitivityMask()))
+      if (isSensitive)
+        sensitive.push_back(operand);
+    if (sensitive.empty())
+      return WalkResult::advance();
+    if (!cycling.contains(coroutine) &&
+        !findCoroutine(sensitive, /*throughStates=*/true,
+                       [&](Operation *) { return true; }))
+      return WalkResult::advance();
+    if (cycling.contains(coroutine))
+      coroutine.emitOpError()
+          << "is on a combinational loop: the process reads a value it drives "
+             "and waits for a change of a value; such a process is not "
+             "supported (it would miss a change made at time zero)";
+    else
+      coroutine.emitOpError()
+          << "waits for a change of a value that a process computes, in a "
+             "design with a process that reads a value it drives or carries a "
+             "formatted string across a wait; such a process is not supported "
+             "(it would miss a change made at time zero)";
+    return WalkResult::interrupt();
+  });
+  return failure(result.wasInterrupted());
 }
 
 /// Compute the update rank of a value: the number of consecutive clocked

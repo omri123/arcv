@@ -637,3 +637,21 @@ hw.module @Remat(in %a: i8, out x: i4) {
   }
   hw.output %1 : i4
 }
+
+// A recomputed value without a known bit width (a formatted string) used to be
+// coroutine state, which was rejected: the instance is marked for LowerState's
+// first-edge guard.
+
+// CHECK-LABEL: hw.module @RematUnsized
+// CHECK: arc.coroutine.instance @RematUnsized.llhd.process({{.*}}) sensitive [{{.*}}] {arc.recomputed_unsized}
+hw.module @RematUnsized(in %a: i8) {
+  %0 = llhd.constant_time <1000000fs, 0d>
+  llhd.process {
+    %f = sim.fmt.dec %a : i8
+    sim.proc.print %f
+    llhd.wait delay %0, ^bb1
+  ^bb1:
+    sim.proc.print %f
+    llhd.halt
+  }
+}

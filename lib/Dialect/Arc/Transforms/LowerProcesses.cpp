@@ -80,6 +80,9 @@ struct ProcessLowering {
 private:
   LogicalResult checkMultiEventSampling();
   void rematerializeOutsideValues();
+  /// Whether `rematerializeOutsideValues` recomputes a value without a known
+  /// bit width that is live across a wait.
+  bool recomputedUnsized = false;
   void collectCaptures();
   void createCoroutine();
   void addEntryAndResumeBlockArguments();
@@ -234,6 +237,25 @@ void ProcessLowering::rematerializeOutsideValues() {
           outsideOnly.insert(&op);
           changed = true;
         }
+      }
+    }
+  }
+
+  // A value without a known bit width (a formatted string) that is live into
+  // the block a wait resumes in used to be coroutine state, which was
+  // rejected. Mark the coroutine as newly accepted if such a value is now
+  // recomputed instead (see LowerState's first-edge guard).
+  {
+    Liveness liveness(processOp);
+    for (auto &block : body) {
+      auto waitOp = dyn_cast<llhd::WaitOp>(block.getTerminator());
+      if (!waitOp)
+        continue;
+      for (auto value : liveness.getLiveIn(waitOp.getDest())) {
+        auto *defOp = value.getDefiningOp();
+        if (defOp && outsideOnly.contains(defOp) &&
+            hw::getBitWidth(value.getType()) < 0)
+          recomputedUnsized = true;
       }
     }
   }
@@ -609,6 +631,8 @@ void ProcessLowering::buildInstance() {
       builder, loc, processOp.getResultTypes(),
       FlatSymbolRefAttr::get(coroOp.getSymNameAttr()), captures,
       builder.getDenseBoolArrayAttr(staticSensitivityMask));
+  if (recomputedUnsized)
+    instanceOp->setAttr("arc.recomputed_unsized", builder.getUnitAttr());
 
   processOp.replaceAllUsesWith(instanceOp.getResults());
   processOp.erase();
