@@ -1456,6 +1456,47 @@ def time_exponent(magnitude, unit):
     return TIME_UNITS[unit] + len(magnitude) - 1
 
 
+def find_error_tasks(files, incdirs):
+    """First use of `$error` or of an immediate `assert` in the sources (and
+    the files they include), as (file, line), or None.  Comments and strings
+    are skipped; preprocessor conditions are not evaluated."""
+    seen = set()
+    token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\$error\b|\bassert\b|`include\s*"([^"]+)"',
+                       re.S)
+
+    def scan(path, depth):
+        real = os.path.realpath(path)
+        if real in seen or depth > 32:
+            return None
+        seen.add(real)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return None
+        for m in token.finditer(text):
+            tok = m.group(0)
+            if tok[0] in '/"':
+                continue
+            if tok.startswith("`include"):
+                for d in [os.path.dirname(path)] + incdirs:
+                    cand = os.path.join(d, m.group(1))
+                    if os.path.isfile(cand):
+                        found = scan(cand, depth + 1)
+                        if found:
+                            return found
+                        break
+                continue
+            return path, text.count("\n", 0, m.start()) + 1
+        return None
+
+    for f in files:
+        found = scan(f, 0)
+        if found:
+            return found
+    return None
+
+
 def scan_timescales(files, incdirs, defines):
     """Find the time scale of every module in the sources.
 
@@ -1656,6 +1697,12 @@ def main(argv):
                     break
 
     tunit, tprec, opts.fallback_timescale = design_timescale(opts)
+    if opts.mode == "cc":
+        where = find_error_tasks(opts.vfiles + opts.libfiles, opts.incdirs)
+        if where:
+            warn(f"{where[0]}:{where[1]}: $error and failing assertions print a message but do "
+                 "not stop the simulation (Verilator stops as for $stop); a test that fails "
+                 "under Verilator can pass here")
 
     tools = Tools()
     cv = tools.tool("circt-verilog")

@@ -222,6 +222,20 @@ class FrontEndText(unittest.TestCase):
         self.assertIn('    %arcv_finish_message_1 = sim.fmt.literal "- :0: Verilog $finish\\0A"', out)
         self.assertEqual(sum("sim.proc.print" in line for line in out), 2)
 
+    def test_error_tasks_are_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            def put(name, text):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+                return os.path.join(d, name)
+            put("inc.vh", "\n\nalways @(posedge c) assert (x);\n")
+            quiet = put("q.sv", '// $error\n/* assert */ module q; initial $display("$error assert"); endmodule\n')
+            loud = put("l.sv", 'module l;\n`include "inc.vh"\nendmodule\n')
+            self.assertIsNone(arcv.find_error_tasks([quiet], []))
+            self.assertEqual(arcv.find_error_tasks([quiet, loud], []), (os.path.join(d, "inc.vh"), 3))
+            self.assertEqual(arcv.find_error_tasks([os.path.join(CASES, "errors.sv")], []),
+                             (os.path.join(CASES, "errors.sv"), 4))
+
     def test_names_for_cxx_and_mlir(self):
         self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
         self.assertEqual(arcv.mlir_string('x"\n'), '"x\\22\\0A"')
