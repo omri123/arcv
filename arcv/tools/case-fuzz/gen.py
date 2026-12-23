@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Generate a random SystemVerilog module built around case statements.
 
-usage: gen.py <seed> [--ff [--no-reset]] [--full-case] [--name NAME]
+usage: gen.py <seed> [--ff [--no-reset]] [--full-case] [--latch-reads] [--z-items]
+              [--name NAME]
 
 The module has a 6-bit input `in`, an output `out` that concatenates its
 variables, and for --ff a clock and a synchronous reset. Its body is a random mix of `unique`,
@@ -10,6 +11,16 @@ each other and in `if`/`else`, with whole and partial assignments, reads of the
 assigned variables inside and after the statements, function calls, and an
 optional block of default assignments. It is meant for differential runs of
 two lowerings or two simulators (see run.py), not as a test of one construct.
+
+A combinational body reads a variable only where an earlier statement of the
+same block has assigned all of it on every path (a default assignment, or a
+statement that assigns it on every path): a read before the block's own write
+makes the block a latch, whose value depends on the simulator's scheduling
+(IEEE 1800-2017 9.2.2.2.1; Verilator warns ALWCOMBORDER and gives either the
+old or the new value). `--latch-reads` restores the old, looser reads (for
+runs of the two lowerings without a reference simulator). Case items have no Z
+bits unless `--z-items` is given: Verilator rejects them, so such modules
+cannot be compared with it.
 """
 import argparse
 import random
@@ -20,8 +31,19 @@ FIELDS = {"s": [("x", 2), ("y", 2)]}
 
 class Gen:
 
-  def __init__(self, seed, ff, name, full_case=False, reset=True):
+  def __init__(self,
+               seed,
+               ff,
+               name,
+               full_case=False,
+               reset=True,
+               latch_reads=False,
+               z_items=False):
     self.r = random.Random(seed)
+    # Combinational bodies only read variables in `defined` (see the module
+    # docstring); clocked bodies may read anything (registers hold state).
+    self.strict = not ff and not latch_reads
+    self.z_items = z_items
     self.ff = ff
     self.name = name
     self.funcs = []
@@ -47,7 +69,8 @@ class Gen:
 
   def var_ref(self, w=None):
     pool = sorted(VARS)
-    if self.defined and not self.free_reads and self.r.random() < 0.85:
+    if self.defined and not self.free_reads and (self.r.random() < 0.85 or
+                                                 self.strict):
       pool = self.defined
     v = self.r.choice(pool)
     k = self.r.random()
@@ -65,7 +88,8 @@ class Gen:
     if depth == 0 or k < 0.3:
       k = self.r.random()
       if k < reads and (not self.in_func or self.r.random() < 0.3) and (
-          self.defined or self.free_reads or self.r.random() < 0.15):
+          self.defined or self.free_reads or
+          (self.r.random() < 0.15 and not self.strict)):
         e, ew = self.var_ref(w)
         return e if ew == w else f"{w}'({e})"
       if k < 0.75:
@@ -233,6 +257,8 @@ class Gen:
       # A value with one X or Z bit, in front of the others.
       v = list(f"{r.randrange(1 << w):0{w}b}")
       v[r.randrange(w)] = r.choice("xz")
+      if not self.z_items:
+        v = ["x" if b == "z" else b for b in v]
       consts.insert(r.randrange(len(consts) + 1), f"{w}'b{''.join(v)}")
     items = []
     while consts:
@@ -264,7 +290,7 @@ class Gen:
           ind + "    ", depth, mine)
     if r.random() < 0.65:
       out += [f"{ind}  default:"] + self.body(ind + "    ", depth, mine)
-      if top and mine:
+      if top and mine and not self.strict:
         # Probably assigned by every item: worth reading afterwards.
         self.candidates += [v for v, t, _ in mine if v == t]
     return out + [f"{ind}endcase"]
@@ -375,7 +401,8 @@ class Gen:
     # Use the variables after the statements, whether or not they had a
     # default: a variable assigned by every branch above can be read here.
     self.defined = sorted(set(self.defined + self.candidates))
-    self.free_reads = self.free_reads or r.random() < 0.15
+    free = r.random() < 0.15
+    self.free_reads = self.free_reads or (free and not self.strict)
     for _ in range(r.choice([0, 1, 1, 2])):
       body += self.assign("    ") if r.random() < 0.7 else self.stmt("    ", 1)
     if clocked and self.reset:
@@ -410,11 +437,18 @@ if __name__ == "__main__":
   ap.add_argument("--full-case",
                   action="store_true",
                   help="put (* full_case *) on some statements")
+  ap.add_argument("--latch-reads",
+                  action="store_true",
+                  help="combinational bodies may read a variable before the "
+                  "block assigns it (not comparable with Verilator)")
+  ap.add_argument("--z-items",
+                  action="store_true",
+                  help="case items may contain Z bits (Verilator rejects them)")
   ap.add_argument(
       "--no-reset",
       action="store_true",
       help="with --ff: the reset input is not used, registers start undefined")
   args = ap.parse_args()
-  print(Gen(args.seed, args.ff, args.name, args.full_case,
-            not args.no_reset).module(),
+  print(Gen(args.seed, args.ff, args.name, args.full_case, not args.no_reset,
+            args.latch_reads, args.z_items).module(),
         end="")

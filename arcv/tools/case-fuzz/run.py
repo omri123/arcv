@@ -2,7 +2,8 @@
 """Differential run of the case-statement lowerings of circt-verilog.
 
 usage: run.py --bin <dir with circt-verilog and arcilator> [--verilator <exe>]
-              [--ff [--no-reset]] [--full-case] [--seeds A:B] [-j N] [--work DIR] [--timeout S] [--keep]
+              [--ff [--no-reset]] [--full-case] [--latch-reads] [--z-items]
+              [--seeds A:B] [-j N] [--work DIR] [--timeout S] [--keep]
 
 For every seed, gen.py produces one module. It is compiled twice with
 circt-verilog, with and without `--unique-case-parallel`, and both results are
@@ -19,6 +20,8 @@ A seed is reported as
   REFERENCE         both agree with each other, but not with Verilator
   ONLY-PARALLEL     only the parallel lowering builds; its outputs are compared
                     with Verilator
+  UNCOMPARED        (with --verilator) a module that builds is not compared
+                    because Verilator rejects it; counted in the summary
 and the run fails (exit code 1) on any regression, and if a module that only
 the parallel lowering builds differs from Verilator. REFERENCE lines are
 differences of circt-verilog/arcilator as a whole from Verilator; they are
@@ -119,8 +122,8 @@ def one(args, seed):
   sv = os.path.join(args.work, f"{name}.sv")
   with open(sv, "w") as f:
     f.write(
-        gen.Gen(seed, args.ff, name, args.full_case,
-                not args.no_reset).module())
+        gen.Gen(seed, args.ff, name, args.full_case, not args.no_reset,
+                args.latch_reads, args.z_items).module())
   inputs = stimulus(seed)
   chain = circt(args, sv, name, False, inputs)
   par = circt(args, sv, name, True, inputs)
@@ -189,6 +192,8 @@ def main():
   ap.add_argument("--ff", action="store_true", help="clocked bodies")
   ap.add_argument("--full-case", action="store_true", help="see gen.py")
   ap.add_argument("--no-reset", action="store_true", help="see gen.py")
+  ap.add_argument("--latch-reads", action="store_true", help="see gen.py")
+  ap.add_argument("--z-items", action="store_true", help="see gen.py")
   ap.add_argument("--seeds", default="0:200")
   ap.add_argument("-j", type=int, default=4)
   ap.add_argument("--work", default="case-fuzz-work")
@@ -224,9 +229,13 @@ def main():
            ref_diff=0,
            new_build=0,
            chain_diff=0,
-           new_ref_diff=0)
+           new_ref_diff=0,
+           uncompared=0)
   for s in seeds:
     chain, par = results[s]
+    if args.verilator and par[0] == "ok" and s not in ref:
+      n["uncompared"] += 1
+      print(f"UNCOMPARED seed {s}: Verilator rejects the module")
     n["chain_ok"] += chain[0] == "ok"
     n["par_ok"] += par[0] == "ok"
     n["differ_ir"] += chain[2] != par[2]
@@ -268,7 +277,9 @@ def main():
     print(
         f"against Verilator: {n['compared']} compared, {n['ref_ok']} identical, "
         f"{n['ref_diff']} different with both lowerings; of the modules only the "
-        f"parallel lowering builds, {n['new_ref_diff']} different")
+        f"parallel lowering builds, {n['new_ref_diff']} different; "
+        f"{n['uncompared']} of {n['par_ok']} built not compared (Verilator "
+        f"rejects them)")
   return 1 if n["reg_build"] or n["reg_value"] or n["new_ref_diff"] else 0
 
 
