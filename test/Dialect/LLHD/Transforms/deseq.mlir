@@ -1525,3 +1525,37 @@ hw.module @ClockPosEdgeRealTime(in %clock: i1, in %d: i42) {
   %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
+
+// A value carried around a loop within one execution of the process (here a
+// loop with a bound that is not a constant) is computed by the specialized
+// combinational copy, which keeps the loop. It is not the value the loop starts
+// with (the predecessor walk would see only the loop's entry edge).
+// CHECK-LABEL: @ClockPosEdgeWithLoop(
+hw.module @ClockPosEdgeWithLoop(in %clock: i1, in %n: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %c1_i42 = hw.constant 1 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: [[COMB:%.+]]:2 = llhd.combinational -> i42, i1
+  // CHECK: cf.cond_br {{%.+}}, ^bb{{.+}}, ^[[EXIT:bb[0-9]+]](
+  // CHECK: ^[[EXIT]]([[V:%.+]]: i42, [[E:%.+]]: i1):
+  // CHECK-NEXT: llhd.yield [[V]], [[E]]
+  // CHECK: [[NEXT:%.+]] = comb.mux bin [[COMB]]#1, [[COMB]]#0, [[REG:%.+]] : i42
+  // CHECK: [[REG]] = seq.firreg [[NEXT]] clock
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb3(%c0_i42 : i42), ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3(%8: i42):
+    %9 = comb.icmp ult %8, %n : i42
+    %10 = comb.add %8, %c1_i42 : i42
+    cf.cond_br %9, ^bb3(%10 : i42), ^bb1(%8, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}

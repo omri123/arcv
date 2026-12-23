@@ -206,6 +206,9 @@ struct Deseq {
   LogicalResult deseq();
 
   bool analyzeProcess();
+  void findLoopBlocks();
+  /// Blocks on a loop within one execution of the process.
+  SmallPtrSet<Block *, 4> loopBlocks;
   Value tracePastValue(Value pastValue);
 
   TruthTable computeBoolean(Value value);
@@ -356,6 +359,36 @@ LogicalResult Deseq::deseq() {
 // Process Analysis
 //===----------------------------------------------------------------------===//
 
+/// Collect the blocks that lie on a control flow cycle that does not pass
+/// through the wait op, i.e. on a loop within one execution of the process (a
+/// loop that has not been unrolled yet, or whose trip count is not constant).
+void Deseq::findLoopBlocks() {
+  loopBlocks.clear();
+  // Successors within one execution: the wait's edges end the execution.
+  auto successors = [](Block *block) -> SmallVector<Block *> {
+    auto *term = block->getTerminator();
+    if (isa<WaitOp>(term))
+      return {};
+    return SmallVector<Block *>(term->getSuccessors());
+  };
+  // A block is on such a loop if it can reach itself.
+  for (auto &start : process.getBody()) {
+    SmallPtrSet<Block *, 16> seen;
+    SmallVector<Block *> worklist(successors(&start));
+    while (!worklist.empty()) {
+      auto *block = worklist.pop_back_val();
+      if (block == &start) {
+        loopBlocks.insert(&start);
+        break;
+      }
+      if (!seen.insert(block).second)
+        continue;
+      for (auto *succ : successors(block))
+        worklist.push_back(succ);
+    }
+  }
+}
+
 /// Determine whether we can desequentialize the current process. Also gather
 /// the wait and drive ops that are relevant.
 bool Deseq::analyzeProcess() {
@@ -393,6 +426,10 @@ bool Deseq::analyzeProcess() {
                << "Skipping " << process.getLoc() << ": has no wait\n");
     return false;
   }
+
+  // Find the blocks on a loop within one execution of the process, see
+  // `computeValue(BlockArgument)`.
+  findLoopBlocks();
 
   // Ensure that all process results lead to conditional drive operations.
   SmallPtrSet<Operation *, 8> seenDrives;
@@ -780,6 +817,17 @@ TruthTable Deseq::computeBoolean(BlockArgument arg) {
   if (block->getParentOp() != process)
     return getUnknownBoolean();
 
+  // The predecessor walk below breaks cycles by assuming that a block reached
+  // through a cycle is not reached at all. For a block on a loop within one
+  // execution of the process (a loop with a back edge that does not pass the
+  // wait) the walk would see only some of the iterations: the loop's back edge
+  // may look unreachable, and the value of the first iteration would be taken
+  // as the result. Treat such a value as unknown instead; its actual value is
+  // then computed by the specialized combinational copy of the process, which
+  // keeps the loop.
+  if (loopBlocks.contains(block))
+    return getUnknownBoolean();
+
   // Otherwise iterate over all predecessors and compute the boolean values
   // being passed to this block argument by each.
   auto result = getConstBoolean(false);
@@ -812,6 +860,10 @@ ValueTable Deseq::computeValue(BlockArgument arg) {
   // If this isn't a block in the process, simply return the value itself.
   if (block->getParentOp() != process)
     return getKnownValue(arg);
+
+  // See `computeBoolean(BlockArgument)`.
+  if (loopBlocks.contains(block))
+    return getUnknownValue();
 
   // Otherwise iterate over all predecessors and compute the boolean values
   // being passed to this block argument by each.
