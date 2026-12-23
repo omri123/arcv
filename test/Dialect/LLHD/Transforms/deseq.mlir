@@ -6,7 +6,7 @@ hw.module @ClockPosEdge(in %clock: i1, in %d: i42) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -32,7 +32,7 @@ hw.module @ClockPosEdgeExplicitInit(in %clock: i1, in %d: i42) {
   %time = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] preset 7 {name = "sig", seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] preset 7 {name = "sig", seq.nonblocking, seq.static_init} : i42
   %value, %enable = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -56,7 +56,7 @@ hw.module @ClockNegEdge(in %clock: i1, in %d: i42) {
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[CLK_INV:%.+]] = seq.clock_inv [[CLK]]
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -80,7 +80,7 @@ hw.module @ClockPosEdgeWithActiveLowReset(in %clock: i1, in %reset: i1, in %d: i
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[RST_INV:%.+]] = comb.xor %reset, %true
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async [[RST_INV]], %c42_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async [[RST_INV]], %c42_i42 {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -110,7 +110,7 @@ hw.module @ClockNegEdgeWithActiveHighReset(in %clock: i1, in %reset: i1, in %d: 
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[CLK_INV:%.+]] = seq.clock_inv [[CLK]]
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] reset async %reset, %c42_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK_INV]] reset async %reset, %c42_i42 {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -159,7 +159,7 @@ hw.module @ClockWithEnable(in %clock: i1, in %d: i42, in %en: i1) {
   %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
-  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] {seq.nonblocking} : i42
+  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] {seq.nonblocking, seq.static_init} : i42
   // CHECK: llhd.assign {{%.+}}, [[REG]] :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -196,7 +196,7 @@ hw.module @ClockWithEnableAndReset(in %clock: i1, in %reset: i1, in %d: i42, in 
   %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
-  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking, seq.static_init} : i42
   // CHECK: llhd.assign {{%.+}}, [[REG]] :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -376,7 +376,7 @@ hw.module @AcceptMuxForReset(in %clock: i1, in %reset: i1, in %d: i42) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -449,7 +449,7 @@ hw.module @ComplexControlFlow(in %clock: i1, in %d: i42) {
   %3 = llhd.sig : <i42>
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
   // CHECK: [[MUX:%.+]] = comb.mux bin [[ER]]#1, [[ER]]#0, [[REG:%.+]] : i42
-  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] {seq.nonblocking} : i42
+  // CHECK: [[REG]] = seq.firreg [[MUX]] clock [[CLK]] {seq.nonblocking, seq.static_init} : i42
   // CHECK: llhd.assign {{%.+}}, [[REG]] :
   llhd.drv %3, %1 after %0 if %2 : i42
 }
@@ -460,7 +460,7 @@ hw.module @ClockAndResetSameConst(in %clock: i1, in %reset: i1) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %c42_i42 clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %c42_i42 clock [[CLK]] reset async %reset, %c42_i42 {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -489,7 +489,7 @@ hw.module @ClockAndResetDifferentConst(in %clock: i1, in %reset: i1) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %c42_i42 clock [[CLK]] reset async %reset, %c0_i42 {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %c42_i42 clock [[CLK]] reset async %reset, %c0_i42 {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -521,7 +521,7 @@ hw.module @NonConstButStaticReset(in %clock: i1, in %reset: i1, in %d: i42) {
   %2 = hw.struct_extract %1["a"] : !hw.struct<a: i42, b: i42>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async %reset, [[FIELD]] {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock [[CLK]] reset async %reset, [[FIELD]] {seq.nonblocking, seq.static_init} : i42
   %3, %4 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -965,7 +965,7 @@ hw.module @OpOnConstantInputsMistakenlyPoison(in %clock: i1, in %d: i42) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: llhd.process
   // CHECK: [[CLK:%.+]] = seq.to_clock %clock
-  // CHECK: [[REG:%.+]] = seq.firreg {{%.+}} clock [[CLK]] {seq.nonblocking} : i42
+  // CHECK: [[REG:%.+]] = seq.firreg {{%.+}} clock [[CLK]] {seq.nonblocking, seq.static_init} : i42
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -1314,7 +1314,7 @@ hw.module @PresetFromInitialDrive(in %clock: i1, in %d: i42) {
   %0 = llhd.constant_time <0ns, 1d>
   // CHECK-NOT: shouldBeErased
   // CHECK: seq.firreg
-  // CHECK-SAME: preset 123
+  // CHECK-SAME: preset 123 {seq.nonblocking} : i42
   // CHECK-NOT: shouldBeErased
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
@@ -1332,6 +1332,99 @@ hw.module @PresetFromInitialDrive(in %clock: i1, in %d: i42) {
   // Two initial drives of the same value should be both merged
   llhd.assign %3, %c123_i42 {testAttr = "shouldBeErased"} : i42
   llhd.assign %3, %c123_i42 {testAttr = "shouldBeErased"} : i42
+}
+
+// An initial drive of the value the signal is declared with leaves the register
+// at the static value of its variable: it is marked `seq.static_init`.
+// CHECK-LABEL: @StaticInitSameInitialDrive
+hw.module @StaticInitSameInitialDrive(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %c123_i42 = hw.constant 123 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} preset 123 {seq.nonblocking, seq.static_init} : i42
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig %c123_i42 : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+  llhd.assign %3, %c123_i42 : i42
+}
+
+// An initial drive of zero to a signal without initializer: marked as well.
+// CHECK-LABEL: @StaticInitZeroInitialDrive
+hw.module @StaticInitZeroInitialDrive(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %zero = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} preset 0 {seq.nonblocking, seq.static_init} : i42
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+  llhd.assign %3, %zero : i42
+}
+
+// An initial drive of another value than the initializer (`bit r = 1; initial
+// r = 5;`) changes the variable at time zero: not marked.
+// CHECK-LABEL: @NoStaticInitOtherInitialDrive
+hw.module @NoStaticInitOtherInitialDrive(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %c5_i42 = hw.constant 5 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} preset 5 {seq.nonblocking} : i42
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig %c0_i42 : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+  llhd.assign %3, %c5_i42 : i42
+}
+
+// The marker of a process whose events are simple clocks (see ImportVerilog)
+// is put on its registers.
+// CHECK-LABEL: @SimpleClockMarker
+hw.module @SimpleClockMarker(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} {seq.nonblocking, seq.simple_clock, seq.static_init} : i42
+  %1, %2 = llhd.process -> i42, i1 attributes {seq.simple_clock} {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
 }
 
 // CHECK-LABEL: @FalseInitialDrives
@@ -1370,7 +1463,7 @@ hw.module @FalseInitialDrives(in %clock: i1, in %d: i42, in %c: i1) {
 hw.module @ClockPosEdgeBlocking(in %clock: i1, in %d: i42) {
   %c0_i42 = hw.constant 0 : i42
   // CHECK-NOT: seq.nonblocking
-  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} {seq.static_init} : i42
   // CHECK-NOT: seq.nonblocking
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
@@ -1393,7 +1486,7 @@ hw.module @ClockPosEdgeTwoDeltas(in %clock: i1, in %d: i42) {
   %c0_i42 = hw.constant 0 : i42
   %0 = llhd.constant_time <0ns, 2d>
   // CHECK-NOT: seq.nonblocking
-  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} {seq.static_init} : i42
   // CHECK-NOT: seq.nonblocking
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true
@@ -1416,7 +1509,7 @@ hw.module @ClockPosEdgeRealTime(in %clock: i1, in %d: i42) {
   %c0_i42 = hw.constant 0 : i42
   %0 = llhd.constant_time <1ns, 1d>
   // CHECK-NOT: seq.nonblocking
-  // CHECK: seq.firreg %d clock {{%[^ ]+}} : i42
+  // CHECK: seq.firreg %d clock {{%[^ ]+}} {seq.static_init} : i42
   // CHECK-NOT: seq.nonblocking
   %1, %2 = llhd.process -> i42, i1 {
     %true = hw.constant true

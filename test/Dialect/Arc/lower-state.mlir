@@ -1627,3 +1627,276 @@ hw.module @StateOnDerivedClockAsyncReset(in %clock: !seq.clock, in %a: i42, in %
   %q = arc.state @IdI42Arc(%cyc) clock %divClock reset %rst latency 1 {names = ["q"], seq.nonblocking, arc.async_reset} : (i42) -> i42
   hw.output %q : i42
 }
+
+// The edge detector of a clock that may start nonzero starts at the clock's
+// initial value if every such clock of the module is simple (a single source
+// with its static initial value, through inversions and bit selections) and
+// every consumer of it is a state marked `seq.simple_clock`. Here a signal:
+// `bit clk = 0; always @(negedge clk) ...`, where the inverted clock starts
+// high, so the first evaluation does not see an edge.
+// CHECK-LABEL: arc.model @InitialClockFromSignal
+hw.module @InitialClockFromSignal(in %d: i42, in %c: i1) {
+  %false = hw.constant false
+  %true = hw.constant true
+  // CHECK-DAG: [[CLK:%.+]] = arc.alloc_state %arg0 {name = "clk"}
+  // CHECK-DAG: [[OLD:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK:      arc.initial {
+  // CHECK:        arc.state_write [[CLK]] = %false
+  // CHECK:        [[INIT:%.+]] = arc.state_read [[CLK]] : <i1>
+  // CHECK-NEXT:   [[NINIT:%.+]] = comb.xor [[INIT]], %true{{.*}}
+  // CHECK:        arc.state_write [[OLD]] = {{%.+}} : <i1>
+  // CHECK:      }
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %1 = comb.xor %0, %true : i1
+  %2 = seq.to_clock %1
+  %q = arc.state @IdI42Arc(%d) clock %2 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}
+
+// A clock that is a module input may start nonzero (the harness sets it before
+// the first evaluation) and is not simple: nothing changes in the module.
+// CHECK-LABEL: arc.model @InitialClockFromInput
+hw.module @InitialClockFromInput(in %clock: !seq.clock, in %d: i42) {
+  // CHECK-NOT: arc.initial
+  %q = arc.state @IdI42Arc(%d) clock %clock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}
+
+// A clock divider (a state marked `arc.static_init`) on a clock that starts at
+// zero: its inverted output starts at one, and its detector is initialized
+// from the divider's initial value, also through an arc that inverts it. The
+// divider used directly as a clock starts at zero (no initial value), like the
+// detector, which is left as is.
+// CHECK-LABEL: arc.model @InitialClockFromState
+hw.module @InitialClockFromState(in %c: i1, in %d: i42) {
+  %false = hw.constant false
+  %true = hw.constant true
+  // CHECK-DAG: [[DIV:%.+]] = arc.alloc_state %arg0 {name = "div"}
+  // CHECK:      arc.initial {
+  // CHECK:        [[INIT:%.+]] = arc.state_read [[DIV]] : <i1>
+  // CHECK:        arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK:        arc.state_read [[DIV]] : <i1>
+  // CHECK:        arc.call @NotI1Arc
+  // CHECK:        arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK-NEXT: }
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  %ndiv2 = arc.call @NotI1Arc(%div) : (i1) -> i1
+  %nclock2 = seq.to_clock %ndiv2
+  %p = arc.state @IdI42Arc(%d) clock %nclock2 latency 1 {names = ["p"], seq.simple_clock} : (i42) -> i42
+  %divclock = seq.to_clock %div
+  %r = arc.state @IdI42Arc(%d) clock %divclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// A bit selection of a state with an initial value
+// (`bit [1:0] cnt = 2; @(posedge cnt[1])`).
+// CHECK-LABEL: arc.model @InitialClockFromStateBit
+hw.module @InitialClockFromStateBit(in %c: i1, in %d: i42) {
+  %false = hw.constant false
+  // CHECK:      arc.initial {
+  // CHECK:        arc.state_read {{%.+}} : <i2>
+  // CHECK-NEXT:   comb.extract
+  // CHECK:        arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK-NEXT: }
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %init = seq.initial() {
+    %c2 = hw.constant 2 : i2
+    seq.yield %c2 : i2
+  } : () -> !seq.immutable<i2>
+  %init2 = seq.from_immutable %init : (!seq.immutable<i2>) -> i2
+  %cnt = arc.state @IdI2Arc(%cnt) clock %clock initial (%init2 : i2) latency 1 {names = ["cnt"], arc.static_init = array<i1: true>, seq.simple_clock} : (i2) -> i2
+  %bit = comb.extract %cnt from 1 : (i2) -> i1
+  %bitclock = seq.to_clock %bit
+  %r = arc.state @IdI42Arc(%d) clock %bitclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// All or nothing per module: any clock that may start nonzero and is not
+// simple, or a consumer of such a clock that is not a marked state, keeps
+// every detector of the module starting at zero. Each module below has the
+// initialized clock of `InitialClockFromState` plus one such element.
+// CHECK-LABEL: arc.model @InitialClockNotSimpleElsewhere
+hw.module @InitialClockNotSimpleElsewhere(in %c: i1, in %e: i1, in %d: i42) {
+  // Only the clock signal's own initial value is written.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  // A gated clock `~(div & e)`: not simple.
+  %g = comb.and %div, %e : i1
+  %ng = comb.xor %g, %true : i1
+  %gclock = seq.to_clock %ng
+  %r = arc.state @IdI42Arc(%d) clock %gclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// CHECK-LABEL: arc.model @InitialClockUnmarkedConsumer
+hw.module @InitialClockUnmarkedConsumer(in %c: i1, in %d: i42) {
+  // Only the clock signal's own initial value is written.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  // A consumer without the marker (another front end, a later pass).
+  %r = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["r"]} : (i42) -> i42
+}
+
+// CHECK-LABEL: arc.model @InitialClockMemoryConsumer
+hw.module @InitialClockMemoryConsumer(in %c: i1, in %a: i2, in %b: i42, out z: i42) {
+  // Only the clock signal's own initial value is written.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%b) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  // A memory write port carries no verdict.
+  %mem = arc.memory <4 x i42, i2>
+  %1 = arc.memory_read_port %mem[%a] : <4 x i42, i2>
+  arc.memory_write_port %mem, @IdI2AndI42Arc(%a, %b) clock %nclock latency 1 : <4 x i42, i2>, i2, i42
+  hw.output %1 : i42
+}
+
+// CHECK-LABEL: arc.model @InitialClockInputElsewhere
+hw.module @InitialClockInputElsewhere(in %c: i1, in %clock2: !seq.clock, in %d: i42) {
+  // Only the clock signal's own initial value is written.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  // An unrelated register on a module input clock.
+  %r = arc.state @IdI42Arc(%d) clock %clock2 latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// A state without `arc.static_init` may have been set at time zero by a
+// procedural assignment (`bit div; initial div = 1;`), which is an edge.
+// CHECK-LABEL: arc.model @InitialClockFromUnmarkedState
+hw.module @InitialClockFromUnmarkedState(in %c: i1, in %d: i42) {
+  // Only the clock signal's own initial value is written.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   %false = hw.constant false
+  // CHECK-NEXT:   arc.state_write {{%.+}} = %false : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock latency 1 {names = ["div"], seq.simple_clock} : (i1) -> i1
+  %ndiv = comb.xor %div, %true : i1
+  %nclock = seq.to_clock %ndiv
+  %q = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}
+
+// A state whose New phase another op needs first (the divider, read by the
+// register on its falling edge) and whose Initial phase the falling edge's
+// detector needs later must still get both phases lowered, without a
+// spurious "combinational loop" error (`always @(posedge clk) div <= ~div;
+// always @(negedge div) b <= b + 1;`).
+arc.define @WorklistNot(%arg0: i1) -> i1 {
+  %true = hw.constant true
+  %0 = comb.xor %arg0, %true : i1
+  arc.output %0 : i1
+}
+arc.define @WorklistToClock(%arg0: i1) -> !seq.clock {
+  %0 = seq.to_clock %arg0
+  arc.output %0 : !seq.clock
+}
+arc.define @WorklistInv(%arg0: !seq.clock) -> !seq.clock {
+  %0 = seq.clock_inv %arg0
+  arc.output %0 : !seq.clock
+}
+arc.define @WorklistInc(%arg0: i32) -> i32 {
+  %c1_i32 = hw.constant 1 : i32
+  %0 = comb.add %arg0, %c1_i32 : i32
+  arc.output %0 : i32
+}
+arc.define @WorklistId1(%arg0: i1) -> i1 {
+  arc.output %arg0 : i1
+}
+arc.define @WorklistId32(%arg0: i32) -> i32 {
+  arc.output %arg0 : i32
+}
+// CHECK-LABEL: arc.model @InitialClockWorklistOrder
+hw.module @InitialClockWorklistOrder(in %c: i1) {
+  // CHECK:      arc.initial {
+  // CHECK:        arc.call @WorklistInv
+  // CHECK-NEXT:   seq.from_clock
+  // CHECK-NEXT:   arc.state_write {{%.+}} = {{%.+}} : <i1>
+  // CHECK-NEXT: }
+  %false = hw.constant false
+  %clk = llhd.sig %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %2 = arc.call @WorklistNot(%8) : (i1) -> i1
+  %3 = arc.call @WorklistToClock(%0) : (i1) -> !seq.clock
+  %4 = arc.state @WorklistInc(%4) clock %7 latency 1 {names = ["a"], arc.static_init = array<i1: true>, seq.simple_clock} : (i32) -> i32
+  %5 = arc.call @WorklistInc(%9) : (i32) -> i32
+  %6 = arc.call @WorklistInv(%7) : (!seq.clock) -> !seq.clock
+  %7 = arc.call @WorklistToClock(%8) : (i1) -> !seq.clock
+  %8 = arc.state @WorklistId1(%2) clock %3 latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %9 = arc.state @WorklistId32(%5) clock %6 latency 1 {names = ["b"], arc.static_init = array<i1: true>, seq.simple_clock} : (i32) -> i32
+}
+
+// A clock that mixes a module input with a signal that has an initializer
+// keeps an edge detector starting at zero: the harness may set the input
+// before the first evaluation.
+// CHECK-LABEL: arc.model @InitialClockMixedWithInput
+hw.module @InitialClockMixedWithInput(in %en: i1, in %d: i42) {
+  %true = hw.constant true
+  // CHECK: arc.initial {
+  // CHECK-NEXT: %true{{.*}} = hw.constant true
+  // CHECK-NEXT: arc.state_write {{%.+}} = %true{{.*}} : <i1>
+  // CHECK-NEXT: }
+  %clk = llhd.sig name "clk" %true : <i1>
+  %0 = llhd.prb %clk : i1
+  %1 = comb.and %0, %en : i1
+  %2 = seq.to_clock %1
+  %q = arc.state @IdI42Arc(%d) clock %2 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+}

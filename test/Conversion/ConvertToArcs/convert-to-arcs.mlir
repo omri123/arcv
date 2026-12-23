@@ -484,3 +484,39 @@ hw.module @RegisterMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, in %rst:
   %6 = seq.compreg %4, %clock reset %rst, %c0_i4 {arc.async_reset} : i4
   hw.output %0, %3, %5, %6 : i4, i4, i4, i4
 }
+
+// A state is marked `seq.simple_clock` only if all registers it absorbs are.
+// CHECK-LABEL: hw.module @SimpleClockMarkers
+hw.module @SimpleClockMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x: i4, out y: i4) {
+  // CHECK-DAG: arc.state {{@.+}}(%a) clock %clock latency 1 {seq.simple_clock}
+  %0 = seq.compreg %a, %clock {seq.simple_clock} : i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock latency 1 : (i4) -> i4
+  %1 = comb.and %a, %b : i4
+  %2 = seq.compreg %1, %clock {seq.simple_clock} : i4
+  %3 = seq.compreg %1, %clock : i4
+  %4 = comb.xor %2, %3 : i4
+  hw.output %0, %4 : i4, i4
+}
+
+// A state result is marked `arc.static_init` if all registers mapped to it
+// carry `seq.static_init`.
+// CHECK-LABEL: hw.module @StaticInitMarkers
+hw.module @StaticInitMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x: i4, out y: i4, out z: i4, out w: i4) {
+  // Two registers absorbed into one state: one flag per result.
+  // CHECK-DAG: arc.state {{@.+}}(%a, %b) clock %clock latency 1 {arc.static_init = array<i1: true, false>} : (i4, i4) -> (i4, i4)
+  %0 = seq.compreg %a, %clock {seq.static_init} : i4
+  %1 = seq.compreg %b, %clock : i4
+  // Two registers of the same value merged into one state: marked only if
+  // both are.
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock latency 1 : (i4) -> i4
+  %2 = comb.and %a, %b : i4
+  %3 = seq.compreg %2, %clock {seq.static_init} : i4
+  %4 = seq.compreg %2, %clock : i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock latency 1 {arc.static_init = array<i1: true>} : (i4) -> i4
+  %5 = comb.or %a, %b : i4
+  %6 = seq.compreg %5, %clock {seq.static_init} : i4
+  %7 = seq.compreg %5, %clock {seq.static_init} : i4
+  %8 = comb.xor %3, %4 : i4
+  %9 = comb.xor %6, %7 : i4
+  hw.output %0, %1, %8, %9 : i4, i4, i4, i4
+}

@@ -1396,6 +1396,31 @@ static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
 
   if (preset)
     regOp.setPresetAttr(preset);
+
+  // Mark a register whose initial value is the static value of its variable:
+  // the declaration initializer, or zero without one, unchanged by any
+  // procedural assignment at time zero (`initial r = 1;` above). Arc's
+  // LowerState starts the edge detector of a clock derived from such a
+  // register at the register's initial value: a simulator evaluates the
+  // previous value of an event expression on the static values, so only a
+  // procedural assignment at time zero is an edge.
+  if (sigOp) {
+    IntegerAttr staticValue;
+    bool staticKnown = true;
+    if (sigOp.getInit())
+      staticKnown = matchPattern(sigOp.getInit(), m_Constant(&staticValue));
+    auto isZero = [](IntegerAttr attr) {
+      return !attr || attr.getValue().isZero();
+    };
+    bool sameValue = false;
+    if (staticKnown && staticValue && preset)
+      sameValue = staticValue.getType() == preset.getType() &&
+                  staticValue.getValue() == preset.getValue();
+    else if (staticKnown)
+      sameValue = isZero(staticValue) && isZero(preset);
+    if (sameValue)
+      regOp->setAttr("seq.static_init", UnitAttr::get(regOp.getContext()));
+  }
   return success();
 }
 
@@ -1534,6 +1559,12 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   // Make the original `llhd.drv` drive the register value unconditionally.
   drive.op.getValueMutable().assign(reg);
   drive.op.getEnableMutable().clear();
+
+  // Keep the marker of a process whose events are simple clocks (see
+  // ImportVerilog): LowerState may start the edge detectors of its registers
+  // at the clock's initial value.
+  if (process->hasAttr("seq.simple_clock"))
+    reg->setAttr("seq.simple_clock", builder.getUnitAttr());
 
   // If the original `llhd.drv` had a delta delay, turn it into an immediate
   // `llhd.assign` since the delay behavior is now captured by the register op.

@@ -21,6 +21,7 @@
 #include "circt/Dialect/Verif/VerifOps.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "slang/analysis/AnalysisManager.h"
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/text/SourceManager.h"
@@ -322,6 +323,23 @@ struct Context {
   /// Generates a map from sampled value system calls to clocks using Slang's
   /// analysis
   void populateSampledValueClocks();
+
+  /// Slang's analysis of the design, kept for its driver information. Set by
+  /// `populateSampledValueClocks`.
+  std::unique_ptr<slang::analysis::AnalysisManager> analysisManager;
+
+  /// Whether an event expression is a simple clock: a variable, its
+  /// inversion or a constant bit-select of it, possibly through alias and
+  /// inverter nets (see TimingControls.cpp).
+  bool isSimpleClock(const slang::ast::Expression &expr);
+
+  /// While converting a procedure: whether it has event expressions, and
+  /// whether all of them are simple clocks. Null outside procedures.
+  struct ProcedureEvents {
+    bool any = false;
+    bool allSimple = true;
+  };
+  ProcedureEvents *procedureEvents = nullptr;
 
   Value getIndexedQueue() const { return currentQueue; }
 

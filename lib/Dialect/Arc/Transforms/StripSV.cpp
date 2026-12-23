@@ -179,6 +179,16 @@ void StripSVPass::runOnOperation() {
         if (reg->hasAttr("seq.nonblocking"))
           compReg.getDefiningOp()->setAttr("seq.nonblocking",
                                            builder.getUnitAttr());
+        // Keep the markers of a register whose initial value is the static
+        // value of its variable and of a register on a simple clock (see
+        // LLHD's Deseq, ImportVerilog): they decide the initial value of edge
+        // detectors in LowerState.
+        if (reg->hasAttr("seq.static_init"))
+          compReg.getDefiningOp()->setAttr("seq.static_init",
+                                           builder.getUnitAttr());
+        if (reg->hasAttr("seq.simple_clock"))
+          compReg.getDefiningOp()->setAttr("seq.simple_clock",
+                                           builder.getUnitAttr());
         if (reg.getIsAsync())
           compReg.getDefiningOp()->setAttr("arc.async_reset",
                                            builder.getUnitAttr());

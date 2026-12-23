@@ -21,6 +21,18 @@ hw.module @NonblockingRegs(in %clk : !seq.clock, in %rst : i1, in %arg0: i8) {
   %2 = seq.firreg %arg0 clock %clk : i8
 }
 
+// The marker of a register whose initial value is its variable's static value
+// is kept.
+// CHECK-LABEL: hw.module @StaticInitRegs(
+hw.module @StaticInitRegs(in %clk : !seq.clock, in %arg0: i8) {
+  // CHECK: seq.compreg %arg0, %clk initial {{%.+}} {seq.nonblocking, seq.static_init} : i8
+  %0 = seq.firreg %arg0 clock %clk preset 5 {seq.nonblocking, seq.static_init} : i8
+  // CHECK: seq.compreg %arg0, %clk {seq.static_init} : i8
+  %1 = seq.firreg %arg0 clock %clk {seq.static_init} : i8
+  // CHECK: seq.compreg %arg0, %clk {seq.simple_clock} : i8
+  %2 = seq.firreg %arg0 clock %clk {seq.simple_clock} : i8
+}
+
 // CHECK-LABEL: hw.module @HasBeenResetAsync(
 hw.module @HasBeenResetAsync(in %clock: i1, in %reset: i1, out z: i1) {
   // CHECK-DAG: [[CLK:%.+]] = seq.to_clock %clock

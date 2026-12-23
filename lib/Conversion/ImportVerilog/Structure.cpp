@@ -940,10 +940,23 @@ struct ModuleVisitor : public BaseVisitor {
     Context::ValueSymbolScope scope(context.valueSymbols);
     Context::VirtualInterfaceMemberScope vifMemberScope(
         context.virtualIfaceMembers);
-    if (failed(context.convertStatement(body)))
+    Context::ProcedureEvents events;
+    auto *outerEvents = std::exchange(context.procedureEvents, &events);
+    auto result = context.convertStatement(body);
+    context.procedureEvents = outerEvents;
+    if (failed(result))
       return failure();
     if (builder.getBlock())
       moore::ReturnOp::create(builder, loc);
+    // Mark a procedure whose event expressions are all simple clocks (a
+    // variable, its inversion or a constant bit-select of it, see
+    // `isSimpleClock`): arcilator may then start the edge detectors of the
+    // registers it becomes at the clock's initial value (see Arc's
+    // LowerState). Initial procedures do not become registers.
+    if (events.any && events.allSimple &&
+        kind != moore::ProcedureKind::Initial &&
+        kind != moore::ProcedureKind::Final)
+      procOp->setAttr("seq.simple_clock", builder.getUnitAttr());
     return success();
   }
 

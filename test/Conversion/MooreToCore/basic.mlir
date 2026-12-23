@@ -1112,6 +1112,13 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // The marker of a procedure whose events each reach one variable is kept.
+  // CHECK: llhd.process attributes {seq.simple_clock} {
+  moore.procedure always attributes {seq.simple_clock} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // TODO: moore.procedure always_comb
   // TODO: moore.procedure always_latch
 }

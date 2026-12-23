@@ -297,14 +297,19 @@ void Converter::extractArcs(HWModuleOp module) {
 }
 
 /// Carry the markers of absorbed registers over to the state that replaces
-/// them. A state counts as written by nonblocking assignments only if all its
-/// registers are (and it was before, if it already existed); it counts as
-/// having an asynchronous reset if any of them had one.
+/// them. A state counts as written by nonblocking assignments, and as clocked
+/// by a simple clock (`seq.simple_clock`), only if all its registers are (and
+/// it was before, if it already existed); it counts as having an asynchronous
+/// reset if any of them had one.
 static void transferRegisterMarkers(StateOp stateOp,
                                     ArrayRef<seq::CompRegOp> regs,
-                                    bool wasNonblocking) {
+                                    bool wasNonblocking,
+                                    bool wasSimpleClock) {
   bool nonblocking = wasNonblocking && llvm::all_of(regs, [](auto reg) {
     return reg->hasAttr("seq.nonblocking");
+  });
+  bool simpleClock = wasSimpleClock && llvm::all_of(regs, [](auto reg) {
+    return reg->hasAttr("seq.simple_clock");
   });
   bool asyncReset = stateOp->hasAttr("arc.async_reset") ||
                     llvm::any_of(regs, [](auto reg) {
@@ -317,6 +322,35 @@ static void transferRegisterMarkers(StateOp stateOp,
     stateOp->removeAttr("seq.nonblocking");
   if (asyncReset)
     stateOp->setAttr("arc.async_reset", UnitAttr::get(context));
+  if (simpleClock)
+    stateOp->setAttr("seq.simple_clock", UnitAttr::get(context));
+  else
+    stateOp->removeAttr("seq.simple_clock");
+}
+
+/// Mark the results of a state whose initial value is the static value of the
+/// variable (see LLHD's Deseq): `arc.static_init` holds one flag per result,
+/// set if every register mapped to that result carries `seq.static_init`.
+/// LowerState uses it to start edge detectors of clocks derived from the state
+/// at their initial value.
+static void transferStaticInitMarkers(StateOp stateOp,
+                                      ArrayRef<seq::CompRegOp> regs,
+                                      ArrayRef<unsigned> regToResult) {
+  SmallVector<bool> flags(stateOp.getNumResults(), true);
+  SmallVector<bool> mapped(stateOp.getNumResults(), false);
+  for (auto [reg, result] : llvm::zip(regs, regToResult)) {
+    mapped[result] = true;
+    if (!reg->hasAttr("seq.static_init"))
+      flags[result] = false;
+  }
+  for (auto [flag, isMapped] : llvm::zip(flags, mapped))
+    flag = flag && isMapped;
+  if (llvm::is_contained(flags, true))
+    stateOp->setAttr(
+        "arc.static_init",
+        mlir::DenseBoolArrayAttr::get(stateOp.getContext(), flags));
+  else
+    stateOp->removeAttr("arc.static_init");
 }
 
 LogicalResult Converter::absorbRegs(HWModuleOp module) {
@@ -393,6 +427,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
 
     auto arc = dyn_cast<StateOp>(callOp.getOperation());
     bool wasNonblocking = !arc || arc->hasAttr("seq.nonblocking");
+    bool wasSimpleClock = !arc || arc->hasAttr("seq.simple_clock");
     if (arc) {
       arc.getClockMutable().assign(clock);
       arc.setLatency(arc.getLatency() + 1);
@@ -405,7 +440,11 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
           callOp->getResultTypes(), clock, Value{}, 1, callOp.getArgOperands());
     }
 
-    transferRegisterMarkers(arc, absorbedRegs, wasNonblocking);
+    transferRegisterMarkers(arc, absorbedRegs, wasNonblocking,
+                            wasSimpleClock);
+    transferStaticInitMarkers(
+        arc, absorbedRegs,
+        llvm::to_vector(llvm::seq<unsigned>(0, absorbedRegs.size())));
 
     if (reset) {
       if (arc.getReset())
@@ -528,7 +567,9 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     auto reset = std::get<1>(clockAndResetAndOp);
     if (reset)
       arcOp.getResetMutable().assign(reset);
-    transferRegisterMarkers(arcOp, regOps, /*wasNonblocking=*/true);
+    transferRegisterMarkers(arcOp, regOps, /*wasNonblocking=*/true,
+                            /*wasSimpleClock=*/true);
+    transferStaticInitMarkers(arcOp, regOps, regToOutputMapping);
     if (tapRegisters && llvm::any_of(names, [](auto name) {
           return !cast<StringAttr>(name).getValue().empty();
         }))

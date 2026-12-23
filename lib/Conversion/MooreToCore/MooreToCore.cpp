@@ -568,6 +568,10 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
 
     // All other procedures lower to a an `llhd.process`.
     auto newOp = llhd::ProcessOp::create(rewriter, loc, TypeRange{});
+    // Keep the marker of a procedure whose events are simple clocks (see
+    // ImportVerilog); LLHD's Deseq passes it on to its registers.
+    if (op->hasAttr("seq.simple_clock"))
+      newOp->setAttr("seq.simple_clock", rewriter.getUnitAttr());
 
     // We need to add an empty entry block because it is not allowed in MLIR to
     // branch back to the entry block. Instead we put the logic in the second

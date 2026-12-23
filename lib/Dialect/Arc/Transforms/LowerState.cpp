@@ -26,6 +26,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include <limits>
@@ -111,6 +112,8 @@ struct OpLowering {
   LogicalResult lower(sim::ClockedTerminateOp op);
 
   scf::IfOp createIfClockOp(Value clock);
+  Value lowerClock(Value clock);
+  bool startsAtInitialClock(Value clock);
 
   // Value Lowering. These functions are called from the `lower()` functions
   // above. They handle values used by the `op`. This can generate reads from
@@ -181,6 +184,19 @@ struct ModuleLowering {
   /// A mapping from unlowered clocks to a value indicating a posedge. This is
   /// used to not create an excessive number of posedge detectors.
   DenseMap<Value, Value> loweredPosedges;
+  /// The clock properties that decide the initial value of its edge detectors.
+  /// See `getClockInfo`.
+  struct ClockInfo {
+    /// The clock may be nonzero before the first evaluation.
+    bool mayStartNonzero = true;
+    /// The clock is a simple clock of a source whose initial value is its
+    /// static value, so its initial value can be computed.
+    bool simple = false;
+  };
+  DenseMap<Value, ClockInfo> clockInfos;
+  /// Whether edge detectors start at the clock's initial value in this
+  /// module. See `decideInitialClocks`.
+  bool initialClocks = false;
   /// The previous enable and the value it was lowered to. This is used to reuse
   /// previous if ops for the same enable value.
   std::pair<Value, Value> prevEnable;
@@ -215,7 +231,9 @@ struct ModuleLowering {
   LogicalResult run();
   LogicalResult lowerOp(Operation *op);
   Value getAllocatedState(OpResult result);
-  Value detectPosedge(Value clock);
+  Value detectPosedge(Value clock, Value initialClock = {});
+  ClockInfo getClockInfo(Value clock);
+  void decideInitialClocks();
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
   unsigned getEarliestRank(Value value);
@@ -288,6 +306,8 @@ LogicalResult ModuleLowering::run() {
     allocatedInputs.push_back(state);
   }
 
+  decideInitialClocks();
+
   // Lower the coroutine instances first, in the order in which the events they
   // are sensitive to occur. A process that is resumed by a clock edge runs
   // before the processes resumed by the state elements that update on that
@@ -337,9 +357,13 @@ LogicalResult ModuleLowering::lowerOp(Operation *op) {
   if (isa<StateOp>(op))
     phases = {Phase::Initial, Phase::New};
 
+  // Skip the phases that have already been lowered, for example the New phase
+  // of a state element that another op needed before, but still lower the
+  // others: returning early would leave them on the worklist, where a later
+  // lowering that needs them reports a combinational loop.
   for (auto phase : phases) {
-    if (loweredOps.contains({op, phase}))
-      return success();
+    if (loweredOps.contains({op, phase}) || opsSeen.contains({op, phase}))
+      continue;
     opsWorklist.push_back(OpLowering(op, phase, *this));
     opsSeen.insert({op, phase});
   }
@@ -445,7 +469,7 @@ Value ModuleLowering::getAllocatedState(OpResult result) {
 
 /// Allocate the necessary storage, reads, writes, and comparisons to detect a
 /// rising edge on a clock value.
-Value ModuleLowering::detectPosedge(Value clock) {
+Value ModuleLowering::detectPosedge(Value clock, Value initialClock) {
   auto loc = clock.getLoc();
   if (isa<seq::ClockType>(clock.getType()))
     clock = seq::FromClockOp::create(builder, loc, clock);
@@ -453,6 +477,19 @@ Value ModuleLowering::detectPosedge(Value clock) {
   // Allocate storage to store the previous clock value.
   auto oldStorage = AllocStateOp::create(
       allocBuilder, loc, StateType::get(builder.getI1Type()), storageArg);
+
+  // A clock computed from the initial value of a signal starts at that value,
+  // so the first evaluation does not see an edge that never happened.
+  if (initialClock) {
+    OpBuilder::InsertionGuard guard(initialBuilder);
+    if (auto *defOp = initialClock.getDefiningOp();
+        defOp && defOp->getBlock() == initialBuilder.getBlock())
+      initialBuilder.setInsertionPointAfter(defOp);
+    if (isa<seq::ClockType>(initialClock.getType()))
+      initialClock =
+          seq::FromClockOp::create(initialBuilder, loc, initialClock);
+    StateWriteOp::create(initialBuilder, loc, oldStorage, initialClock);
+  }
 
   // Read the old clock value from storage and write the new clock value to
   // storage.
@@ -462,6 +499,143 @@ Value ModuleLowering::detectPosedge(Value clock) {
   // Detect a rising edge.
   auto edge = comb::XorOp::create(builder, loc, oldClock, clock);
   return comb::AndOp::create(builder, loc, edge, clock);
+}
+
+/// Analyze a clock for the initial value of its edge detectors.
+///
+/// A simulator (Verilator is the reference) evaluates the previous value of an
+/// event on the static values of the variables: their declaration
+/// initializers, or zero. A procedural assignment at time zero
+/// (`initial r = 1;`) is an edge, a declaration initializer (`bit r = 1;`) is
+/// not. Edge detectors here start at zero, so a clock that starts at one sees
+/// an edge at the first evaluation that never happened.
+///
+/// `simple` is set if the clock is computed from a single source through
+/// clock casts, clock inversions, inversions (`xor` with all ones) and bit
+/// selections only, possibly inside arcs, and the source's initial value is
+/// its static value: a signal (its initializer is the declaration's;
+/// procedural assignments drive it later) or a state result marked
+/// `arc.static_init` (see LLHD's Deseq). Its initial value is then the value
+/// of the event before time zero.
+///
+/// `mayStartNonzero` is cleared only if the clock provably starts at zero: the
+/// same chain without any inversion, from a signal without initializer or
+/// with a constant zero initializer, a state without initial values, or a
+/// constant zero. Anything else may start nonzero.
+ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
+  if (auto it = clockInfos.find(clock); it != clockInfos.end())
+    return it->second;
+  ClockInfo info;
+  llvm::scope_exit done([&] { clockInfos[clock] = info; });
+
+  bool inverted = false;
+  SmallVector<CallOp> calls;
+  Value value = clock;
+  for (unsigned steps = 0; steps < 1000; ++steps) {
+    // Leave an arc through its argument.
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (calls.empty() || !isa<DefineOp>(arg.getOwner()->getParentOp()))
+        return info; // module input
+      value = calls.pop_back_val().getInputs()[arg.getArgNumber()];
+      continue;
+    }
+    auto *op = value.getDefiningOp();
+    if (isa<seq::ToClockOp, seq::FromClockOp>(op)) {
+      value = op->getOperand(0);
+      continue;
+    }
+    if (isa<seq::ClockInverterOp>(op)) {
+      inverted = true;
+      value = op->getOperand(0);
+      continue;
+    }
+    if (auto extractOp = dyn_cast<comb::ExtractOp>(op)) {
+      value = extractOp.getInput();
+      continue;
+    }
+    if (auto xorOp = dyn_cast<comb::XorOp>(op); xorOp && xorOp.isBinaryNot()) {
+      inverted = true;
+      value = xorOp.getOperand(0);
+      continue;
+    }
+    // Enter an arc through its result.
+    if (auto callOp = dyn_cast<CallOp>(op)) {
+      auto defineOp =
+          symbolTable.lookup<DefineOp>(callOp.getArcAttr().getAttr());
+      if (!defineOp)
+        return info;
+      calls.push_back(callOp);
+      value = defineOp.getBodyBlock().getTerminator()->getOperand(
+          cast<OpResult>(value).getResultNumber());
+      continue;
+    }
+    // The single source.
+    APInt constant;
+    if (matchPattern(value, m_ConstantInt(&constant))) {
+      info.mayStartNonzero = inverted || !constant.isZero();
+      return info;
+    }
+    if (!calls.empty())
+      return info;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      auto signalOp = probeOp.getSignal().getDefiningOp<llhd::SignalOp>();
+      if (!signalOp)
+        return info;
+      APInt init;
+      bool zeroInit = !signalOp.getInit() ||
+                      (matchPattern(signalOp.getInit(), m_ConstantInt(&init)) &&
+                       init.isZero());
+      info.mayStartNonzero = inverted || !zeroInit;
+      info.simple = true;
+      return info;
+    }
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      info.mayStartNonzero = inverted || !stateOp.getInitials().empty();
+      auto flags =
+          stateOp->getAttrOfType<DenseBoolArrayAttr>("arc.static_init");
+      unsigned index = cast<OpResult>(value).getResultNumber();
+      info.simple = flags &&
+                    flags.size() == (int64_t)stateOp.getNumResults() &&
+                    flags[index];
+      return info;
+    }
+    return info;
+  }
+  return info;
+}
+
+/// Decide, for the whole module, whether edge detectors start at the clock's
+/// initial value. All of them do, or none: fixing the time-zero edge of some
+/// clocks only would change the relation between clock domains that the base
+/// behaviour gets wrong in the same way on every clock. They do only if every
+/// consumer of a clock that may start nonzero (see `getClockInfo`) is a state
+/// element marked `seq.simple_clock` (its event expression is a simple clock
+/// in the source, see ImportVerilog) on a simple clock. Any other consumer of
+/// such a clock (an unmarked state from another front end or a later pass, a
+/// memory write port, a DPI call, a triggered op, a clocked terminate) keeps
+/// every detector of the module starting at zero.
+void ModuleLowering::decideInitialClocks() {
+  bool ok = true;
+  auto check = [&](Value clock, bool marked) {
+    if (!clock || !ok)
+      return;
+    auto info = getClockInfo(clock);
+    if (info.mayStartNonzero && !(marked && info.simple))
+      ok = false;
+  };
+  moduleOp.walk([&](Operation *op) {
+    if (auto stateOp = dyn_cast<StateOp>(op))
+      check(stateOp.getClock(), op->hasAttr("seq.simple_clock"));
+    else if (auto writeOp = dyn_cast<MemoryWritePortOp>(op))
+      check(writeOp.getClock(), false);
+    else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+      check(dpiOp.getClock(), false);
+    else if (auto triggeredOp = dyn_cast<hw::TriggeredOp>(op))
+      check(triggeredOp.getTrigger(), false);
+    else if (auto terminateOp = dyn_cast<sim::ClockedTerminateOp>(op))
+      check(terminateOp.getClock(), false);
+  });
+  initialClocks = ok;
 }
 
 /// Compute the update rank of a value: the number of consecutive clocked
@@ -1296,7 +1470,7 @@ LogicalResult OpLowering::lowerStateful(
   unsigned resetRank = syncReset ? clockRank : 0;
   DenseMap<Value, Value> mixedValues;
   if (initial) {
-    lowerValue(clock, Phase::New);
+    lowerClock(clock);
     if (enable)
       lowerStateInput(enable, clockRank, mixedValues);
     if (reset)
@@ -1438,7 +1612,7 @@ LogicalResult OpLowering::lower(MemoryOp op) {
     }
     for (auto write : writes) {
       if (write.getClock())
-        lowerValue(write.getClock(), Phase::New);
+        lowerClock(write.getClock());
       // As for state elements, a write port on a derived clock reads its
       // inputs in the New phase where they settle before the clock edge.
       unsigned clockRank = module.getStateClockRank(write.getClock());
@@ -1795,7 +1969,7 @@ LogicalResult OpLowering::lower(hw::TriggeredOp op) {
     return success();
   }
 
-  lowerValue(op.getTrigger(), Phase::New);
+  lowerClock(op.getTrigger());
   SmallVector<Value> inputs;
   for (auto input : op.getInputs())
     inputs.push_back(lowerValue(input, Phase::Old));
@@ -2010,7 +2184,7 @@ LogicalResult OpLowering::lower(sim::ClockedTerminateOp op) {
     return success();
 
   if (initial) {
-    lowerValue(op.getClock(), Phase::New);
+    lowerClock(op.getClock());
     lowerValue(op.getCondition(), phase);
     return success();
   }
@@ -2048,9 +2222,32 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
     auto loweredClock = lowerValue(clock, Phase::New);
     if (!loweredClock)
       return {};
-    posedge = module.detectPosedge(loweredClock);
+    Value initialClock;
+    if (startsAtInitialClock(clock)) {
+      initialClock = lowerValue(clock, Phase::Initial);
+      if (!initialClock)
+        return {};
+    }
+    posedge = module.detectPosedge(loweredClock, initialClock);
   }
   return createOrReuseIf(module.builder, posedge, false);
+}
+
+/// Whether the edge detectors of a clock start at the clock's initial value:
+/// if the module allows it at all (see `decideInitialClocks`) and the clock
+/// may start nonzero. Then the clock is simple, and its initial value is that
+/// of the event before time zero.
+bool OpLowering::startsAtInitialClock(Value clock) {
+  return module.initialClocks && module.getClockInfo(clock).mayStartNonzero;
+}
+
+/// Lower a clock that is used by `createIfClockOp` later: its New value, and
+/// its Initial value if the edge detector needs it.
+Value OpLowering::lowerClock(Value clock) {
+  auto lowered = lowerValue(clock, Phase::New);
+  if (startsAtInitialClock(clock))
+    lowerValue(clock, Phase::Initial);
+  return lowered;
 }
 
 //===----------------------------------------------------------------------===//
@@ -2284,6 +2481,16 @@ Value OpLowering::lowerValue(llhd::SignalOp op, OpResult result, Phase phase) {
 Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   auto ref = op.getSignal();
   auto state = lowerValue(ref, phase);
+
+  // The Initial value of a probe is the signal's initial value, which the
+  // lowering of the signal writes into its storage.
+  if (phase == Phase::Initial) {
+    if (initial || !state)
+      return {};
+    return StateReadOp::create(module.getBuilder(phase), result.getLoc(),
+                               state);
+  }
+
   if (initial) {
     // Mark the ops containing non-probe users of the signal as pending.
     auto *block = ref.getParentBlock();

@@ -7,7 +7,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "ImportVerilogInternals.h"
+#include "slang/analysis/ValueDriver.h"
 #include "slang/ast/TimingControl.h"
+#include "slang/ast/symbols/BlockSymbols.h"
+#include "slang/ast/symbols/MemberSymbols.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/SaveAndRestore.h"
 
@@ -57,6 +60,11 @@ struct EventControlVisitor {
 
   // Handle single signal events like `posedge x`, `negedge y iff z`, or `w`.
   LogicalResult visit(const slang::ast::SignalEventControl &ctrl) {
+    if (auto *events = context.procedureEvents) {
+      events->any = true;
+      if (!context.isSimpleClock(ctrl.expr))
+        events->allSimple = false;
+    }
     auto edge = convertEdgeKind(ctrl.edge);
     auto expr = context.convertRvalueExpression(ctrl.expr);
     if (!expr)
@@ -272,3 +280,147 @@ Value Context::convertLTLTimingControl(const slang::ast::TimingControl &ctrl,
   return ctrl.visit(visitor);
 }
 // NOLINTEND(misc-no-recursion)
+
+//===----------------------------------------------------------------------===//
+// Simple clocks
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// Decide whether an event expression is a simple clock: a variable, its
+/// inversion, or a constant bit-select of it, written directly or reached
+/// through nets that are pure aliases or inverters (one continuous driver, no
+/// delay). Verilator folds exactly such nets into an event (it inlines only
+/// buffers and inverters into sensitivity lists), so the previous value of
+/// the event is the variable's static value. Anything else is not simple.
+struct SimpleClockChecker {
+  const slang::analysis::AnalysisManager &analysis;
+  SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
+
+  /// A variable that only procedural blocks write (not a port, not a
+  /// combinational procedure, not a clocking block), of a packed type.
+  bool isPlainVariable(const slang::ast::ValueSymbol &symbol) {
+    using slang::analysis::DriverFlags;
+    using slang::analysis::DriverKind;
+    if (symbol.kind != slang::ast::SymbolKind::Variable ||
+        !symbol.getType().isIntegral())
+      return false;
+    for (auto *driver : analysis.getDrivers(symbol)) {
+      if (driver->kind == DriverKind::Continuous &&
+          !driver->flags.has(DriverFlags::Initializer))
+        return false;
+      if (driver->flags.has(DriverFlags::InputPort | DriverFlags::OutputPort |
+                            DriverFlags::ViaIndirectPort |
+                            DriverFlags::ClockVar))
+        return false;
+      if (driver->flags.has(DriverFlags::Initializer))
+        continue;
+      auto *proc =
+          driver->containingSymbol->as_if<slang::ast::ProceduralBlockSymbol>();
+      if (!proc)
+        return false;
+      using slang::ast::ProceduralBlockKind;
+      if (proc->procedureKind == ProceduralBlockKind::Initial ||
+          proc->procedureKind == ProceduralBlockKind::AlwaysFF)
+        continue;
+      if (proc->procedureKind != ProceduralBlockKind::Always)
+        return false;
+      // An `always` block that waits for edges only is sequential.
+      auto *timed = proc->getBody().as_if<slang::ast::TimedStatement>();
+      if (!timed)
+        return false;
+      auto isEdge = [](const slang::ast::TimingControl &ctrl) {
+        auto *signal = ctrl.as_if<slang::ast::SignalEventControl>();
+        return signal && signal->edge != slang::ast::EdgeKind::None;
+      };
+      if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
+        if (!llvm::all_of(list->events,
+                          [&](auto *event) { return isEdge(*event); }))
+          return false;
+      } else if (!isEdge(timed->timing)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// A net with a single continuous driver and no delay: its driver.
+  const slang::ast::Expression *
+  getAliasDriver(const slang::ast::NetSymbol &net) {
+    using slang::analysis::DriverFlags;
+    using slang::analysis::DriverKind;
+    if (net.getDelay() || !visitedNets.insert(&net).second)
+      return nullptr;
+    // The declaration assignment (`wire n = ~r;`) may not be listed as a
+    // driver.
+    auto drivers = analysis.getDrivers(net);
+    if (auto *init = net.getInitializer()) {
+      for (auto *driver : drivers)
+        if (!driver->flags.has(DriverFlags::Initializer))
+          return nullptr;
+      return init;
+    }
+    if (drivers.size() != 1)
+      return nullptr;
+    auto *driver = drivers[0];
+    if (driver->kind != DriverKind::Continuous ||
+        driver->flags.has(DriverFlags::InputPort | DriverFlags::OutputPort |
+                          DriverFlags::ViaIndirectPort | DriverFlags::ClockVar))
+      return nullptr;
+    if (driver->flags.has(DriverFlags::Initializer))
+      return net.getInitializer();
+    auto *assign =
+        driver->containingSymbol->as_if<slang::ast::ContinuousAssignSymbol>();
+    if (!assign || assign->getDelay())
+      return nullptr;
+    auto *expr =
+        assign->getAssignment().as_if<slang::ast::AssignmentExpression>();
+    if (!expr)
+      return nullptr;
+    auto *lhs = expr->left().as_if<slang::ast::NamedValueExpression>();
+    if (!lhs || &lhs->symbol != &net)
+      return nullptr;
+    return &expr->right();
+  }
+
+  bool isSimple(const slang::ast::Expression &expr) {
+    // An implicit conversion that only changes the value domain (`bit` to
+    // `logic` of a net) is a buffer.
+    if (auto *conv = expr.as_if<slang::ast::ConversionExpression>()) {
+      auto &from = *conv->operand().type;
+      return conv->isImplicit() && from.isIntegral() &&
+             expr.type->isIntegral() &&
+             from.getBitWidth() == expr.type->getBitWidth() &&
+             isSimple(conv->operand());
+    }
+    if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
+      if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
+        auto *driver = getAliasDriver(*net);
+        return driver && isSimple(*driver);
+      }
+      return isPlainVariable(named->symbol);
+    }
+    if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
+      using slang::ast::UnaryOperator;
+      return (unary->op == UnaryOperator::BitwiseNot ||
+              unary->op == UnaryOperator::LogicalNot) &&
+             unary->operand().type->isMatching(*unary->type) &&
+             isSimple(unary->operand());
+    }
+    if (auto *select = expr.as_if<slang::ast::ElementSelectExpression>()) {
+      auto *named = select->value().as_if<slang::ast::NamedValueExpression>();
+      return named && select->selector().getConstant() &&
+             select->value().type->isIntegral() &&
+             isPlainVariable(named->symbol);
+    }
+    return false;
+  }
+};
+} // namespace
+
+/// Whether an event expression is a simple clock (see `SimpleClockChecker`).
+bool Context::isSimpleClock(const slang::ast::Expression &expr) {
+  if (!analysisManager)
+    return false;
+  SimpleClockChecker checker{*analysisManager, {}};
+  return checker.isSimple(expr);
+}

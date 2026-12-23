@@ -558,7 +558,8 @@ struct AssertionClockVisitor
 
 void Context::populateSampledValueClocks() {
   compilation.freeze();
-  slang::analysis::AnalysisManager am;
+  analysisManager = std::make_unique<slang::analysis::AnalysisManager>();
+  auto &am = *analysisManager;
   am.addListener([this](const slang::analysis::AnalyzedAssertion &assertion) {
     AssertionClockVisitor visitor{*this, assertion};
     assertion.getRoot().visit(visitor);
