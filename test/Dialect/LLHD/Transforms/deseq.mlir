@@ -1559,3 +1559,97 @@ hw.module @ClockPosEdgeWithLoop(in %clock: i1, in %n: i42) {
   %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
+
+// A clocked process that also prints and ends the simulation is split: a copy
+// without the observer ops becomes a register, the original keeps the print
+// and the terminate and no longer has results.
+// CHECK-LABEL: @SplitObservers(
+hw.module @SplitObservers(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %c3_i42 = hw.constant 3 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  %fmt = sim.fmt.literal "tick"
+  // CHECK-NOT: sim.proc.print
+  // CHECK: llhd.process {
+  // CHECK:   llhd.wait (%clock : i1), ^bb2(%clock : i1)
+  // CHECK:   sim.proc.print
+  // CHECK:   sim.terminate success, quiet
+  // CHECK: }
+  // CHECK-NOT: llhd.process
+  // CHECK: [[REG:%.+]] = seq.firreg {{%.+}} clock {{%.+}} {seq.nonblocking, seq.static_init} : i42
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1
+    cf.cond_br %7, ^bb3, ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3:
+    sim.proc.print %fmt
+    %done = comb.icmp eq %d, %c3_i42 : i42
+    cf.cond_br %done, ^bb4, ^bb1(%d, %true : i42, i1)
+  ^bb4:
+    sim.terminate success, quiet
+    cf.br ^bb1(%d, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  // CHECK: llhd.assign {{%.+}}, [[REG]] :
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// If the copy without observers cannot become a register (here: two waits),
+// the process stays as it was.
+// CHECK-LABEL: @SplitObserversFails(
+hw.module @SplitObserversFails(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  %fmt = sim.fmt.literal "tick"
+  // CHECK-NOT: seq.firreg
+  // CHECK: [[P:%.+]]:2 = llhd.process -> i42, i1 {
+  // CHECK:   sim.proc.print
+  // CHECK-NOT: llhd.process
+  // CHECK: llhd.drv {{%.+}}, [[P]]#0 after {{%.+}} if [[P]]#1
+  %1, %2 = llhd.process -> i42, i1 {
+    %false = hw.constant false
+    %true = hw.constant true
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait yield (%c0_i42, %false : i42, i1), (%clock : i1), ^bb2
+  ^bb2:
+    sim.proc.print %fmt
+    llhd.wait yield (%d, %true : i42, i1), (%clock : i1), ^bb1
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// A process with another side effect than an observer is not split.
+// CHECK-LABEL: @SplitObserversOtherEffect(
+hw.module @SplitObserversOtherEffect(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  %fmt = sim.fmt.literal "tick"
+  %s = llhd.sig %c0_i42 : <i42>
+  // CHECK-NOT: seq.firreg
+  // CHECK: llhd.process -> i42, i1 {
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1
+    cf.cond_br %7, ^bb3, ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3:
+    sim.proc.print %fmt
+    llhd.drv %s, %d after %0 : i42
+    cf.br ^bb1(%d, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}

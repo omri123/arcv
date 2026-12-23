@@ -13,6 +13,7 @@
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Seq/SeqOps.h"
+#include "circt/Dialect/Sim/SimOps.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -204,6 +205,8 @@ static ValueField getValueField(Value value) {
 struct Deseq {
   Deseq(ProcessOp process) : process(process) {}
   LogicalResult deseq();
+  /// Whether `deseq` replaced the process with registers (and erased it).
+  bool replaced = false;
 
   bool analyzeProcess();
   void findLoopBlocks();
@@ -352,6 +355,7 @@ LogicalResult Deseq::deseq() {
   // At this point the process has been replaced with specialized versions of it
   // for the different triggers and can be removed.
   process.erase();
+  replaced = true;
   return success();
 }
 
@@ -1880,11 +1884,108 @@ struct DeseqPass : public llhd::impl::DeseqPassBase<DeseqPass> {
 };
 } // namespace
 
+/// Whether an op only reports to the outside of the design: it prints or ends
+/// the simulation, but writes no value that the design reads.
+static bool isObserver(Operation *op) {
+  return isa<sim::PrintFormattedProcOp, sim::TerminateOp, sim::PauseOp>(op);
+}
+
+/// Whether a process could be desequentialized if it had no observer ops: it
+/// has results, contains at least one observer, and no other op with side
+/// effects besides its terminators and ops that only read (such as
+/// `llhd.current_time` for a `$time` argument).
+static bool hasOnlyObserverEffects(ProcessOp process) {
+  if (process.getNumResults() == 0)
+    return false;
+  bool anyObserver = false;
+  auto walkResult = process.getBody().walk([&](Operation *op) {
+    if (isa<WaitOp, HaltOp>(op) || isMemoryEffectFree(op))
+      return WalkResult::advance();
+    if (isObserver(op)) {
+      anyObserver = true;
+      return WalkResult::advance();
+    }
+    if (auto effects = dyn_cast<MemoryEffectOpInterface>(op))
+      if (effects.onlyHasEffect<MemoryEffects::Read>())
+        return WalkResult::advance();
+    return WalkResult::interrupt();
+  });
+  return anyObserver && !walkResult.wasInterrupted();
+}
+
+/// Remove the observer ops from a process, and then the ops that only computed
+/// their operands (format strings, `llhd.current_time`).
+static void eraseObservers(ProcessOp process) {
+  SmallVector<Operation *> worklist;
+  process.getBody().walk([&](Operation *op) {
+    if (isObserver(op))
+      worklist.push_back(op);
+  });
+  while (!worklist.empty()) {
+    auto *op = worklist.pop_back_val();
+    if (!op->use_empty())
+      continue;
+    SmallVector<Operation *> defs;
+    for (auto operand : op->getOperands())
+      if (auto *def = operand.getDefiningOp())
+        if (process->isProperAncestor(def))
+          defs.push_back(def);
+    op->erase();
+    for (auto *def : defs) {
+      if (!def->use_empty() || def->getNumRegions() != 0)
+        continue;
+      auto effects = dyn_cast<MemoryEffectOpInterface>(def);
+      if (isMemoryEffectFree(def) ||
+          (effects && effects.onlyHasEffect<MemoryEffects::Read>()))
+        worklist.push_back(def);
+    }
+  }
+}
+
 void DeseqPass::runOnOperation() {
   SmallVector<ProcessOp> processes(getOperation().getOps<ProcessOp>());
-  for (auto process : processes)
+  for (auto process : processes) {
+    // A clocked process that also prints or ends the simulation, such as
+    // `always @(posedge clk) begin cyc <= cyc + 1; if (cyc == 9) $finish; end`,
+    // is split in two: a copy without the observer ops computes the process
+    // results, and is replaced by registers if possible; the original keeps
+    // the observer ops and no longer drives anything. The observers see the
+    // same values as before: they read the registers before the edge, as any
+    // process resumed by the clock does (see LowerState in arcilator). If the
+    // copy cannot be desequentialized, the process is left as it was.
+    if (hasOnlyObserverEffects(process)) {
+      OpBuilder builder(process);
+      auto copy = cast<ProcessOp>(builder.clone(*process));
+      eraseObservers(copy);
+      process.replaceAllUsesWith(copy.getResults());
+      Deseq deseq(copy);
+      if (failed(deseq.deseq())) {
+        signalPassFailure();
+        return;
+      }
+      if (!deseq.replaced) {
+        copy.replaceAllUsesWith(process.getResults());
+        copy.erase();
+        continue;
+      }
+      // The original no longer drives anything: drop its results.
+      process.getBody().walk([&](Operation *op) {
+        if (auto waitOp = dyn_cast<WaitOp>(op))
+          waitOp.getYieldOperandsMutable().clear();
+        else if (auto haltOp = dyn_cast<HaltOp>(op))
+          haltOp.getYieldOperandsMutable().clear();
+      });
+      builder.setInsertionPoint(process);
+      auto observer = ProcessOp::create(builder, process.getLoc(), TypeRange{},
+                                        process->getOperands(),
+                                        process->getAttrs());
+      observer.getBody().takeBody(process.getBody());
+      process.erase();
+      continue;
+    }
     if (failed(Deseq(process).deseq())) {
       signalPassFailure();
       return;
     }
+  }
 }
