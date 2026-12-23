@@ -5,25 +5,25 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 40b3c22bf",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 40b3c22bf; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT f198f5d63",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT f198f5d63; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
  "summary": {
   "probes": {
    "design": {
-    "arcilator": 9,
+    "arcilator": 10,
     "circt-verilog": 17,
     "tests": 19
    },
    "tb": {
-    "arcilator": 0,
+    "arcilator": 1,
     "circt-verilog": 7,
     "tests": 11
    },
    "total": {
-    "arcilator": 9,
+    "arcilator": 11,
     "circt-verilog": 24,
     "tests": 30
    }
@@ -71,7 +71,7 @@
      "tests": 56
     },
     "20": {
-     "arc_build": 22,
+     "arc_build": 25,
      "cv": 37,
      "tests": 47
     },
@@ -111,7 +111,7 @@
      "tests": 45
     },
     "6": {
-     "arc_build": 56,
+     "arc_build": 57,
      "cv": 57,
      "tests": 71
     },
@@ -126,7 +126,7 @@
      "tests": 44
     },
     "9": {
-     "arc_build": 20,
+     "arc_build": 22,
      "cv": 25,
      "tests": 45
     }
@@ -139,15 +139,15 @@
     "tests": 71
    },
    "simulation": {
-    "arc_build": 110,
-    "arc_sim": 91,
+    "arc_build": 112,
+    "arc_sim": 93,
     "arc_sim_unchecked": 18,
     "arc_sim_wrong": 0,
     "cv": 181,
     "tests": 257
    },
    "total": {
-    "arc_build": 376,
+    "arc_build": 382,
     "cv": 494,
     "tests": 668
    },
@@ -222,13 +222,10 @@
    "suite": "probes"
   },
   "probe/d07_display": {
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = false, verbose = false}> : () -> ()"
-   },
    "feature": "$display / $fatal in clocked logic",
    "kind": "design",
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "probes"
@@ -358,7 +355,7 @@
   },
   "probe/t01_timed_tb": {
    "errors": {
-    "arc_sim": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_sim": "error: 'arc.coroutine.instance' op is on a combinational loop: the process reads a value it drives and waits for a change of a value; such a process is not supported (it would miss a change made at ti"
    },
    "feature": "basic timed testbench: clock by #delay, $display, $finish",
    "kind": "tb",
@@ -369,13 +366,10 @@
    "suite": "probes"
   },
   "probe/t02_initial_display": {
-   "errors": {
-    "arc_sim": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
-   },
    "feature": "initial block with $display and format specifiers, no clock",
    "kind": "tb",
    "stages": {
-    "arc_sim": "fail",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "probes"
@@ -430,7 +424,7 @@
   },
   "probe/t07_readmem": {
    "errors": {
-    "arc_sim": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_sim": "error: 'func.func' op with array-typed values and more than one block is not supported by the array lowering"
    },
    "feature": "$readmemh into a memory, file I/O",
    "kind": "tb",
@@ -442,7 +436,7 @@
   },
   "probe/t08_dpi_tb": {
    "errors": {
-    "arc_sim": "error: failed to legalize operation 'sim.func.dpi.call': %3 = \"sim.func.dpi.call\"(%2) <{callee = @abs_wrapper, operandSegmentSizes = array<i32: 0, 0, 1>}> : (i32) -> i32"
+    "arc_sim": "error: failed to legalize operation 'sim.func.dpi.call': %8 = \"sim.func.dpi.call\"(%6) <{callee = @abs_wrapper, operandSegmentSizes = array<i32: 0, 0, 1>}> : (i32) -> i32"
    },
    "feature": "DPI-C import of a libc function from a testbench",
    "kind": "tb",
@@ -454,19 +448,19 @@
   },
   "probe/t09_xprop_tb": {
    "errors": {
-    "arc_sim": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
+    "arc_sim": "PASS not printed"
    },
    "feature": "4-state X at simulation time (=== on uninitialised logic)",
    "kind": "tb",
    "stages": {
-    "arc_sim": "fail",
+    "arc_sim": "wrong",
     "cv": "pass"
    },
    "suite": "probes"
   },
   "probe/t10_sva_tb": {
    "errors": {
-    "arc_sim": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
+    "arc_sim": "error: 'arc.coroutine.instance' op waits for a change of a value that a process computes, in a design with a process that reads a value it drives or carries a formatted string across a wait; such a pr"
    },
    "feature": "concurrent assertion firing in simulation",
    "kind": "tb",
@@ -4021,12 +4015,9 @@
   "sv-tests/chapter-20/20.10--fatal.sv": {
    "category": "should-pass",
    "chapter": "20",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = false, verbose = false}> : () -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4191,12 +4182,9 @@
   "sv-tests/chapter-20/20.2--finish.sv": {
    "category": "should-pass",
    "chapter": "20",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4204,12 +4192,9 @@
   "sv-tests/chapter-20/20.2--stop.sv": {
    "category": "should-pass",
    "chapter": "20",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.pause': \"sim.pause\"() <{verbose = false}> : () -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -7108,12 +7093,9 @@
   "sv-tests/chapter-6/6.23--type_op_compare.sv": {
    "category": "should-pass",
    "chapter": "6",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -9457,13 +9439,10 @@
   "sv-tests/chapter-9/9.4.1--delay_control-sim.sv": {
    "category": "should-pass",
    "chapter": "9",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -9471,13 +9450,10 @@
   "sv-tests/chapter-9/9.4.1--delay_control-two-blocks-sim.sv": {
    "category": "should-pass",
    "chapter": "9",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.terminate': \"sim.terminate\"() <{success = true, verbose = false}> : () -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -9526,7 +9502,7 @@
    "category": "should-pass",
    "chapter": "9",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop: the process reads a value it drives and waits for a change of a value; such a process is not supported (it would miss a change made at ti"
    },
    "simulation": true,
    "stages": {
@@ -9540,7 +9516,7 @@
    "category": "should-pass",
    "chapter": "9",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
+    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop: the process reads a value it drives and waits for a change of a value; such a process is not supported (it would miss a change made at ti"
    },
    "simulation": true,
    "stages": {
