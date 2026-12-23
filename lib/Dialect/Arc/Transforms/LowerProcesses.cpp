@@ -633,6 +633,10 @@ void ProcessLowering::buildInstance() {
       builder.getDenseBoolArrayAttr(staticSensitivityMask));
   if (recomputedUnsized)
     instanceOp->setAttr("arc.recomputed_unsized", builder.getUnitAttr());
+  // Keep the marker of a static trigger block (see ImportVerilog); LowerState
+  // compares its events against their values before time zero.
+  if (processOp->hasAttr("seq.static_trigger"))
+    instanceOp->setAttr("seq.static_trigger", builder.getUnitAttr());
 
   processOp.replaceAllUsesWith(instanceOp.getResults());
   processOp.erase();

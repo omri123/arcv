@@ -607,7 +607,7 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
   end
 
   // Non-blocking assignments need no placeholder.
-  // CHECK: moore.procedure always_ff {
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
   // CHECK-NOT: moore.blocking_assign
   // CHECK: moore.or
   // CHECK: cf.cond_br

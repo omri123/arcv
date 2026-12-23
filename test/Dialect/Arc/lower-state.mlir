@@ -1947,3 +1947,135 @@ hw.module @InitialClockMixedWithInput(in %en: i1, in %d: i42) {
   %2 = seq.to_clock %1
   %q = arc.state @IdI42Arc(%d) clock %2 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
 }
+
+// A static trigger block (`always @(a) S`, marked by ImportVerilog, with one
+// yield and no side effect before it): the previous value of its sensitive
+// argument starts at the value before time zero, the first run starts from that
+// value, and the block is resumed again at once if the argument changed.
+
+arc.coroutine.define @TriggerBlock(%arg0: i8) -> (i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  cf.br ^bb1(%arg0 : i8)
+^bb1(%0: i8):
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb2(%0 : i8)
+^bb2(%1: i8, %2: i8):
+  %f = sim.fmt.dec %1 : i8
+  sim.proc.print %f
+  cf.br ^bb1(%1 : i8)
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerBlock
+hw.module @StaticTriggerBlock() {
+  // CHECK: [[SIG:%.+]] = arc.alloc_state %arg0 {name = "a"} : (!arc.storage) -> !arc.state<i8>
+  // CHECK: arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!arc.coroutine_pc<@TriggerBlock>>
+  // CHECK: arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK: [[PREV:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
+  // CHECK: [[STARTED:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK: arc.initial {
+  // CHECK:   arc.state_write [[SIG]] = %c5_i8 : <i8>
+  // CHECK:   [[INIT:%.+]] = arc.state_read [[SIG]] : <i8>
+  // CHECK:   arc.state_write [[PREV]] = [[INIT]] : <i8>
+  // CHECK: }
+  // CHECK: arc.coroutine.call @Writer
+  // CHECK: [[ARG:%.+]] = arc.state_read [[SIG]] : <i8>
+  // CHECK: [[PREVVAL:%.+]] = arc.state_read [[PREV]] : <i8>
+  // CHECK: arc.state_write [[PREV]] = [[ARG]] : <i8>
+  // CHECK: [[CHANGED:%.+]] = comb.icmp ne [[ARG]], [[PREVVAL]] : i8
+  // CHECK: [[STARTEDVAL:%.+]] = arc.state_read [[STARTED]] : <i1>
+  // CHECK: scf.if
+  // CHECK:   [[FIRST:%.+]] = comb.mux [[STARTEDVAL]], [[ARG]], [[PREVVAL]] : i8
+  // CHECK:   {{%.+}}, {{%.+}}, [[RES:%.+]]:2 = arc.coroutine.call @TriggerBlock({{%.+}}, {{%.+}}, [[FIRST]])
+  // CHECK:   [[BIT:%.+]] = comb.extract [[RES]]#0 from 0 : (i1) -> i1
+  // CHECK:   [[MASKED:%.+]] = comb.and [[CHANGED]], [[BIT]] : i1
+  // CHECK:   [[ANY:%.+]] = comb.or {{%.+}}, [[MASKED]] : i1
+  // CHECK:   [[TRUE:%.+]] = hw.constant true
+  // CHECK:   [[NOTSTARTED:%.+]] = comb.xor [[STARTEDVAL]], [[TRUE]] : i1
+  // CHECK:   [[AGAIN:%.+]] = comb.and [[ANY]], [[NOTSTARTED]] : i1
+  // CHECK:   arc.state_write [[STARTED]] = [[TRUE]] : <i1>
+  // CHECK:   scf.if [[AGAIN]] {
+  // CHECK:     arc.coroutine.call @TriggerBlock({{%.+}}, {{%.+}}, [[ARG]])
+  // CHECK:   }
+  // CHECK: }
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  %1 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %1 : i8
+}
+
+arc.coroutine.define @Writer() -> (i8, i0, i64) {
+  %never = hw.constant -1 : i64
+  %c0_i0 = hw.constant 0 : i0
+  %c1 = hw.constant 1 : i8
+  arc.coroutine.halt %c1, %c0_i0, %never : i8, i0, i64
+}
+
+// A state and a coroutine result as sensitive arguments: the value before time
+// zero is the state's initial value and zero.
+
+// CHECK-LABEL: arc.model @StaticTriggerStateAndResult
+// CHECK: [[R:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
+// CHECK: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"} : (!arc.storage) -> !arc.state<i8>
+// CHECK: arc.initial {
+// CHECK-DAG: [[RINIT:%.+]] = arc.state_read [[R]] : <i8>
+// CHECK-DAG: arc.state_write {{%.+}} = [[RINIT]] : <i8>
+// CHECK-DAG: arc.state_write [[Q]] = %c3_i8 : <i8>
+// CHECK-DAG: [[QINIT:%.+]] = arc.state_read [[Q]] : <i8>
+// CHECK-DAG: arc.state_write {{%.+}} = [[QINIT]] : <i8>
+// CHECK: }
+// CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @StaticTriggerStateAndResult(in %clock: !seq.clock, in %d: i8) {
+  %c3 = hw.constant 3 : i8
+  %q = arc.state @IdI8(%d) clock %clock initial (%c3 : i8) latency 1 {names = ["q"]} : (i8) -> i8
+  arc.coroutine.instance @TriggerBlock(%q) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  %r = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  arc.coroutine.instance @TriggerBlock(%r) sensitive [true] {seq.static_trigger} : (i8) -> ()
+}
+
+arc.define @IdI8(%arg0: i8) -> i8 {
+  arc.output %arg0 : i8
+}
+
+// Without the marker, with a delay in the body, or with a sensitive argument
+// that is a module input or the expression of a net, the instance keeps the
+// default lowering.
+
+arc.coroutine.define @DelayBlock(%arg0: i8) -> (i1, i64) {
+  %never = hw.constant -1 : i64
+  %c1 = hw.constant 1 : i64
+  %true = hw.constant true
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb1
+^bb1(%1: i8):
+  %f = sim.fmt.dec %1 : i8
+  sim.proc.print %f
+  arc.coroutine.yield (%true, %c1 : i1, i64), ^bb2
+^bb2(%2: i8):
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb1
+}
+
+// CHECK-LABEL: arc.model @NoStaticTrigger
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @DelayBlock
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @NoStaticTrigger(in %in: i8) {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] : (i8) -> ()
+  arc.coroutine.instance @DelayBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  arc.coroutine.instance @TriggerBlock(%in) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  %1 = comb.add %0, %c5 : i8
+  arc.coroutine.instance @TriggerBlock(%1) sensitive [true] {seq.static_trigger} : (i8) -> ()
+}

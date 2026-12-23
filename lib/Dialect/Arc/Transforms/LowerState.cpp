@@ -17,6 +17,7 @@
 #include "circt/Support/BackedgeBuilder.h"
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMAttrs.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -237,6 +238,11 @@ struct ModuleLowering {
   LogicalResult checkNewlyAcceptedCoroutines();
   /// Set by `checkNewlyAcceptedCoroutines`.
   bool hasNewlyAcceptedCoroutine = false;
+  /// Whether a coroutine instance is a static trigger block whose time-zero
+  /// behaviour follows the values of its events before time zero. See
+  /// `isStaticTrigger`.
+  bool isStaticTrigger(CoroutineInstanceOp op);
+  DenseMap<Operation *, bool> staticTriggers;
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
   unsigned getEarliestRank(Value value);
@@ -1074,6 +1080,104 @@ unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
     if (sensitive)
       rank = std::max(rank, getUpdateRank(arg));
   return rank;
+}
+
+/// Whether a coroutine instance is a static trigger block: a process marked
+/// `seq.static_trigger` by ImportVerilog (`always @(a or posedge b) S` where
+/// `S` cannot suspend). Verilator schedules such a block as triggered by its
+/// events, and takes the previous values of the events before any process
+/// runs at time zero: the block sees every change made at time zero, whatever
+/// order the processes run in. Any other process (one that waits anywhere
+/// else, or an `initial` process) only sees changes after it reaches its wait.
+///
+/// The lowering (see `lower(CoroutineInstanceOp)`) starts such a block at
+/// time zero with the values of its sensitive arguments before time zero, and
+/// resumes it again in the same evaluation if those values changed. That is
+/// only equivalent if the coroutine has the shape of a trigger block, checked
+/// here as well: a single yield with no wakeup time, reached from the entry
+/// block without side effects. The values before time zero are the static
+/// values computed in the Initial phase: signal initializers, initial values
+/// of states, zero for coroutine results. A sensitive argument that is not
+/// such a variable (a module input, which the caller sets after the initial
+/// phase, the expression of a net, a memory, an instance) keeps the instance
+/// on the default lowering.
+bool ModuleLowering::isStaticTrigger(CoroutineInstanceOp op) {
+  if (auto it = staticTriggers.find(op); it != staticTriggers.end())
+    return it->second;
+  bool &result = staticTriggers[op];
+  result = false;
+  if (!op->hasAttr("seq.static_trigger"))
+    return false;
+  if (!llvm::is_contained(op.getSensitivityMask(), true))
+    return false;
+  auto defineOp =
+      symbolTable.lookup<CoroutineDefineOp>(op.getCalleeAttr().getAttr());
+  if (!defineOp)
+    return false;
+
+  // A single yield, waiting for events only.
+  CoroutineYieldOp yieldOp;
+  bool otherSuspension = false;
+  defineOp.walk([&](Operation *nested) {
+    if (auto y = dyn_cast<CoroutineYieldOp>(nested)) {
+      if (yieldOp)
+        otherSuspension = true;
+      yieldOp = y;
+    } else if (isa<CoroutineReturnOp, CoroutineHaltOp>(nested)) {
+      otherSuspension = true;
+    }
+  });
+  if (!yieldOp || otherSuspension || yieldOp.getYieldOperands().empty())
+    return false;
+  APInt wakeup;
+  if (!matchPattern(yieldOp.getYieldOperands().back(),
+                    m_ConstantInt(&wakeup)) ||
+      !wakeup.isAllOnes())
+    return false;
+
+  // Reached from the entry block without side effects.
+  auto isPureBlock = [](Block &block) {
+    for (auto &nested : block.without_terminator())
+      if (!mlir::isMemoryEffectFree(&nested) || nested.getNumRegions() != 0)
+        return false;
+    return true;
+  };
+  auto &entry = defineOp.getBody().front();
+  auto *yieldBlock = yieldOp->getBlock();
+  if (!isPureBlock(*yieldBlock))
+    return false;
+  if (yieldBlock != &entry) {
+    auto brOp = dyn_cast<cf::BranchOp>(entry.getTerminator());
+    if (!brOp || brOp.getDest() != yieldBlock || !isPureBlock(entry))
+      return false;
+  }
+
+  // Sensitive arguments that are variables: a probe of a signal, a state, or
+  // a coroutine result. A coroutine result read directly stands for a
+  // variable without initializer (LLHD's Sig2Reg keeps a signal with an
+  // initializer that a process drives), whose value before time zero is zero:
+  // the contents of the result slot before the coroutine first runs. Any logic
+  // in between is the expression of a net, whose previous value Verilator
+  // takes either from the net's variable before the nets settle (zero) or from
+  // the expression, depending on how it optimizes the net; such an instance
+  // keeps the default lowering.
+  for (auto [arg, sensitive] :
+       llvm::zip(op.getArgs(), op.getSensitivityMask())) {
+    if (!sensitive)
+      continue;
+    auto *defOp = arg.getDefiningOp();
+    if (!defOp)
+      return false; // module input
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(defOp)) {
+      if (!probeOp.getSignal().getDefiningOp<llhd::SignalOp>())
+        return false;
+      continue;
+    }
+    if (!isa<StateOp, CoroutineInstanceOp>(defOp))
+      return false;
+  }
+  result = true;
+  return true;
 }
 
 /// If the signal probed by `op` is only assigned results of one coroutine
@@ -1977,10 +2081,24 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     else
       inputs.push_back(lowerSampledValue(input, op, wakeRank, mixedValues));
   }
+
+  // A static trigger block (see `ModuleLowering::isStaticTrigger`) also needs
+  // the values of its sensitive arguments before time zero.
+  bool staticTrigger = module.isStaticTrigger(op);
+  SmallVector<Value> staticInputs;
+  if (staticTrigger)
+    for (auto [input, sensitive] :
+         llvm::zip(op.getArgs(), op.getSensitivityMask()))
+      staticInputs.push_back(sensitive ? lowerValue(input, Phase::Initial)
+                                       : Value{});
   if (initial)
     return success();
   if (llvm::is_contained(inputs, Value{}))
     return failure();
+  for (auto [staticInput, sensitive] :
+       llvm::zip(staticInputs, op.getSensitivityMask()))
+    if (sensitive && !staticInput)
+      return failure();
 
   // Resolve the callee to obtain its state, program counter, and result types.
   // The callee's last result is the next wakeup time; it is consumed for
@@ -2022,6 +2140,8 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   // changes are ignored. The previous-value slots are updated unconditionally
   // so they always track the latest value.
   Value maskSlot;
+  SmallVector<Value> prevValues;
+  SmallVector<std::pair<unsigned, Value>> changedValues;
   Value anyChange = hw::ConstantOp::create(module.builder, loc,
                                            module.builder.getI1Type(), 0);
   if (!inputs.empty()) {
@@ -2035,10 +2155,22 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       auto prevSlot = AllocStateOp::create(module.allocBuilder, loc,
                                            StateType::get(input.getType()),
                                            module.storageArg);
+      // A static trigger block compares against the value before time zero
+      // in its first evaluation.
+      if (staticTrigger) {
+        OpBuilder::InsertionGuard guard(module.initialBuilder);
+        auto staticInput = staticInputs[index];
+        if (auto *defOp = staticInput.getDefiningOp();
+            defOp && defOp->getBlock() == module.initialBuilder.getBlock())
+          module.initialBuilder.setInsertionPointAfter(defOp);
+        StateWriteOp::create(module.initialBuilder, loc, prevSlot, staticInput);
+      }
       auto prev = StateReadOp::create(module.builder, loc, prevSlot);
+      prevValues.push_back(prev);
       StateWriteOp::create(module.builder, loc, prevSlot, input);
       auto changed = comb::ICmpOp::create(module.builder, loc,
                                           comb::ICmpPredicate::ne, input, prev);
+      changedValues.push_back({index, changed});
       auto maskBit =
           comb::ExtractOp::create(module.builder, loc, mask,
                                   static_cast<unsigned>(index), /*bitWidth=*/1);
@@ -2061,12 +2193,20 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   auto timeReady = comb::ICmpOp::create(module.builder, loc,
                                         comb::ICmpPredicate::uge, now, wakeup);
   auto ready = comb::OrOp::create(module.builder, loc, timeReady, anyChange);
-  auto ifOp =
-      scf::IfOp::create(module.builder, loc, ready, /*withElseRegion=*/false);
-  {
-    OpBuilder::InsertionGuard guard(module.builder);
-    module.builder.setInsertionPoint(ifOp.thenYield());
+  // A static trigger block remembers whether it has run: its first run starts
+  // from the values before time zero.
+  Value startedSlot, started;
+  if (staticTrigger) {
+    startedSlot =
+        AllocStateOp::create(module.allocBuilder, loc,
+                             StateType::get(module.builder.getI1Type()),
+                             module.storageArg);
+    started = StateReadOp::create(module.builder, loc, startedSlot);
+  }
 
+  // Call the coroutine with the given arguments and store what it returns.
+  // Returns the new observe mask (null if the coroutine has no arguments).
+  auto emitCall = [&](ValueRange callInputs) -> Value {
     auto oldState = StateReadOp::create(module.builder, loc, stateSlot);
     auto oldPc = StateReadOp::create(module.builder, loc, pcSlot);
 
@@ -2077,11 +2217,13 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     callResultTypes.push_back(pcType);
     llvm::append_range(callResultTypes, defineOp.getResultTypes());
     auto call = CoroutineCallOp::create(module.builder, loc, callResultTypes,
-                                        callee, oldState, oldPc, inputs);
+                                        callee, oldState, oldPc, callInputs);
     auto newState = call.getResult(0);
     auto newPc = call.getResult(1);
     auto wakeupNew = call.getResults().back();
-    auto maskNew = call.getResult(2 + op.getNumResults());
+    Value maskNew;
+    if (maskSlot)
+      maskNew = call.getResult(2 + op.getNumResults());
 
     // Force the wakeup time to "never" once the coroutine halts or returns, so
     // the time guard above prevents it from ever being re-entered.
@@ -2100,6 +2242,53 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     for (auto [index, slot] : llvm::enumerate(resultSlots))
       StateWriteOp::create(module.builder, loc, slot,
                            call.getResult(2 + index));
+    return maskNew;
+  };
+
+  auto ifOp =
+      scf::IfOp::create(module.builder, loc, ready, /*withElseRegion=*/false);
+  {
+    OpBuilder::InsertionGuard guard(module.builder);
+    module.builder.setInsertionPoint(ifOp.thenYield());
+
+    if (!staticTrigger) {
+      emitCall(inputs);
+    } else {
+      // The first run of a static trigger block starts from the values of its
+      // sensitive arguments before time zero; it only reaches the wait, since
+      // the block has no side effects before it. If an argument it now
+      // observes differs from that value, the event happened at time zero:
+      // resume it at once with the current values. This is the order in which
+      // Verilator evaluates such a block at time zero, and one of the orders
+      // the standard allows.
+      SmallVector<Value> firstInputs(inputs.begin(), inputs.end());
+      unsigned prevIndex = 0;
+      for (auto [index, sensitive] : llvm::enumerate(op.getSensitivityMask()))
+        if (sensitive)
+          firstInputs[index] = comb::MuxOp::create(
+              module.builder, loc, started, inputs[index],
+              prevValues[prevIndex++]);
+      auto maskNew = emitCall(firstInputs);
+      Value rerun = hw::ConstantOp::create(module.builder, loc,
+                                           module.builder.getI1Type(), 0);
+      for (auto [index, changed] : changedValues) {
+        auto maskBit = comb::ExtractOp::create(module.builder, loc, maskNew,
+                                               index, /*bitWidth=*/1);
+        auto masked =
+            comb::AndOp::create(module.builder, loc, changed, maskBit);
+        rerun = comb::OrOp::create(module.builder, loc, rerun, masked);
+      }
+      auto trueValue = hw::ConstantOp::create(
+          module.builder, loc, module.builder.getI1Type(), 1);
+      auto notStarted =
+          comb::XorOp::create(module.builder, loc, started, trueValue);
+      rerun = comb::AndOp::create(module.builder, loc, rerun, notStarted);
+      StateWriteOp::create(module.builder, loc, startedSlot, trueValue);
+      auto rerunOp = scf::IfOp::create(module.builder, loc, rerun,
+                                       /*withElseRegion=*/false);
+      module.builder.setInsertionPoint(rerunOp.thenYield());
+      emitCall(inputs);
+    }
   }
 
   // Fold the coroutine's pending wakeup time into the model's wakeup schedule.

@@ -572,6 +572,10 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
     // ImportVerilog); LLHD's Deseq passes it on to its registers.
     if (op->hasAttr("seq.simple_clock"))
       newOp->setAttr("seq.simple_clock", rewriter.getUnitAttr());
+    // Keep the marker of a static trigger block (see ImportVerilog); Arc's
+    // LowerState compares its events against their values before time zero.
+    if (op->hasAttr("seq.static_trigger"))
+      newOp->setAttr("seq.static_trigger", rewriter.getUnitAttr());
 
     // We need to add an empty entry block because it is not allowed in MLIR to
     // branch back to the entry block. Instead we put the logic in the second

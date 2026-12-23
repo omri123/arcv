@@ -1119,6 +1119,13 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // The marker of a static trigger block is kept.
+  // CHECK: llhd.process attributes {seq.static_trigger} {
+  moore.procedure always attributes {seq.static_trigger} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // TODO: moore.procedure always_comb
   // TODO: moore.procedure always_latch
 }

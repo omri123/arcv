@@ -1,0 +1,115 @@
+// RUN: circt-translate --import-verilog %s | FileCheck %s
+// REQUIRES: slang
+
+// An `always` procedure is marked `seq.static_trigger` if its body is a
+// statement under an event control and that statement cannot suspend.
+// Verilator schedules such a procedure as a block triggered by its events,
+// whose previous values are taken before any process runs at time zero, so it
+// sees a change made at time zero. Any other procedure that waits runs as a
+// process and only sees changes after it reaches its wait. Arcilator's
+// LowerState follows the same rule.
+
+// CHECK-LABEL: moore.module @StaticTrigger
+module StaticTrigger;
+  bit clk, en;
+  logic [3:0] a, b, y;
+  event e;
+  struct packed { bit x; bit y; } ps;
+  int idx;
+
+  task automatic waitATick;
+    #1;
+  endtask
+
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(a) $display("a=%0d", a);
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(a or b) begin
+    y = a + b;
+    $display("y=%0d", y);
+  end
+  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  always @(posedge clk) if (en) $display("tick");
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger}
+  always_ff @(posedge clk) b <= a;
+  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  always @(e) $display("e");
+  // A function call cannot suspend.
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(a) $display("%0d", f(a));
+
+  // A delay, a wait, an event control or a fork in the body, a task call, an
+  // intra-assignment delay: the procedure waits elsewhere.
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) begin $display("a"); #1 $display("later"); end
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) begin wait (b == 1); $display("b"); end
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) begin @(b); $display("b"); end
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) fork $display("f"); join
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) waitATick();
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) y = #1 a;
+
+  // Edge events on a select or an expression.
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(posedge a[1]) $display("p");
+  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  always @(posedge (clk & en)) $display("q");
+
+  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  always @(negedge ~en or posedge (a != b) or posedge ^a) $display("o");
+
+  // An edge event on a concatenation or replication (Verilator never fires
+  // one), also inside an expression or under a select, a conditional
+  // operator, a cast, a function call: not marked.
+  // CHECK: moore.procedure always {
+  always @(posedge {a[2], b[0]}) $display("c1");
+  // CHECK: moore.procedure always {
+  always @(posedge {2{en}}) $display("c2");
+  // CHECK: moore.procedure always {
+  always @(negedge {a[1], {b[0], en}}) $display("c3");
+  // CHECK: moore.procedure always {
+  always @(posedge (en & {a[0], b[0]})) $display("c4");
+  // CHECK: moore.procedure always {
+  always @(posedge {a, b}[0]) $display("c8");
+  // CHECK: moore.procedure always {
+  always @(posedge (en ? a[0] : b[0])) $display("c5");
+  // CHECK: moore.procedure always {
+  always @(posedge bit'(a)) $display("c6");
+  // CHECK: moore.procedure always {
+  always @(posedge f(a)) $display("c7");
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(posedge ps) $display("c9");
+  // A variable index (it may be out of range).
+  // CHECK: moore.procedure always {
+  always @(posedge a[idx]) $display("c10");
+
+  // A change event on a select or an expression: not marked.
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a[0]) $display("s");
+  // CHECK: moore.procedure always {
+  always @(a[2:1]) $display("r");
+  // CHECK: moore.procedure always {
+  always @(a + b) $display("e");
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(b or a[0]) $display("m");
+
+  // The event control is a statement of the body, not the body: a process.
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always begin @(a) $display("stmt"); end
+  // A delay instead of an event, `@*` (imported as `always_comb`),
+  // `initial`: not marked.
+  // CHECK: moore.procedure always {
+  always #5 clk = ~clk;
+  // CHECK: moore.procedure always_comb {
+  always @* y = a;
+  // CHECK: moore.procedure initial {
+  initial @(a) $display("once");
+
+  function automatic int f(logic [3:0] x);
+    return x + 1;
+  endfunction
+endmodule

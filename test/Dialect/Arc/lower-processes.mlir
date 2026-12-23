@@ -655,3 +655,20 @@ hw.module @RematUnsized(in %a: i8) {
     llhd.halt
   }
 }
+
+// The marker of a static trigger block (see ImportVerilog) is kept on the
+// instance.
+
+// CHECK-LABEL: hw.module @StaticTrigger
+// CHECK: arc.coroutine.instance @StaticTrigger.llhd.process(%a) sensitive [true] {seq.static_trigger}
+hw.module @StaticTrigger(in %a: i8) {
+  llhd.process attributes {seq.static_trigger} {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%a : i8), ^bb2
+  ^bb2:
+    %f = sim.fmt.dec %a : i8
+    sim.proc.print %f
+    cf.br ^bb1
+  }
+}

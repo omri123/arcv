@@ -10,6 +10,7 @@
 #include "circt/Dialect/SV/SVAttributes.h"
 #include "circt/Support/FVInt.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/ClassSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -251,6 +252,160 @@ struct PackageVisitor : public BaseVisitor {
 //===----------------------------------------------------------------------===//
 // Module Conversion
 //===----------------------------------------------------------------------===//
+
+namespace {
+/// Find anything in a statement that may suspend the process: a timing
+/// control, a wait, a fork, an intra-assignment delay, or a task call (tasks
+/// may wait).
+struct SuspensionFinder
+    : public slang::ast::ASTVisitor<SuspensionFinder,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  bool found = false;
+  void handle(const slang::ast::TimedStatement &) { found = true; }
+  void handle(const slang::ast::WaitStatement &) { found = true; }
+  void handle(const slang::ast::WaitForkStatement &) { found = true; }
+  void handle(const slang::ast::WaitOrderStatement &) { found = true; }
+  void handle(const slang::ast::EventTriggerStatement &stmt) {
+    if (stmt.timing)
+      found = true;
+    visitDefault(stmt);
+  }
+  void handle(const slang::ast::BlockStatement &stmt) {
+    if (stmt.blockKind != slang::ast::StatementBlockKind::Sequential)
+      found = true;
+    visitDefault(stmt);
+  }
+  void handle(const slang::ast::AssignmentExpression &expr) {
+    if (expr.timingControl)
+      found = true;
+    visitDefault(expr);
+  }
+  void handle(const slang::ast::CallExpression &expr) {
+    if (!expr.isSystemCall()) {
+      auto *subroutine =
+          std::get<const slang::ast::SubroutineSymbol *>(expr.subroutine);
+      if (subroutine->subroutineKind == slang::ast::SubroutineKind::Task)
+        found = true;
+    }
+    visitDefault(expr);
+  }
+};
+} // namespace
+
+/// Whether an edge event expression is one of the forms whose time-zero edge
+/// was checked against Verilator: a bit-vector or enum variable, a constant
+/// bit or part select of one, a constant, the operators `&`, `|`, `^`, `==`,
+/// `!=`, `+`, `~` and the reductions on such operands, and the implicit
+/// conversions between them. Anything else (concatenations, replications,
+/// streaming, conditional operators, casts, calls, members, real values,
+/// variable indexes) is not.
+static bool isCheckedEdgeExpr(const slang::ast::Expression &expr) {
+  using slang::ast::BinaryOperator;
+  using slang::ast::ExpressionKind;
+  using slang::ast::UnaryOperator;
+  if (!expr.type->isIntegral())
+    return false;
+  switch (expr.kind) {
+  case ExpressionKind::IntegerLiteral:
+  case ExpressionKind::UnbasedUnsizedIntegerLiteral:
+    return true;
+  case ExpressionKind::NamedValue:
+    // Packed structs, unions and multi-dimensional packed arrays were not
+    // checked.
+    return expr.type->isSimpleBitVector() || expr.type->isEnum();
+  case ExpressionKind::ElementSelect: {
+    auto &select = expr.as<slang::ast::ElementSelectExpression>();
+    // A variable index may be out of range, which reads differently here and
+    // in Verilator.
+    return isCheckedEdgeExpr(select.value()) &&
+           select.selector().getConstant();
+  }
+  case ExpressionKind::RangeSelect: {
+    auto &select = expr.as<slang::ast::RangeSelectExpression>();
+    return isCheckedEdgeExpr(select.value()) &&
+           select.left().getConstant() && select.right().getConstant();
+  }
+  case ExpressionKind::BinaryOp: {
+    auto &binary = expr.as<slang::ast::BinaryExpression>();
+    switch (binary.op) {
+    case BinaryOperator::BinaryAnd:
+    case BinaryOperator::BinaryOr:
+    case BinaryOperator::BinaryXor:
+    case BinaryOperator::Equality:
+    case BinaryOperator::Inequality:
+    case BinaryOperator::Add:
+      return isCheckedEdgeExpr(binary.left()) &&
+             isCheckedEdgeExpr(binary.right());
+    default:
+      return false;
+    }
+  }
+  case ExpressionKind::UnaryOp: {
+    auto &unary = expr.as<slang::ast::UnaryExpression>();
+    switch (unary.op) {
+    case UnaryOperator::BitwiseNot:
+    case UnaryOperator::BitwiseAnd:
+    case UnaryOperator::BitwiseOr:
+    case UnaryOperator::BitwiseXor:
+      return isCheckedEdgeExpr(unary.operand());
+    default:
+      return false;
+    }
+  }
+  case ExpressionKind::Conversion: {
+    auto &conversion = expr.as<slang::ast::ConversionExpression>();
+    return conversion.isImplicit() && isCheckedEdgeExpr(conversion.operand());
+  }
+  default:
+    return false;
+  }
+}
+
+/// Whether an `always` procedure is a static trigger block: its body is a
+/// statement under an event control (`always @(a or posedge b) S`) whose
+/// change events are whole variables, and `S` cannot suspend. Verilator
+/// schedules such a procedure as a block triggered by its events, whose
+/// previous values are taken before any process runs at time zero, so it sees
+/// every change made at time zero. A procedure that
+/// waits anywhere else (`always @(a) begin S; #1; end`, `always begin @(a) S;
+/// end`) runs as a process instead and only sees changes after it reaches the
+/// wait. See Arc's LowerState.
+static bool
+isStaticTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
+  if (node.procedureKind != slang::ast::ProceduralBlockKind::Always &&
+      node.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF)
+    return false;
+  auto *timed = node.getBody().as_if<slang::ast::TimedStatement>();
+  if (!timed)
+    return false;
+  // A change event must be a whole variable: for a change event on a select or
+  // an expression (`@(a[0])`, `@(a + b)`) MooreToCore waits for a change of
+  // the variables it reads without comparing the expression, so such a block
+  // would run on a time-zero change of `a` that leaves the expression
+  // unchanged. An edge event must be one of the forms checked against
+  // Verilator (see `isCheckedEdgeExpr`): Verilator never fires an edge on a
+  // concatenation, for example, while the process here fires on its lowest
+  // bit.
+  auto isSignalEvent = [](const slang::ast::TimingControl &ctrl) {
+    auto *event = ctrl.as_if<slang::ast::SignalEventControl>();
+    if (!event)
+      return false;
+    if (event->edge != slang::ast::EdgeKind::None)
+      return isCheckedEdgeExpr(event->expr);
+    return event->expr.kind == slang::ast::ExpressionKind::NamedValue;
+  };
+  if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
+    for (auto *event : list->events)
+      if (!event || !isSignalEvent(*event))
+        return false;
+  } else if (!isSignalEvent(timed->timing)) {
+    return false;
+  }
+  SuspensionFinder finder;
+  timed->stmt.visit(finder);
+  return !finder.found;
+}
 
 static moore::ProcedureKind
 convertProcedureKind(slang::ast::ProceduralBlockKind kind) {
@@ -937,7 +1092,8 @@ struct ModuleVisitor : public BaseVisitor {
 
   // Handle procedures.
   LogicalResult convertProcedure(moore::ProcedureKind kind,
-                                 const slang::ast::Statement &body) {
+                                 const slang::ast::Statement &body,
+                                 bool staticTrigger = false) {
     if (body.as_if<slang::ast::ConcurrentAssertionStatement>())
       return context.convertStatement(body);
     auto procOp = moore::ProcedureOp::create(builder, loc, kind);
@@ -963,6 +1119,10 @@ struct ModuleVisitor : public BaseVisitor {
         kind != moore::ProcedureKind::Initial &&
         kind != moore::ProcedureKind::Final)
       procOp->setAttr("seq.simple_clock", builder.getUnitAttr());
+    // Mark a static trigger block (see `isStaticTriggerBlock`): arcilator
+    // compares its events against their values before time zero.
+    if (staticTrigger)
+      procOp->setAttr("seq.static_trigger", builder.getUnitAttr());
     return success();
   }
 
@@ -985,7 +1145,8 @@ struct ModuleVisitor : public BaseVisitor {
     }
 
     return convertProcedure(convertProcedureKind(procNode.procedureKind),
-                            procNode.getBody());
+                            procNode.getBody(),
+                            isStaticTriggerBlock(procNode));
   }
 
   // Handle generate block.
