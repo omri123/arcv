@@ -1036,11 +1036,22 @@ struct TerminateOpLowering : public OpConversionPattern<arc::TerminateOp> {
         rewriter, loc, ptrType, i8Type, adaptor.getArcContext(),
         ArrayRef<LLVM::GEPArg>{arc::kTerminateFlagOffset});
 
-    uint8_t statusCode = op.getSuccess() ? 1 : 2;
+    // Keep the status of the first termination: a later termination in the
+    // same evaluation (e.g. a `$fatal` after a `$finish` in the same time
+    // step) does not overwrite it.
+    uint8_t statusCode =
+        op.getSuccess() ? arc::kTerminateSuccess : arc::kTerminateFailure;
     Value codeVal = LLVM::ConstantOp::create(
         rewriter, loc, i8Type, rewriter.getI8IntegerAttr(statusCode));
+    Value zero = LLVM::ConstantOp::create(rewriter, loc, i8Type,
+                                          rewriter.getI8IntegerAttr(0));
+    Value oldVal = LLVM::LoadOp::create(rewriter, loc, i8Type, flagPtr);
+    Value isRunning = LLVM::ICmpOp::create(
+        rewriter, loc, LLVM::ICmpPredicate::eq, oldVal, zero);
+    Value newVal =
+        LLVM::SelectOp::create(rewriter, loc, isRunning, codeVal, oldVal);
 
-    LLVM::StoreOp::create(rewriter, loc, codeVal, flagPtr);
+    LLVM::StoreOp::create(rewriter, loc, newVal, flagPtr);
 
     rewriter.eraseOp(op);
     return success();

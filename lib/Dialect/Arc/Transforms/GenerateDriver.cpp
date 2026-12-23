@@ -51,7 +51,9 @@ void GenerateDriverPass::runOnOperation() {
 }
 
 /// Generate a `func.func @<model>_main` that runs the given model to
-/// completion.
+/// completion and returns its termination status: zero if the model went
+/// quiescent without terminating, and the status of its first termination
+/// otherwise (1 for success, 2 for failure).
 void GenerateDriverPass::generateDriver(ModelOp modelOp,
                                         SymbolTable &symbolTable) {
   auto *context = &getContext();
@@ -64,27 +66,33 @@ void GenerateDriverPass::generateDriver(ModelOp modelOp,
   // table uniquifies the name if it happens to collide.
   OpBuilder builder(modelOp);
   auto funcName = builder.getStringAttr(modelOp.getSymName() + "_main");
-  auto funcType = builder.getFunctionType({}, {});
+  auto funcType = builder.getFunctionType({}, {i64Type});
   auto funcOp = func::FuncOp::create(builder, loc, funcName, funcType);
   symbolTable.insert(funcOp);
   builder.setInsertionPointToStart(funcOp.addEntryBlock());
 
   // Instantiate the model. Its lifetime spans the body region, in which the
-  // model storage is available as the instance block argument.
+  // model storage is available as the instance block argument. The instance's
+  // result is the termination status after the final procedures have run.
   auto instanceOp = SimInstantiateOp::create(builder, loc);
-  func::ReturnOp::create(builder, loc);
+  func::ReturnOp::create(builder, loc, instanceOp.getStatus());
   auto *instanceBlock = builder.createBlock(&instanceOp.getBody());
   auto instance = instanceBlock->addArgument(instanceType, loc);
   auto arcContext = AsContextOp::create(builder, loc, instance);
 
-  // Loop until no further wakeup is scheduled. The next wakeup slot uses
-  // `UINT64_MAX` to signal that the model has gone quiescent.
+  // Loop until no further wakeup is scheduled or the model has terminated. The
+  // next wakeup slot uses `UINT64_MAX` to signal that the model has gone
+  // quiescent. A model that has terminated (e.g. through `$finish`) has
+  // completed the time step in which it terminated, and is not evaluated
+  // anymore, even if it still has wakeups scheduled.
   auto never = arith::ConstantOp::create(builder, loc,
                                          builder.getIntegerAttr(i64Type, -1));
+  auto zero = arith::ConstantOp::create(builder, loc,
+                                        builder.getIntegerAttr(i64Type, 0));
   auto firstWakeup = GetNextWakeupOp::create(builder, loc, arcContext);
 
-  auto whileOp =
-      scf::WhileOp::create(builder, loc, i64Type, ValueRange{firstWakeup});
+  auto whileOp = scf::WhileOp::create(builder, loc, TypeRange{i64Type},
+                                      ValueRange{firstWakeup});
 
   // The "before" region tests whether a wakeup is still pending and forwards
   // the wakeup time into the loop body.
@@ -95,11 +103,15 @@ void GenerateDriverPass::generateDriver(ModelOp modelOp,
   scf::ConditionOp::create(builder, loc, pending, ValueRange{wakeup});
 
   // The "after" region advances time to the scheduled wakeup, evaluates the
-  // model, and reads the next wakeup time to feed back into the condition.
+  // model, and reads the next wakeup time to feed back into the condition. A
+  // non-zero status from the step ends the loop.
   auto *afterBlock = builder.createBlock(&whileOp.getAfter());
   auto resumeTime = afterBlock->addArgument(i64Type, loc);
   SimSetTimeOp::create(builder, loc, instance, resumeTime);
-  SimStepOp::create(builder, loc, instance);
+  auto status = SimStepOp::create(builder, loc, instance);
+  auto running = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                       status.getStatus(), zero);
   auto nextWakeup = GetNextWakeupOp::create(builder, loc, arcContext);
-  scf::YieldOp::create(builder, loc, ValueRange{nextWakeup});
+  auto next = arith::SelectOp::create(builder, loc, running, nextWakeup, never);
+  scf::YieldOp::create(builder, loc, ValueRange{next});
 }

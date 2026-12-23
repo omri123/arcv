@@ -588,6 +588,28 @@ static LogicalResult processBuffer(
       return failure();
     }
 
+    // An entry point may return an integer: the simulation's termination
+    // status, as returned by the generated `<model>_main` drivers. A status of
+    // 2 or more is a failure (`$fatal`, `$stop`) and makes arcilator exit with
+    // a non-zero code.
+    auto resultType = toCallFunc.getFunctionType().getReturnType();
+    bool hasStatus = !isa<LLVM::LLVMVoidType>(resultType);
+    if (hasStatus && (!resultType.isInteger() ||
+                      resultType.getIntOrFloatBitWidth() > 64)) {
+      llvm::errs() << "entry point '" << jitEntryPoint
+                   << "' must return nothing or an integer of at most 64 "
+                      "bits\n";
+      return failure();
+    }
+    uint64_t status = 0;
+    auto checkStatus = [&]() -> LogicalResult {
+      if (status < 2)
+        return success();
+      llvm::errs() << "simulation terminated with failure status " << status
+                   << "\n";
+      return failure();
+    };
+
     unsigned numArgs = toCallFunc.getNumArguments();
     if (numArgs) {
       if (jitArgs.size() % numArgs != 0) {
@@ -700,11 +722,19 @@ static LogicalResult processBuffer(
         args.push_back(argsStorage.back().data());
       }
 
+      if (hasStatus)
+        args.push_back(&status);
       (*simulationFunc)(args.data());
+      if (failed(checkStatus()))
+        return failure();
     }
     // Handle the case without arguments as before.
-    if (jitArgs.empty())
-      (*simulationFunc)(nullptr);
+    if (jitArgs.empty()) {
+      void *resultPtr = &status;
+      (*simulationFunc)(hasStatus ? &resultPtr : nullptr);
+      if (failed(checkStatus()))
+        return failure();
+    }
 
     return success();
   }

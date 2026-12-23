@@ -596,8 +596,8 @@ def TerminateOp : ArcOp<"terminate", [
 ]> {
   let summary = "Request simulation termination";
   let description = [{
-    Sets a termination flag in the model's context.
-    It unconditionally writes 1 for success or 2 for failure.
+    Sets a termination flag in the model's context to 1 for success or 2 for
+    failure, unless an earlier termination has already set it.
     This allows the simulation to exit gracefully after the current
     evaluation cycle.
   }];
@@ -1048,7 +1048,8 @@ def SimInstantiateOp : ArcOp<"sim.instantiate",
     Creates an instance of an Arc model in scope, in order to simulate it. The
     model can be used from within the associated region, modelling its lifetime.
     The model's initial procedures run before the region, and its final
-    procedures run after the region.
+    procedures run after the region, unless the simulation has terminated with
+    a failure (as in Verilator, a `$fatal` or `$stop` skips them).
 
     The result is the instance's termination status after the final procedures
     have run. It is zero if the simulation was not terminated, and the non-zero

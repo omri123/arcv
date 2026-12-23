@@ -225,8 +225,8 @@ enum FakeModelByte : unsigned {
   kFakeModelStateBytes,
 };
 
-/// Arbitrary termination statuses.
-constexpr uint8_t kEvalStatus = 2;
+/// Arbitrary termination statuses (other than `kTerminateFailure`).
+constexpr uint8_t kEvalStatus = 3;
 constexpr uint8_t kStatusA = 7;
 constexpr uint8_t kStatusB = 42;
 } // namespace
@@ -429,6 +429,20 @@ TEST(ArcRuntimeTest, TerminateInFinal) {
   EXPECT_EQ(arcRuntimeFinalize(state), kStatusB);
   EXPECT_EQ(arcRuntimeFinalize(state), kStatusB);
   EXPECT_EQ(s[kNumFinal], 1);
+
+  arcRuntimeDeleteInstance(state);
+}
+
+// A failure (`$fatal`, `$stop`) skips the final procedures, as in Verilator.
+TEST(ArcRuntimeTest, FailureSkipsFinal) {
+  auto model = getFakeModel();
+  ArcState *state = arcRuntimeAllocateInstance(&model, nullptr);
+  uint8_t *s = state->modelState;
+  s[kTerminateInInitial] = circt::arc::kTerminateFailure;
+
+  EXPECT_EQ(arcRuntimeInitialize(state), circt::arc::kTerminateFailure);
+  EXPECT_EQ(arcRuntimeFinalize(state), circt::arc::kTerminateFailure);
+  EXPECT_EQ(s[kNumFinal], 0);
 
   arcRuntimeDeleteInstance(state);
 }

@@ -193,7 +193,11 @@ uint64_t ModelInstance::finalize() {
   if (phase == Phase::Finalized)
     return status;
   phase = Phase::Finalized;
-  callModelFn(modelInfo->finalFn);
+  // A simulation that ended with a failure (`arc.terminate` with a failure
+  // status: `$fatal`, `$stop`) does not run its final procedures, as in
+  // Verilator, which aborts. Any other status runs them.
+  if (status != kTerminateFailure)
+    callModelFn(modelInfo->finalFn);
   if (traceEncoder)
     traceEncoder->finish(state);
 

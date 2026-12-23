@@ -46,6 +46,7 @@
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Seq/SeqOps.h"
 #include "mlir/Analysis/Liveness.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
@@ -508,6 +509,33 @@ LogicalResult ProcessLowering::rewriteTerminators() {
       CoroutineYieldOp::create(builder, loc, yieldOperands,
                                wait.getDestOperands(), wait.getDest());
       wait.erase();
+      continue;
+    }
+
+    // Handle `ub.unreachable` ops. ImportVerilog ends the block after a
+    // `$fatal` with one, after the `arc.terminate` that ends the simulation
+    // with a failure: the process stops there, as in Verilator, which aborts.
+    // The process halts with zero results (a zero drive enable disables the
+    // drive), since control must not run off the end of the coroutine.
+    if (isa<ub::UnreachableOp>(term)) {
+      SmallVector<Value> yieldOperands;
+      for (auto type : processOp.getResultTypes()) {
+        auto width = hw::getBitWidth(type);
+        if (width < 0)
+          return term->emitOpError()
+                 << "in a process with a result of type " << type
+                 << " is not supported";
+        Value zero = hw::ConstantOp::create(builder, loc, APInt(width, 0));
+        if (zero.getType() != type)
+          zero = hw::BitcastOp::create(builder, loc, type, zero);
+        yieldOperands.push_back(zero);
+      }
+      auto mask = hw::ConstantOp::create(builder, loc, APInt(maskWidth, 0));
+      auto never = hw::ConstantOp::create(builder, loc, APInt::getAllOnes(64));
+      yieldOperands.push_back(mask);
+      yieldOperands.push_back(never);
+      CoroutineHaltOp::create(builder, loc, yieldOperands);
+      term->erase();
       continue;
     }
 

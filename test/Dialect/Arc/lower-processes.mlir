@@ -672,3 +672,30 @@ hw.module @StaticTrigger(in %a: i8) {
     cf.br ^bb1
   }
 }
+
+// A `ub.unreachable` (after a `$fatal`) halts the process with zero results.
+// CHECK-LABEL: arc.coroutine.define @Unreachable.llhd.process
+// CHECK-SAME: ({{%.+}}: i1) -> (i32, i1, i1, i64)
+// CHECK:   arc.terminate
+// CHECK-DAG:   [[Z32:%.+]] = hw.constant 0 : i32
+// CHECK-DAG:   [[Z1:%.+]] = hw.constant false
+// CHECK-DAG:   [[MASK:%.+]] = hw.constant false
+// CHECK-DAG:   [[NEVER:%.+]] = hw.constant -1 : i64
+// CHECK:   arc.coroutine.halt [[Z32]], [[Z1]], [[MASK]], [[NEVER]] : i32, i1, i1, i64
+// CHECK-NOT: ub.unreachable
+hw.module @Unreachable(in %clk: i1) {
+  %c1_i32 = hw.constant 1 : i32
+  %false = hw.constant false
+  %0:2 = llhd.process -> i32, i1 {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait yield (%c1_i32, %false : i32, i1), (%clk : i1), ^bb2
+  ^bb2:
+    cf.cond_br %clk, ^bb3, ^bb1
+  ^bb3:
+    %ctx = arc.inferred_context
+    arc.terminate %ctx, false
+    ub.unreachable
+  }
+  hw.output
+}

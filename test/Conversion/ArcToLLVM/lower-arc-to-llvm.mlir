@@ -371,7 +371,11 @@ func.func @test_success_eval(%state: !arc.storage, %cond: i1) {
   %ctx = arc.as_context %state : !arc.storage
   // CHECK-NEXT: %[[GEP:.*]] = llvm.getelementptr %[[STATE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
   // CHECK-NEXT: %[[VAL:.*]] = llvm.mlir.constant(1 : i8) : i8
-  // CHECK-NEXT: llvm.store %[[VAL]], %[[GEP]] : i8, !llvm.ptr
+  // CHECK-NEXT: %[[ZERO1:.*]] = llvm.mlir.constant(0 : i8) : i8
+  // CHECK-NEXT: %[[OLD1:.*]] = llvm.load %[[GEP]] : !llvm.ptr -> i8
+  // CHECK-NEXT: %[[RUN1:.*]] = llvm.icmp "eq" %[[OLD1]], %[[ZERO1]] : i8
+  // CHECK-NEXT: %[[NEW1:.*]] = llvm.select %[[RUN1]], %[[VAL]], %[[OLD1]] : i1, i8
+  // CHECK-NEXT: llvm.store %[[NEW1]], %[[GEP]] : i8, !llvm.ptr
   // CHECK-NEXT: llvm.return
   arc.terminate %ctx, true
   return
@@ -383,7 +387,11 @@ func.func @test_failure_eval(%state: !arc.storage, %cond: i1) {
   %ctx = arc.as_context %state : !arc.storage
   // CHECK-NEXT: %[[GEP_FAIL:.*]] = llvm.getelementptr %[[STATE]][8] : (!llvm.ptr) -> !llvm.ptr, i8
   // CHECK-NEXT: %[[VAL_FAIL:.*]] = llvm.mlir.constant(2 : i8) : i8
-  // CHECK-NEXT: llvm.store %[[VAL_FAIL]], %[[GEP_FAIL]] : i8, !llvm.ptr
+  // CHECK-NEXT: %[[ZERO2:.*]] = llvm.mlir.constant(0 : i8) : i8
+  // CHECK-NEXT: %[[OLD2:.*]] = llvm.load %[[GEP_FAIL]] : !llvm.ptr -> i8
+  // CHECK-NEXT: %[[RUN2:.*]] = llvm.icmp "eq" %[[OLD2]], %[[ZERO2]] : i8
+  // CHECK-NEXT: %[[NEW2:.*]] = llvm.select %[[RUN2]], %[[VAL_FAIL]], %[[OLD2]] : i1, i8
+  // CHECK-NEXT: llvm.store %[[NEW2]], %[[GEP_FAIL]] : i8, !llvm.ptr
   // CHECK-NEXT: llvm.return
   arc.terminate %ctx, false
   return
