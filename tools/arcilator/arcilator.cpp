@@ -141,6 +141,11 @@ static llvm::cl::opt<std::string> stateFile("state-file",
                                             llvm::cl::init(""),
                                             llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> shouldUpdateArraysInPlace(
+    "inplace-array-writes",
+    llvm::cl::desc("Update array states element by element"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldInline("inline", llvm::cl::desc("Inline arcs"),
                                         llvm::cl::init(true),
                                         llvm::cl::cat(mainCategory));
@@ -520,6 +525,7 @@ static LogicalResult processBuffer(
   if (!untilReached(UntilLLVMLowering)) {
     ArcToLLVMOptions opts;
     opts.noGenerateDriver = noGenerateDriver;
+    opts.inPlaceArrayWrites = shouldUpdateArraysInPlace;
     std::string runtimeArgs;
     if (!jitVcdFile.empty()) {
       runtimeArgs += "vcd";

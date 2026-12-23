@@ -9,6 +9,7 @@
 #include <cassert>
 #include <utility>
 
+#include "StateWriteAnalysis.h"
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Arc/ArcTypes.h"
@@ -43,6 +44,18 @@ using namespace arc;
 using namespace hw;
 using ::llvm::enumerate;
 
+namespace {
+/// Array states that can be accessed in place instead of through a copy.
+struct InPlaceInfo {
+  /// `arc.state_read`s whose result may refer to the state storage directly.
+  DenseSet<Operation *> directReads;
+  /// `hw.array_inject`s that update their input (a direct read) in place.
+  DenseSet<Operation *> inPlaceInjects;
+  /// `arc.state_write`s made redundant by an in-place inject.
+  DenseSet<Operation *> redundantWrites;
+};
+} // namespace
+
 //===----------------------------------------------------------------------===//
 // Pass Implementation
 //===----------------------------------------------------------------------===//
@@ -53,6 +66,7 @@ struct LowerArraysPass : public arc::impl::LowerArraysBase<LowerArraysPass> {
   LowerArraysPass(const LowerArraysPass &pass) : LowerArraysPass() {}
 
   void runOnOperation() override;
+  InPlaceInfo analyzeInPlace(const TypeConverter &converter);
 };
 
 Value asIndex(Value value, OpBuilder &builder) {
@@ -204,19 +218,26 @@ struct ConvertArrayGet : public OpConversionPattern<ArrayGetOp> {
 };
 
 struct ConvertArrayInject : public OpConversionPattern<ArrayInjectOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ConvertArrayInject(const TypeConverter &converter, MLIRContext *context,
+                     const InPlaceInfo &info)
+      : OpConversionPattern(converter, context), info(info) {}
 
   LogicalResult
   matchAndRewrite(ArrayInjectOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Value index = asIndex(op.getIndex(), rewriter);
-    Value dest = cloneArrayRef(adaptor.getInput(), rewriter, op.getLoc());
+    // An in-place inject stores into the state its input refers to.
+    Value dest = info.inPlaceInjects.contains(op)
+                     ? adaptor.getInput()
+                     : cloneArrayRef(adaptor.getInput(), rewriter, op.getLoc());
     Value newOp =
         ArrayRefInjectOp::create(rewriter, op.getLoc(), dest.getType(), dest,
                                  index, adaptor.getElement());
     rewriter.replaceOp(op, newOp);
     return success();
   }
+
+  const InPlaceInfo &info;
 };
 
 struct ConvertArraySlice : public OpConversionPattern<ArraySliceOp> {
@@ -376,7 +397,10 @@ struct OptimizeReturnOfAlloc : public OpRewritePattern<func::ReturnOp> {
 };
 
 struct ConvertStateRead : public OpConversionPattern<StateReadOp> {
-  using OpConversionPattern<StateReadOp>::OpConversionPattern;
+  ConvertStateRead(const TypeConverter &converter, MLIRContext *context,
+                   const InPlaceInfo &info)
+      : OpConversionPattern(converter, context), info(info) {}
+  const InPlaceInfo &info;
 
   LogicalResult
   matchAndRewrite(StateReadOp op, OpAdaptor adaptor,
@@ -386,8 +410,13 @@ struct ConvertStateRead : public OpConversionPattern<StateReadOp> {
     if (failed(result))
       return failure();
 
-    // For correctness we need to copy the read state into a local array.
+    // For correctness we need to copy the read state into a local array,
+    // unless nothing can write the state while the result is in use.
     Value resultValue = result.value()->getResult(0);
+    if (info.directReads.contains(op)) {
+      rewriter.replaceOp(op, resultValue);
+      return success();
+    }
     rewriter.replaceOp(op, cloneArrayRef(resultValue, rewriter, op.getLoc()));
     return success();
   }
@@ -410,13 +439,104 @@ struct ConvertTrivially : public OpConversionPattern<Op> {
 };
 
 using ConvertAllocState = ConvertTrivially<arc::AllocStateOp>;
-using ConvertStateWrite = ConvertTrivially<arc::StateWriteOp>;
+struct ConvertStateWrite : public OpConversionPattern<StateWriteOp> {
+  ConvertStateWrite(const TypeConverter &converter, MLIRContext *context,
+                    const InPlaceInfo &info)
+      : OpConversionPattern(converter, context), info(info) {}
+  const InPlaceInfo &info;
+
+  LogicalResult
+  matchAndRewrite(StateWriteOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // The in-place inject feeding this write has already updated the state.
+    if (info.redundantWrites.contains(op)) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    auto result = convertOpResultTypes(op, adaptor.getOperands(),
+                                       *getTypeConverter(), rewriter);
+    if (failed(result))
+      return failure();
+    rewriter.replaceOp(op, *result);
+    return success();
+  }
+};
 using ConvertRootInput = ConvertTrivially<arc::RootInputOp>;
 using ConvertRootOutput = ConvertTrivially<arc::RootOutputOp>;
 using ConvertUnrealizedConversionCast =
     ConvertTrivially<UnrealizedConversionCastOp>;
 
 } // namespace
+
+/// Find the array state accesses that need no copy.
+///
+/// - `%r = arc.state_read %s; ...; %i = hw.array_inject %r[%k], %e;
+///   arc.state_write %s = %i`, with the write right after the inject, `%i`
+///   used once, `%r` used by the inject and otherwise only by gets before it,
+///   and nothing between the read and the inject that may write the state,
+///   becomes one store into `%s`.
+/// - An `arc.state_read` used only as the array of `hw.array_get`s that all
+///   come before the first operation after the read that may write the state
+///   refers to the state directly: every get sees the value the read saw.
+InPlaceInfo LowerArraysPass::analyzeInPlace(const TypeConverter &converter) {
+  InPlaceInfo info;
+  auto isBufferized = [&](Type type) {
+    return isa<ArrayType>(type) &&
+           isa<ArrayRefType>(converter.convertType(type));
+  };
+  getOperation()->walk([&](StateWriteOp write) {
+    if (!isBufferized(write.getValue().getType()))
+      return;
+    auto inject = write.getValue().getDefiningOp<ArrayInjectOp>();
+    if (!inject || !inject->hasOneUse() || inject->getNextNode() != write)
+      return;
+    auto read = inject.getInput().getDefiningOp<StateReadOp>();
+    if (!read || read.getState() != write.getState() ||
+        read->getBlock() != inject->getBlock())
+      return;
+    // Besides the inject, the read may feed gets between it and the inject,
+    // and nothing in between may write the state.
+    for (OpOperand &use : read->getUses()) {
+      Operation *user = use.getOwner();
+      if (user == inject && use.getOperandNumber() == 0)
+        continue;
+      if (!isa<ArrayGetOp>(user) || use.getOperandNumber() != 0 ||
+          user->getBlock() != read->getBlock() ||
+          !user->isBeforeInBlock(inject))
+        return;
+    }
+    if (llvm::count_if(read->getUses(), [&](OpOperand &use) {
+          return use.getOwner() == inject;
+        }) != 1)
+      return;
+    if (mayWriteStateBetween(read, inject, read.getState()))
+      return;
+    info.directReads.insert(read);
+    info.inPlaceInjects.insert(inject);
+    info.redundantWrites.insert(write);
+  });
+  getOperation()->walk([&](StateReadOp read) {
+    if (!isBufferized(read.getType()) || info.directReads.contains(read))
+      return;
+    Block *block = read->getBlock();
+    Operation *firstWrite = nullptr;
+    for (Operation *op = read->getNextNode(); op; op = op->getNextNode())
+      if (mayWriteState(op, read.getState())) {
+        firstWrite = op;
+        break;
+      }
+    for (OpOperand &use : read->getUses()) {
+      auto get = dyn_cast<ArrayGetOp>(use.getOwner());
+      if (!get || use.getOperandNumber() != 0)
+        return;
+      Operation *user = block->findAncestorOpInBlock(*get);
+      if (!user || (firstWrite && !user->isBeforeInBlock(firstWrite)))
+        return;
+    }
+    info.directReads.insert(read);
+  });
+  return info;
+}
 
 void LowerArraysPass::runOnOperation() {
   TypeConverter converter;
@@ -473,13 +593,16 @@ void LowerArraysPass::runOnOperation() {
     return ArrayRefToArrayOp::create(b, loc, type, values.front());
   });
 
+  InPlaceInfo info = analyzeInPlace(converter);
+
   patterns.add<ConvertFunc, ConvertReturn, ConvertCall,
-               ConvertAggregateConstant, ConvertArrayGet, ConvertArrayInject,
-               ConvertArraySlice, ConvertArrayConcat, ConvertArrayCreate,
-               ConvertStorageGet, ConvertMux, ConvertAllocState,
-               ConvertStateRead, ConvertStateWrite, ConvertRootInput,
+               ConvertAggregateConstant, ConvertArrayGet, ConvertArraySlice,
+               ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet,
+               ConvertMux, ConvertAllocState, ConvertRootInput,
                ConvertRootOutput, ConvertUnrealizedConversionCast>(
       converter, &getContext());
+  patterns.add<ConvertArrayInject, ConvertStateRead, ConvertStateWrite>(
+      converter, &getContext(), info);
 
   ConversionConfig config;
   config.allowPatternRollback = false;

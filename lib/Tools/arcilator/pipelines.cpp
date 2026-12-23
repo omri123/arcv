@@ -159,6 +159,8 @@ void circt::populateArcToLLVMPipeline(OpPassManager &pm,
   runtimeOpts.traceFileName = options.traceFileName;
   pm.addPass(createInsertRuntime(runtimeOpts));
   if (options.bufferizeArrays) {
+    if (options.inPlaceArrayWrites)
+      pm.addPass(createInPlaceArrayWrites());
     pm.addPass(createLowerArrays());
   }
   pm.addPass(createInferContext());

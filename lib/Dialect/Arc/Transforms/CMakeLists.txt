@@ -9,6 +9,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   InferContext.cpp
   InferMemories.cpp
   InferStateProperties.cpp
+  InPlaceArrayWrites.cpp
   InlineArcs.cpp
   InsertRuntime.cpp
   LatencyRetiming.cpp
@@ -32,6 +33,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   SimplifyVariadicOps.cpp
   SplitFuncs.cpp
   SplitLoops.cpp
+  StateWriteAnalysis.cpp
   StripSV.cpp
 
   DEPENDS

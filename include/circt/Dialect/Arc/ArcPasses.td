@@ -250,6 +250,24 @@ def LowerCoroutinesPass : Pass<"arc-lower-coroutines", "mlir::ModuleOp"> {
   ];
 }
 
+def InPlaceArrayWrites : Pass<"arc-inplace-array-writes", "mlir::ModuleOp"> {
+  let summary = "Update array states element by element";
+  let description = [{
+    Rewrites an `arc.state_write` of an array state whose value is built from
+    an `arc.state_read` of the same state by `hw.array_inject`, `comb.mux` and
+    `hw.array_create` into one element update per changed element, emitted at
+    the position of the write as
+    `arc.state_read` + `hw.array_inject` + `arc.state_write`, which
+    `arc-lower-arrays` lowers to a single store into the state.
+
+    Preconditions (otherwise the write is left alone): the read and the write
+    are in the same block, nothing between them may write the state's bytes,
+    the chain has a single root read of the written state, muxes only combine
+    constant-index updates, and the element type is not an array.
+  }];
+  let dependentDialects = ["hw::HWDialect", "comb::CombDialect"];
+}
+
 def LowerArrays : Pass<"arc-lower-arrays", "mlir::ModuleOp"> {
   let summary = "Lower arrays to use bufferized arrayrefs";
   let dependentDialects = ["arc::ArcDialect"];

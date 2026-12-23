@@ -130,6 +130,11 @@ struct ArcToLLVMOptions : mlir::PassPipelineOptions<ArcToLLVMOptions> {
       *this, "bufferize-arrays",
       llvm::cl::desc("Bufferize arrays before lowering to LLVM"),
       llvm::cl::init(true)};
+  Option<bool> inPlaceArrayWrites{
+      *this, "inplace-array-writes",
+      llvm::cl::desc("Update array states element by element (needs "
+                     "bufferize-arrays)"),
+      llvm::cl::init(true)};
 };
 void populateArcToLLVMPipeline(mlir::OpPassManager &pm,
                                const ArcToLLVMOptions &options = {});
