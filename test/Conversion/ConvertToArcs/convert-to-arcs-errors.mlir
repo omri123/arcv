@@ -1,0 +1,21 @@
+// RUN: circt-opt %s --convert-to-arcs --verify-diagnostics --split-input-file
+
+// A register whose input has other users is not absorbed into the arc of its
+// input; its reset value must be zero all the same.
+hw.module @NonZeroResetShared(in %clock: !seq.clock, in %rst: i1, in %a: i4, in %b: i4, out x: i4, out y: i4) {
+  %c5_i4 = hw.constant 5 : i4
+  %sum = comb.add %a, %b : i4
+  // expected-error @below {{is reset to a constant non-zero value}}
+  %0 = seq.compreg %sum, %clock reset %rst, %c5_i4 : i4
+  %1 = comb.xor %sum, %a : i4
+  hw.output %0, %1 : i4, i4
+}
+
+// -----
+
+hw.module @NonZeroResetTrivial(in %clock: !seq.clock, in %rst: i1, in %a: i4, out x: i4) {
+  %c5_i4 = hw.constant 5 : i4
+  // expected-error @below {{is reset to a constant non-zero value}}
+  %0 = seq.compreg %a, %clock reset %rst, %c5_i4 : i4
+  hw.output %0 : i4
+}

@@ -520,3 +520,30 @@ hw.module @StaticInitMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x:
   %9 = comb.xor %6, %7 : i4
   hw.output %0, %1, %8, %9 : i4, i4, i4, i4
 }
+
+// Registers with the same input, clock and reset share a state result only if
+// they also have the same initial value.
+// CHECK-LABEL: hw.module @MergeOnlySameInitial
+hw.module @MergeOnlySameInitial(in %clock: !seq.clock, in %rst: i1, in %a: i4, in %b: i4, out x: i4, out y: i4, out z: i4, out w: i4, out v: i4, out u: i4) {
+  // CHECK: %[[INIT:.+]]:2 = seq.initial() {
+  // CHECK-DAG: %[[I1:.+]] = seq.from_immutable %[[INIT]]#0
+  // CHECK-DAG: %[[I0:.+]] = seq.from_immutable %[[INIT]]#1
+  // CHECK-DAG: %[[SUM:.+]] = arc.call @{{.+}}(%a, %b)
+  // CHECK: %[[Z:.+]] = hw.constant 0 : i4
+  // CHECK-NEXT: %[[S:.+]]:3 = arc.state @{{.+}}(%[[SUM]], %[[SUM]], %[[SUM]]) clock %clock reset %rst initial (%[[I1]], %[[I0]], %[[Z]] : i4, i4, i4) latency 1
+  // CHECK: hw.output %[[S]]#0, %[[S]]#1, %[[S]]#0, %[[S]]#2, %[[S]]#2, %{{.+}} :
+  %init:2 = seq.initial () {
+    %c1 = hw.constant 1 : i4
+    %c0 = hw.constant 0 : i4
+    seq.yield %c1, %c0 : i4, i4
+  } : () -> (!seq.immutable<i4>, !seq.immutable<i4>)
+  %c0_i4 = hw.constant 0 : i4
+  %sum = comb.add %a, %b : i4
+  %0 = seq.compreg %sum, %clock reset %rst, %c0_i4 initial %init#0 : i4
+  %1 = seq.compreg %sum, %clock reset %rst, %c0_i4 initial %init#1 : i4
+  %2 = seq.compreg %sum, %clock reset %rst, %c0_i4 initial %init#0 : i4
+  %3 = seq.compreg %sum, %clock reset %rst, %c0_i4 : i4
+  %4 = seq.compreg %sum, %clock reset %rst, %c0_i4 : i4
+  %5 = comb.xor %sum, %a : i4
+  hw.output %0, %1, %2, %3, %4, %5 : i4, i4, i4, i4, i4, i4
+}

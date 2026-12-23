@@ -55,6 +55,25 @@ static LogicalResult convertInitialValue(seq::CompRegOp reg,
   return success();
 }
 
+/// Check that a register with a reset is reset to a constant zero, the only
+/// reset value an `arc.state` can represent.
+static LogicalResult checkResetValue(seq::CompRegOp reg) {
+  if (!reg.getReset())
+    return success();
+  Operation *op = reg.getResetValue().getDefiningOp();
+  if (!op)
+    return reg->emitOpError(
+        "is reset by an input; not supported by ConvertToArcs");
+  if (auto constant = dyn_cast<hw::ConstantOp>(op)) {
+    if (constant.getValue() != 0)
+      return reg->emitOpError("is reset to a constant non-zero value; "
+                              "not supported by ConvertToArcs");
+    return success();
+  }
+  return reg->emitOpError("is reset to a value that is not clearly "
+                          "constant; not supported by ConvertToArcs");
+}
+
 //===----------------------------------------------------------------------===//
 // Conversion
 //===----------------------------------------------------------------------===//
@@ -387,22 +406,8 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
       clock = regOp.getClk();
       reset = regOp.getReset();
 
-      // Check that if the register has a reset, it is to a constant zero
-      if (reset) {
-        Value resetValue = regOp.getResetValue();
-        Operation *op = resetValue.getDefiningOp();
-        if (!op)
-          return regOp->emitOpError(
-              "is reset by an input; not supported by ConvertToArcs");
-        if (auto constant = dyn_cast<hw::ConstantOp>(op)) {
-          if (constant.getValue() != 0)
-            return regOp->emitOpError("is reset to a constant non-zero value; "
-                                      "not supported by ConvertToArcs");
-        } else {
-          return regOp->emitOpError("is reset to a value that is not clearly "
-                                    "constant; not supported by ConvertToArcs");
-        }
-      }
+      if (failed(checkResetValue(regOp)))
+        return failure();
 
       if (failed(convertInitialValue(regOp, initialValues)))
         return failure();
@@ -499,6 +504,8 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
       regsByInput;
   for (auto *op : arcBreakers)
     if (auto regOp = dyn_cast_or_null<seq::CompRegOp>(op)) {
+      if (failed(checkResetValue(regOp)))
+        return failure();
       regsByInput[{regOp.getClk(), regOp.getReset(),
                    regOp.getInput().getDefiningOp()}]
           .push_back(regOp);
@@ -521,12 +528,18 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     SmallVector<Attribute> names;
     SmallVector<Type> types;
     SmallVector<Value> initialValues;
-    SmallDenseMap<Value, unsigned> mapping;
+    // Registers in a group share one result only if they have the same input
+    // and the same initial value: the group already fixes their clock and
+    // reset (always to zero, see `checkResetValue`), and their markers are
+    // merged for the whole state (see `transferRegisterMarkers` and
+    // `transferStaticInitMarkers`).
+    SmallDenseMap<std::pair<Value, Value>, unsigned> mapping;
     SmallVector<unsigned> regToOutputMapping;
     for (auto regOp : regOps) {
-      auto it = mapping.find(regOp.getInput());
+      std::pair<Value, Value> key{regOp.getInput(), regOp.getInitialValue()};
+      auto it = mapping.find(key);
       if (it == mapping.end()) {
-        it = mapping.insert({regOp.getInput(), inputs.size()}).first;
+        it = mapping.insert({key, inputs.size()}).first;
         inputs.push_back(regOp.getInput());
         types.push_back(regOp.getType());
         outputs.push_back(block->addArgument(regOp.getType(), regOp.getLoc()));
