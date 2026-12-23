@@ -17,15 +17,35 @@
 
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
+#include <cstdint>
+#include <optional>
 
 namespace circt {
 namespace arc {
+
+/// The byte size of an allocatable (state or memory) type, if known.
+std::optional<uint64_t> getAllocatableSize(mlir::Type type);
 
 /// Return true if the allocatables `a` and `b` (states, memories or storages)
 /// may share storage bytes. Two allocatables are known disjoint only if both
 /// are `arc.storage.get` results of the same storage value with
 /// non-overlapping byte ranges.
 bool mayAliasAllocatable(mlir::Value a, mlir::Value b);
+
+/// What an operation itself (not the operations nested in it) may write.
+enum class StateWriteKind {
+  /// No state, memory or storage bytes.
+  None,
+  /// The bytes of one allocatable (see `getWrittenAllocatable`).
+  Allocatable,
+  /// Any bytes.
+  Unknown,
+};
+StateWriteKind getStateWriteKind(mlir::Operation *op);
+
+/// The state or memory written by an operation of kind
+/// `StateWriteKind::Allocatable`.
+mlir::Value getWrittenAllocatable(mlir::Operation *op);
 
 /// Return true if `op`, or any operation nested in it, may write the storage
 /// bytes of `state`. Unknown operations and calls that receive a storage,

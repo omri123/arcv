@@ -433,7 +433,8 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
     return;
 
   ArcStateAllocationOptions allocationOpt;
-  allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
+  if (splitFuncsThreshold.getNumOccurrences())
+    allocationOpt.splitFuncsThreshold = splitFuncsThreshold;
   allocationOpt.insertTraceTaps = traceTaps || hasTrace;
   populateArcStateAllocationPipeline(pm, allocationOpt);
 }

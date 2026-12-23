@@ -1,5 +1,6 @@
 // RUN: circt-verilog %s | arcilator --run --jit-entry=top_main | FileCheck --match-full-lines %s
 // RUN: circt-verilog %s | arcilator --run --jit-entry=top_main --inplace-array-writes=0 | FileCheck --match-full-lines %s
+// RUN: circt-verilog %s | arcilator --run --jit-entry=top_main --split-funcs-threshold=15 | FileCheck --match-full-lines %s
 // REQUIRES: arcilator-jit, slang
 
 // Array registers updated element by element (arc-inplace-array-writes): a

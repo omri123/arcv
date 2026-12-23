@@ -149,8 +149,9 @@ func.func @test_nested_array_get(%a: !hw.array<3x!hw.array<2xi32>>, %b: i2) -> !
   return %0 : !hw.array<2xi32>
 }
 
+// A nested array result stays a value and gets no sret parameter.
 // CHECK-LABEL: func.func @test_nested_array_create
-// CHECK-SAME: (%[[ARG0:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG1:.*]]: !arc.arrayref<2xi32>, %[[ARG2:.*]]: !arc.arrayref<2xi32>, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
+// CHECK-SAME: (%[[ARG1:.*]]: !arc.arrayref<2xi32>, %[[ARG2:.*]]: !arc.arrayref<2xi32>, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
 // CHECK-NEXT: %[[TO0:.*]] = arc.arrayref.to_array %[[ARG3]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[TO1:.*]] = arc.arrayref.to_array %[[ARG2]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[TO2:.*]] = arc.arrayref.to_array %[[ARG1]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
@@ -162,11 +163,65 @@ func.func @test_nested_array_create(%a: !hw.array<2xi32>, %b: !hw.array<2xi32>, 
 }
 
 // CHECK-LABEL: func.func @test_nested_array_inject
-// CHECK-SAME: (%[[ARG0:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG1:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG2:.*]]: i2, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
+// CHECK-SAME: (%[[ARG1:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG2:.*]]: i2, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
 // CHECK-NEXT: %[[TO:.*]] = arc.arrayref.to_array %[[ARG3]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[INJ:.*]] = hw.array_inject %[[ARG1]][%[[ARG2]]], %[[TO]] : !hw.array<3xarray<2xi32>>, i2
 // CHECK-NEXT: return %[[INJ]] : !hw.array<3xarray<2xi32>>
 func.func @test_nested_array_inject(%a: !hw.array<3x!hw.array<2xi32>>, %b: i2, %c: !hw.array<2xi32>) -> !hw.array<3x!hw.array<2xi32>> {
   %0 = hw.array_inject %a[%b], %c : !hw.array<3x!hw.array<2xi32>>, i2
   return %0 : !hw.array<3x!hw.array<2xi32>>
+}
+
+// The sret buffer of a call's array result is the operand at the result's
+// position among the array results (here 0), not at its result number (1):
+// the returned call result is written straight into the caller's sret
+// buffer, and the copy of the state read stays a local copy.
+// CHECK-LABEL: func.func @SretOfMixedResults
+// CHECK-SAME: ([[SRET:%.+]]: !arc.arrayref<2xi32>, [[S:%.+]]: !arc.state<!arc.arrayref<2xi32>>, [[X:%.+]]: i32)
+// CHECK-NEXT: [[R:%.+]] = arc.state_read [[S]]
+// CHECK-NEXT: [[A:%.+]] = arc.arrayref.alloc
+// CHECK-NEXT: [[C:%.+]] = arc.arrayref.copy [[A]] = [[R]]
+// CHECK-NEXT: [[CALL:%.+]]:2 = call @SretCallee([[SRET]], [[C]], [[X]])
+// CHECK-NEXT: return [[CALL]]#1
+func.func @SretCallee(%a: !hw.array<2xi32>, %x: i32) -> (i32, !hw.array<2xi32>) {
+  %k = hw.constant 0 : i1
+  %b = hw.array_inject %a[%k], %x : !hw.array<2xi32>, i1
+  return %x, %b : i32, !hw.array<2xi32>
+}
+func.func @SretOfMixedResults(%s: !arc.state<!hw.array<2xi32>>, %x: i32) -> !hw.array<2xi32> {
+  %r = arc.state_read %s : <!hw.array<2xi32>>
+  %0:2 = func.call @SretCallee(%r, %x) : (!hw.array<2xi32>, i32) -> (i32, !hw.array<2xi32>)
+  return %0#1 : !hw.array<2xi32>
+}
+
+// More results before the array result than the call has operands.
+// CHECK-LABEL: func.func @SretAfterScalars
+// CHECK-SAME: ([[SRET:%.+]]: !arc.arrayref<2xi32>)
+// CHECK-NEXT: [[CALL:%.+]]:3 = call @SretCallee3([[SRET]])
+// CHECK-NEXT: return [[CALL]]#2
+func.func @SretCallee3() -> (i32, i32, !hw.array<2xi32>) {
+  %0 = hw.constant 0 : i32
+  %1 = hw.aggregate_constant [1 : i32, 2 : i32] : !hw.array<2xi32>
+  return %0, %0, %1 : i32, i32, !hw.array<2xi32>
+}
+func.func @SretAfterScalars() -> !hw.array<2xi32> {
+  %0:3 = func.call @SretCallee3() : () -> (i32, i32, !hw.array<2xi32>)
+  return %0#2 : !hw.array<2xi32>
+}
+
+// Nested arrays stay values: only the flat array result gets an sret buffer,
+// in the function and at the call.
+// CHECK-LABEL: func.func @NestedAndFlatCallee
+// CHECK-SAME: ([[SRET:%.+]]: !arc.arrayref<2xi8>, %arg1: !hw.array<2xarray<2xi8>>, %arg2: !arc.arrayref<2xi8>)
+// CHECK-SAME: -> (!hw.array<2xarray<2xi8>>, !arc.arrayref<2xi8>)
+// CHECK-LABEL: func.func @NestedAndFlatCaller
+// CHECK-SAME: ([[SRET:%.+]]: !arc.arrayref<2xi8>, %arg1: !hw.array<2xarray<2xi8>>, %arg2: !arc.arrayref<2xi8>)
+// CHECK-NEXT: [[CALL:%.+]]:2 = call @NestedAndFlatCallee([[SRET]], %arg1, %arg2)
+// CHECK-NEXT: return [[CALL]]#1
+func.func @NestedAndFlatCallee(%n: !hw.array<2xarray<2xi8>>, %f: !hw.array<2xi8>) -> (!hw.array<2xarray<2xi8>>, !hw.array<2xi8>) {
+  return %n, %f : !hw.array<2xarray<2xi8>>, !hw.array<2xi8>
+}
+func.func @NestedAndFlatCaller(%n: !hw.array<2xarray<2xi8>>, %f: !hw.array<2xi8>) -> !hw.array<2xi8> {
+  %0:2 = func.call @NestedAndFlatCallee(%n, %f) : (!hw.array<2xarray<2xi8>>, !hw.array<2xi8>) -> (!hw.array<2xarray<2xi8>>, !hw.array<2xi8>)
+  return %0#1 : !hw.array<2xi8>
 }

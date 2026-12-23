@@ -7,6 +7,9 @@
 //===----------------------------------------------------------------------===//
 
 #include <cassert>
+#include <map>
+#include <optional>
+#include <tuple>
 #include <utility>
 
 #include "StateWriteAnalysis.h"
@@ -28,6 +31,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/MapVector.h"
 
 #define DEBUG_TYPE "arc-lower-arrays"
 
@@ -62,8 +66,7 @@ struct InPlaceInfo {
 
 namespace {
 struct LowerArraysPass : public arc::impl::LowerArraysBase<LowerArraysPass> {
-  LowerArraysPass() = default;
-  LowerArraysPass(const LowerArraysPass &pass) : LowerArraysPass() {}
+  using LowerArraysBase::LowerArraysBase;
 
   void runOnOperation() override;
   InPlaceInfo analyzeInPlace(const TypeConverter &converter);
@@ -99,11 +102,12 @@ struct ConvertFunc : public OpConversionPattern<func::FuncOp> {
              << "with array-typed values and more than one block is not "
                 "supported by the array lowering";
 
-    // Any array-typed results become parameters.
+    // Any results that become arrayrefs become parameters. (Nested arrays
+    // stay values and are returned as such.)
     Operation *ret = op.getBody().front().getTerminator();
     for (Value result : ret->getOperands()) {
-      if (isa<ArrayType>(result.getType())) {
-        Type newType = converter.convertType(result.getType());
+      Type newType = converter.convertType(result.getType());
+      if (isa<ArrayType>(result.getType()) && isa<ArrayRefType>(newType)) {
         conversion.addInputs(newType);
         newArgTypes.push_back(newType);
       }
@@ -160,12 +164,14 @@ struct ConvertCall : public OpConversionPattern<func::CallOp> {
   matchAndRewrite(func::CallOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     SmallVector<Value> newOperands;
+    // One sret buffer per result that becomes an arrayref (see ConvertFunc).
     for (Type resultType : op.getResultTypes()) {
-      auto arrayType = dyn_cast<ArrayType>(resultType);
-      if (!arrayType)
+      if (!isa<ArrayType>(resultType))
         continue;
-      auto arrayRefType = ArrayRefType::get(arrayType.getElementType(),
-                                            arrayType.getNumElements());
+      auto arrayRefType = dyn_cast<ArrayRefType>(
+          getTypeConverter()->convertType(resultType));
+      if (!arrayRefType)
+        continue;
       Value alloc =
           ArrayRefAllocOp::create(rewriter, op.getLoc(), arrayRefType, {});
       newOperands.push_back(alloc);
@@ -389,9 +395,21 @@ struct OptimizeReturnOfAlloc : public OpRewritePattern<func::ReturnOp> {
                   [&](auto inject) { return inject.getInput(); })
               .Case<ArrayRefFromArrayOp>(
                   [&](auto fromArray) { return fromArray.getInput(); })
-              .Case<func::CallOp>([&](auto call) {
-                OpResult result = cast<OpResult>(value);
-                return call.getOperand(result.getResultNumber());
+              .Case<func::CallOp>([&](auto call) -> Value {
+                // `ConvertCall` passes one sret buffer per array result, in
+                // result order, as the leading operands: the buffer of a
+                // result is the operand at its position among the array
+                // results, not at its result number.
+                unsigned resultNumber =
+                    cast<OpResult>(value).getResultNumber();
+                unsigned sretIndex = llvm::count_if(
+                    call->getResults().take_front(resultNumber),
+                    [](Value result) {
+                      return isa<ArrayRefType>(result.getType());
+                    });
+                if (sretIndex >= call->getNumOperands())
+                  return {};
+                return call->getOperand(sretIndex);
               })
               .Default([&](Operation *) { return nullptr; });
     }
@@ -471,6 +489,183 @@ using ConvertUnrealizedConversionCast =
 
 } // namespace
 
+namespace {
+/// For every bufferized `arc.state_read`, the first operation after it in its
+/// block that may write the read state (`mayWriteState`), or null if there is
+/// none. Computed with one forward pass over each block: the reads not yet
+/// overwritten are kept open, grouped by storage and byte offset, and every
+/// operation that may write closes the open reads it may alias. Each read is
+/// closed at most once, so the cost is linear in the number of operations
+/// (times the nesting depth, since an operation's nested writes are collected
+/// for each enclosing block) plus the reads closed.
+class FirstWriteAnalysis {
+public:
+  FirstWriteAnalysis(Operation *root, function_ref<bool(Type)> isTracked);
+
+  /// The first operation after `read` that may write its state, or null.
+  Operation *getFirstWrite(StateReadOp read) const {
+    return firstWrite.lookup(read);
+  }
+
+private:
+  void processBlock(Block &block);
+  void openRead(StateReadOp read);
+  /// Close every open read whose state `op` (and its nested operations) may
+  /// write, recording `op` as their first write.
+  void closeReadsWrittenBy(Operation *op);
+  void closeReadsAliasing(Value allocatable, Operation *op);
+  void closeAll(Operation *op);
+  void close(StateReadOp read, Operation *op) { firstWrite[read] = op; }
+
+  function_ref<bool(Type)> isTracked;
+  DenseMap<Operation *, Operation *> firstWrite;
+
+  /// Open reads of states at a known offset of a storage.
+  struct StorageReads {
+    /// Byte offset -> (end offset, read); several reads may share an offset.
+    std::multimap<uint64_t, std::pair<uint64_t, StateReadOp>> byOffset;
+    /// Largest state size among the reads ever opened here.
+    uint64_t maxSize = 0;
+  };
+  /// Open reads per storage, and open reads of states not at a known storage
+  /// offset (any write may alias them).
+  llvm::MapVector<Value, StorageReads> openByStorage;
+  SmallVector<StateReadOp> openUnknown;
+};
+} // namespace
+
+/// The storage and byte range of an allocatable, if known. This is exactly
+/// the information `mayAliasAllocatable` uses.
+static std::optional<std::tuple<Value, uint64_t, uint64_t>>
+getStorageRange(Value allocatable) {
+  auto get = allocatable.getDefiningOp<StorageGetOp>();
+  if (!get)
+    return std::nullopt;
+  std::optional<uint64_t> size = getAllocatableSize(allocatable.getType());
+  if (!size)
+    return std::nullopt;
+  uint64_t begin = get.getOffset();
+  return std::make_tuple(get.getStorage(), begin, begin + *size);
+}
+
+FirstWriteAnalysis::FirstWriteAnalysis(Operation *root,
+                                       function_ref<bool(Type)> isTracked)
+    : isTracked(isTracked) {
+  for (Region &region : root->getRegions())
+    for (Block &block : region)
+      processBlock(block);
+}
+
+void FirstWriteAnalysis::processBlock(Block &block) {
+  // Reads of an enclosing block stay open there; this block starts empty.
+  auto savedByStorage = std::move(openByStorage);
+  auto savedUnknown = std::move(openUnknown);
+  openByStorage.clear();
+  openUnknown.clear();
+  for (Operation &op : block) {
+    closeReadsWrittenBy(&op);
+    if (auto read = dyn_cast<StateReadOp>(op); read && isTracked(read.getType()))
+      openRead(read);
+    for (Region &region : op.getRegions())
+      for (Block &nested : region)
+        processBlock(nested);
+  }
+  // Reads still open have no write after them in this block.
+  openByStorage = std::move(savedByStorage);
+  openUnknown = std::move(savedUnknown);
+}
+
+void FirstWriteAnalysis::openRead(StateReadOp read) {
+  firstWrite[read] = nullptr;
+  auto range = getStorageRange(read.getState());
+  if (!range) {
+    openUnknown.push_back(read);
+    return;
+  }
+  auto [storage, begin, end] = *range;
+  auto &reads = openByStorage[storage];
+  reads.byOffset.insert({begin, {end, read}});
+  reads.maxSize = std::max(reads.maxSize, end - begin);
+}
+
+void FirstWriteAnalysis::closeAll(Operation *op) {
+  for (auto &[storage, reads] : openByStorage)
+    for (auto &entry : reads.byOffset)
+      close(entry.second.second, op);
+  openByStorage.clear();
+  for (StateReadOp read : openUnknown)
+    close(read, op);
+  openUnknown.clear();
+}
+
+void FirstWriteAnalysis::closeReadsAliasing(Value allocatable, Operation *op) {
+  // `mayAliasAllocatable(allocatable, state)` is false only if both are at a
+  // known offset of the same storage with disjoint byte ranges (or if `state`
+  // is `allocatable` itself, which then overlaps it, or has no bytes).
+  auto range = getStorageRange(allocatable);
+  if (!range)
+    return closeAll(op);
+  for (StateReadOp read : openUnknown)
+    close(read, op);
+  openUnknown.clear();
+  auto [storage, begin, end] = *range;
+  // Reads in other storages may alias.
+  for (auto &[otherStorage, reads] : openByStorage)
+    if (otherStorage != storage)
+      for (auto &entry : reads.byOffset)
+        close(entry.second.second, op);
+  auto it = openByStorage.find(storage);
+  if (it == openByStorage.end()) {
+    openByStorage.clear();
+    return;
+  }
+  StorageReads reads = std::move(it->second);
+  openByStorage.clear();
+  // Overlap: readBegin < end && begin < readEnd. A read overlapping the range
+  // begins after `begin - maxSize`.
+  uint64_t lowest = begin > reads.maxSize ? begin - reads.maxSize : 0;
+  for (auto entry = reads.byOffset.lower_bound(lowest),
+            last = reads.byOffset.lower_bound(end);
+       entry != last;) {
+    auto [readEnd, read] = entry->second;
+    if (begin < readEnd || read.getState() == allocatable) {
+      close(read, op);
+      entry = reads.byOffset.erase(entry);
+    } else {
+      ++entry;
+    }
+  }
+  // A read of exactly `allocatable` with no bytes is not covered above.
+  for (auto [entry, last] = reads.byOffset.equal_range(end); entry != last;) {
+    if (entry->second.second.getState() == allocatable) {
+      close(entry->second.second, op);
+      entry = reads.byOffset.erase(entry);
+    } else {
+      ++entry;
+    }
+  }
+  if (!reads.byOffset.empty())
+    openByStorage[storage] = std::move(reads);
+}
+
+void FirstWriteAnalysis::closeReadsWrittenBy(Operation *op) {
+  op->walk([&](Operation *nested) {
+    if (openByStorage.empty() && openUnknown.empty())
+      return WalkResult::interrupt();
+    switch (getStateWriteKind(nested)) {
+    case StateWriteKind::None:
+      break;
+    case StateWriteKind::Allocatable:
+      closeReadsAliasing(getWrittenAllocatable(nested), op);
+      break;
+    case StateWriteKind::Unknown:
+      closeAll(op);
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+}
+
 /// Find the array state accesses that need no copy.
 ///
 /// - `%r = arc.state_read %s; ...; %i = hw.array_inject %r[%k], %e;
@@ -487,6 +682,7 @@ InPlaceInfo LowerArraysPass::analyzeInPlace(const TypeConverter &converter) {
     return isa<ArrayType>(type) &&
            isa<ArrayRefType>(converter.convertType(type));
   };
+  FirstWriteAnalysis firstWrites(getOperation(), isBufferized);
   getOperation()->walk([&](StateWriteOp write) {
     if (!isBufferized(write.getValue().getType()))
       return;
@@ -512,8 +708,11 @@ InPlaceInfo LowerArraysPass::analyzeInPlace(const TypeConverter &converter) {
           return use.getOwner() == inject;
         }) != 1)
       return;
-    if (mayWriteStateBetween(read, inject, read.getState()))
-      return;
+    // The inject itself writes nothing, so the first write after the read is
+    // between the read and the inject iff it comes before the inject.
+    if (Operation *firstWrite = firstWrites.getFirstWrite(read))
+      if (firstWrite->isBeforeInBlock(inject))
+        return;
     info.directReads.insert(read);
     info.inPlaceInjects.insert(inject);
     info.redundantWrites.insert(write);
@@ -522,12 +721,7 @@ InPlaceInfo LowerArraysPass::analyzeInPlace(const TypeConverter &converter) {
     if (!isBufferized(read.getType()) || info.directReads.contains(read))
       return;
     Block *block = read->getBlock();
-    Operation *firstWrite = nullptr;
-    for (Operation *op = read->getNextNode(); op; op = op->getNextNode())
-      if (mayWriteState(op, read.getState())) {
-        firstWrite = op;
-        break;
-      }
+    Operation *firstWrite = firstWrites.getFirstWrite(read);
     for (OpOperand &use : read->getUses()) {
       auto get = dyn_cast<ArrayGetOp>(use.getOwner());
       if (!get || use.getOperandNumber() != 0)
@@ -596,7 +790,9 @@ void LowerArraysPass::runOnOperation() {
     return ArrayRefToArrayOp::create(b, loc, type, values.front());
   });
 
-  InPlaceInfo info = analyzeInPlace(converter);
+  InPlaceInfo info;
+  if (inPlace)
+    info = analyzeInPlace(converter);
 
   patterns.add<ConvertFunc, ConvertReturn, ConvertCall,
                ConvertAggregateConstant, ConvertArrayGet, ConvertArraySlice,

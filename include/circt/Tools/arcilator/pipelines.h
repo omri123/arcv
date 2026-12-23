@@ -132,8 +132,8 @@ struct ArcToLLVMOptions : mlir::PassPipelineOptions<ArcToLLVMOptions> {
       llvm::cl::init(true)};
   Option<bool> inPlaceArrayWrites{
       *this, "inplace-array-writes",
-      llvm::cl::desc("Update array states element by element (needs "
-                     "bufferize-arrays)"),
+      llvm::cl::desc("Update array states element by element and access "
+                     "them in place (needs bufferize-arrays)"),
       llvm::cl::init(true)};
 };
 void populateArcToLLVMPipeline(mlir::OpPassManager &pm,

@@ -138,7 +138,9 @@ void circt::populateArcStateAllocationPipeline(
     pm.nest<arc::ModelOp>().addPass(arc::createAllocateState(allocStateOpts));
   }
   pm.addPass(arc::createExtractModelFunctions());
-  if (options.splitFuncsThreshold.getNumOccurrences()) {
+  // `hasValue` and not `getNumOccurrences`: the option is also set in code
+  // (arcilator's command line), which does not count as an occurrence.
+  if (options.splitFuncsThreshold.hasValue()) {
     pm.addPass(arc::createSplitFuncs({options.splitFuncsThreshold}));
   }
   pm.addPass(createCSEPass());
@@ -161,7 +163,9 @@ void circt::populateArcToLLVMPipeline(OpPassManager &pm,
   if (options.bufferizeArrays) {
     if (options.inPlaceArrayWrites)
       pm.addPass(createInPlaceArrayWrites());
-    pm.addPass(createLowerArrays());
+    LowerArraysOptions lowerArraysOpts;
+    lowerArraysOpts.inPlace = options.inPlaceArrayWrites;
+    pm.addPass(createLowerArrays(lowerArraysOpts));
   }
   pm.addPass(createInferContext());
   pm.addPass(createLowerArcToLLVMPass());

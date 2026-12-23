@@ -18,8 +18,7 @@ using namespace mlir;
 using namespace circt;
 using namespace arc;
 
-/// The byte size of an allocatable, if known.
-static std::optional<uint64_t> getAllocatableSize(Type type) {
+std::optional<uint64_t> arc::getAllocatableSize(Type type) {
   if (auto stateType = dyn_cast<StateType>(type))
     return stateType.getByteWidth();
   if (auto memType = dyn_cast<MemoryType>(type))
@@ -46,14 +45,13 @@ static bool isStorageLike(Type type) {
   return isa<StateType, MemoryType, StorageType, LLVM::LLVMPointerType>(type);
 }
 
-/// Whether `op` itself (not its regions) may write `state`.
-static bool mayWriteStateLocal(Operation *op, Value state) {
-  if (auto write = dyn_cast<StateWriteOp>(op))
-    return mayAliasAllocatable(write.getState(), state);
-  if (auto write = dyn_cast<MemoryWriteOp>(op))
-    return mayAliasAllocatable(write.getMemory(), state);
+StateWriteKind arc::getStateWriteKind(Operation *op) {
+  if (isa<StateWriteOp, MemoryWriteOp>(op))
+    return StateWriteKind::Allocatable;
   if (isa<CallOpInterface>(op))
-    return llvm::any_of(op->getOperandTypes(), isStorageLike);
+    return llvm::any_of(op->getOperandTypes(), isStorageLike)
+               ? StateWriteKind::Unknown
+               : StateWriteKind::None;
   if (auto effects = dyn_cast<MemoryEffectOpInterface>(op)) {
     SmallVector<MemoryEffects::EffectInstance> list;
     effects.getEffects(list);
@@ -64,14 +62,33 @@ static bool mayWriteStateLocal(Operation *op, Value state) {
       if (Value target = effect.getValue())
         if (!isStorageLike(target.getType()))
           continue;
-      return true;
+      return StateWriteKind::Unknown;
     }
-    return false;
+    return StateWriteKind::None;
   }
   if (op->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
-    return false; // nested operations are visited separately
+    return StateWriteKind::None; // nested operations are visited separately
   // Unknown operation: assume it writes.
-  return true;
+  return StateWriteKind::Unknown;
+}
+
+Value arc::getWrittenAllocatable(Operation *op) {
+  if (auto write = dyn_cast<StateWriteOp>(op))
+    return write.getState();
+  return cast<MemoryWriteOp>(op).getMemory();
+}
+
+/// Whether `op` itself (not its regions) may write `state`.
+static bool mayWriteStateLocal(Operation *op, Value state) {
+  switch (getStateWriteKind(op)) {
+  case StateWriteKind::None:
+    return false;
+  case StateWriteKind::Allocatable:
+    return mayAliasAllocatable(getWrittenAllocatable(op), state);
+  case StateWriteKind::Unknown:
+    return true;
+  }
+  llvm_unreachable("unknown StateWriteKind");
 }
 
 bool arc::mayWriteState(Operation *op, Value state) {

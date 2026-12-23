@@ -157,6 +157,9 @@ LogicalResult SplitFuncsPass::lowerFunc(FuncOp funcOp) {
     auto newFunc =
         FuncOp::create(opBuilder, funcOp->getLoc(), funcName,
                        opBuilder.getFunctionType(argTypes, outTypes));
+    // The pieces are only called from the split function: make them private,
+    // so `arc-infer-context` can thread a context argument into them.
+    newFunc.setPrivate();
     ++numFuncsCreated;
     symbolTable->insert(newFunc);
     auto *funcBlock = newFunc.addEntryBlock();

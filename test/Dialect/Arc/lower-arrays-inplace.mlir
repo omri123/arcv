@@ -1,4 +1,19 @@
 // RUN: circt-opt %s --arc-lower-arrays | FileCheck %s
+// RUN: circt-opt %s --arc-lower-arrays=in-place=false | FileCheck %s --check-prefix=OFF
+
+// With `in-place=false` every state read is copied and every inject copies.
+// OFF-LABEL: func.func @Triple
+// OFF-NEXT: arc.state_read
+// OFF-NEXT: arc.arrayref.alloc
+// OFF-NEXT: arc.arrayref.copy
+// OFF: arc.arrayref.alloc
+// OFF-NEXT: arc.arrayref.copy
+// OFF-NEXT: arc.arrayref.inject
+// OFF-NEXT: arc.state_write
+// OFF-LABEL: func.func @DirectRead
+// OFF-NEXT: arc.state_read
+// OFF-NEXT: arc.arrayref.alloc
+// OFF-NEXT: arc.arrayref.copy
 
 // A read-inject-write triple becomes one in-place inject into the state.
 // CHECK-LABEL: func.func @Triple
@@ -132,4 +147,73 @@ func.func @GetAfterInject(%s: !arc.state<!hw.array<4xi8>>, %wa: i2, %d: i8) -> i
   arc.state_write %s = %0 : <!hw.array<4xi8>>
   %old = hw.array_get %r[%wa] : !hw.array<4xi8>, i2
   return %old : i8
+}
+
+// States at known offsets of one storage. A write to a disjoint byte range
+// leaves the read direct; a write to an overlapping range, a write to a state
+// of another storage, a memory write over the range and an unknown write each
+// end it.
+// CHECK-LABEL: func.func @StorageRanges
+// CHECK-NEXT: [[A:%.+]] = arc.storage.get %arg0[0]
+// CHECK-NEXT: [[B:%.+]] = arc.storage.get %arg0[16]
+// CHECK-NEXT: [[C:%.+]] = arc.storage.get %arg0[12]
+// CHECK-NEXT: [[O:%.+]] = arc.storage.get %arg1[0]
+// CHECK-NEXT: arc.storage.get %arg0[32]
+// CHECK-NEXT: [[M:%.+]] = arc.storage.get %arg0[32]
+// CHECK-NEXT: [[RD:%.+]] = arc.state_read [[A]]
+// CHECK-NEXT: arc.state_write [[B]]
+// CHECK-NEXT: arith.index_castui
+// CHECK-NEXT: arc.arrayref.get [[RD]]
+// CHECK-NEXT: [[RO:%.+]] = arc.state_read [[A]]
+// CHECK-NEXT: arc.arrayref.alloc
+// CHECK-NEXT: [[CO:%.+]] = arc.arrayref.copy {{.*}} = [[RO]]
+// CHECK-NEXT: arc.state_write [[C]]
+// CHECK-NEXT: arith.index_castui
+// CHECK-NEXT: arc.arrayref.get [[CO]]
+// CHECK-NEXT: [[RS:%.+]] = arc.state_read [[A]]
+// CHECK-NEXT: arc.arrayref.alloc
+// CHECK-NEXT: [[CS:%.+]] = arc.arrayref.copy {{.*}} = [[RS]]
+// CHECK-NEXT: arc.state_write [[O]]
+// CHECK-NEXT: arith.index_castui
+// CHECK-NEXT: arc.arrayref.get [[CS]]
+// CHECK-NEXT: [[RM:%.+]] = arc.state_read [[M]]
+// CHECK-NEXT: arc.arrayref.alloc
+// CHECK-NEXT: [[CM:%.+]] = arc.arrayref.copy {{.*}} = [[RM]]
+// CHECK-NEXT: arc.memory_write
+// CHECK-NEXT: arith.index_castui
+// CHECK-NEXT: arc.arrayref.get [[CM]]
+// CHECK-NEXT: [[RU:%.+]] = arc.state_read [[B]]
+// CHECK-NEXT: arc.arrayref.alloc
+// CHECK-NEXT: [[CU:%.+]] = arc.arrayref.copy {{.*}} = [[RU]]
+// CHECK-NEXT: arc.state_write %arg2
+// CHECK-NEXT: arith.index_castui
+// CHECK-NEXT: arc.arrayref.get [[CU]]
+func.func @StorageRanges(%st: !arc.storage, %other: !arc.storage, %x: !arc.state<i32>, %i: i2, %v: i32, %y: !hw.array<4xi32>) -> (i32, i32, i32, i32, i32) {
+  %a = arc.storage.get %st[0] : !arc.storage -> !arc.state<!hw.array<4xi32>>
+  %b = arc.storage.get %st[16] : !arc.storage -> !arc.state<!hw.array<4xi32>>
+  %cs = arc.storage.get %st[12] : !arc.storage -> !arc.state<i32>
+  %o = arc.storage.get %other[0] : !arc.storage -> !arc.state<i32>
+  %m = arc.storage.get %st[32] : !arc.storage -> !arc.memory<4 x i32, i2>
+  %ma = arc.storage.get %st[32] : !arc.storage -> !arc.state<!hw.array<4xi32>>
+  // Disjoint: [16, 32) does not overlap [0, 16).
+  %r0 = arc.state_read %a : <!hw.array<4xi32>>
+  arc.state_write %b = %y : <!hw.array<4xi32>>
+  %g0 = hw.array_get %r0[%i] : !hw.array<4xi32>, i2
+  // Overlapping: [12, 16).
+  %r1 = arc.state_read %a : <!hw.array<4xi32>>
+  arc.state_write %cs = %v : <i32>
+  %g1 = hw.array_get %r1[%i] : !hw.array<4xi32>, i2
+  // Another storage may alias.
+  %r2 = arc.state_read %a : <!hw.array<4xi32>>
+  arc.state_write %o = %v : <i32>
+  %g2 = hw.array_get %r2[%i] : !hw.array<4xi32>, i2
+  // A memory over the same bytes (the state is read at the memory's offset).
+  %r3 = arc.state_read %ma : <!hw.array<4xi32>>
+  arc.memory_write %m[%i], %v : <4 x i32, i2>
+  %g3 = hw.array_get %r3[%i] : !hw.array<4xi32>, i2
+  // A state not at a known offset may alias anything.
+  %r4 = arc.state_read %b : <!hw.array<4xi32>>
+  arc.state_write %x = %v : <i32>
+  %g4 = hw.array_get %r4[%i] : !hw.array<4xi32>, i2
+  return %g0, %g1, %g2, %g3, %g4 : i32, i32, i32, i32, i32
 }

@@ -271,6 +271,11 @@ def InPlaceArrayWrites : Pass<"arc-inplace-array-writes", "mlir::ModuleOp"> {
 def LowerArrays : Pass<"arc-lower-arrays", "mlir::ModuleOp"> {
   let summary = "Lower arrays to use bufferized arrayrefs";
   let dependentDialects = ["arc::ArcDialect"];
+  let options = [
+    Option<"inPlace", "in-place", "bool", "true",
+      "Access array states in place where nothing can write them in between "
+      "(otherwise every state read is copied and every inject copies)">
+  ];
 }
 
 def GenerateDriver : Pass<"arc-generate-driver", "mlir::ModuleOp"> {
