@@ -29,7 +29,7 @@ hw.module @FailureInProcess(in %c: i1) {
   // CHECK-NEXT: arc.terminate [[CTX]], false
   // CHECK-NEXT: cf.cond_br [[FIRST]], ^[[HALT:.+]], ^[[REST:.+]]
   // CHECK-NEXT: ^[[HALT]]:
-  // CHECK-NEXT: ub.unreachable
+  // CHECK-NEXT: ub.unreachable {arc.failure_stop}
   // CHECK-NEXT: ^[[REST]]:
   // CHECK-NEXT: sim.proc.print
   // CHECK-NEXT: [[CTX2:%.+]] = arc.inferred_context

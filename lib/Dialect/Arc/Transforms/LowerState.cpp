@@ -1103,7 +1103,8 @@ unsigned ModuleLowering::getWakeRank(CoroutineInstanceOp op) {
 /// resumes it again in the same evaluation if those values changed. That is
 /// only equivalent if the coroutine has the shape of a trigger block, checked
 /// here as well: a single yield with no wakeup time, reached from the entry
-/// block without side effects. The values before time zero are the static
+/// block without side effects, and no other suspension than a halt marked
+/// `arc.failure_stop` (after a `$fatal`/`$stop`, which ends the simulation). The values before time zero are the static
 /// values computed in the Initial phase: signal initializers, initial values
 /// of states, zero for coroutine results. A sensitive argument that is not
 /// such a variable (a module input, which the caller sets after the initial
@@ -1131,7 +1132,12 @@ bool ModuleLowering::isStaticTrigger(CoroutineInstanceOp op) {
       if (yieldOp)
         otherSuspension = true;
       yieldOp = y;
-    } else if (isa<CoroutineReturnOp, CoroutineHaltOp>(nested)) {
+    } else if (isa<CoroutineReturnOp>(nested) ||
+               (isa<CoroutineHaltOp>(nested) &&
+                !nested->hasAttr("arc.failure_stop"))) {
+      // A halt marked `arc.failure_stop` is only reached after a `$fatal` or
+      // `$stop` has ended the simulation (see LowerContextOps); no process
+      // runs after it, so it does not change the block's scheduling.
       otherSuspension = true;
     }
   });

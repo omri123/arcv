@@ -681,7 +681,7 @@ hw.module @StaticTrigger(in %a: i8) {
 // CHECK-DAG:   [[Z1:%.+]] = hw.constant false
 // CHECK-DAG:   [[MASK:%.+]] = hw.constant false
 // CHECK-DAG:   [[NEVER:%.+]] = hw.constant -1 : i64
-// CHECK:   arc.coroutine.halt [[Z32]], [[Z1]], [[MASK]], [[NEVER]] : i32, i1, i1, i64
+// CHECK:   arc.coroutine.halt [[Z32]], [[Z1]], [[MASK]], [[NEVER]] : i32, i1, i1, i64 {arc.failure_stop}
 // CHECK-NOT: ub.unreachable
 hw.module @Unreachable(in %clk: i1) {
   %c1_i32 = hw.constant 1 : i32
@@ -695,7 +695,7 @@ hw.module @Unreachable(in %clk: i1) {
   ^bb3:
     %ctx = arc.inferred_context
     arc.terminate %ctx, false
-    ub.unreachable
+    ub.unreachable {arc.failure_stop}
   }
   hw.output
 }

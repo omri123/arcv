@@ -11,6 +11,11 @@
 // RUN: circt-verilog %s --top=waitafter | arcilator --run --jit-entry=waitafter_main | FileCheck --check-prefix=WAIT --match-full-lines %s
 // RUN: circt-verilog %s --top=foreach2d | arcilator --run --jit-entry=foreach2d_main | FileCheck --check-prefix=FE --match-full-lines %s
 // RUN: circt-verilog %s --top=funcloop | arcilator --run --jit-entry=funcloop_main | FileCheck --check-prefix=FN --match-full-lines %s
+// RUN: circt-verilog %s --top=blockfatal | not arcilator --run --jit-entry=blockfatal_main 2> %t.bf.err | FileCheck --check-prefix=BF --match-full-lines %s
+// RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.bf.err
+// RUN: circt-verilog %s --top=posfatal | not arcilator --run --jit-entry=posfatal_main 2> %t.pf.err | FileCheck --check-prefix=PF --match-full-lines %s
+// RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.pf.err
+// RUN: circt-verilog %s --top=finishblockfatal | arcilator --run --jit-entry=finishblockfatal_main | FileCheck --check-prefix=FBF --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -171,3 +176,48 @@ endmodule
 // FN-NEXT: i=1
 // FN-NEXT: i=2
 // FN-NEXT: after loop
+
+// A `$fatal` in an `always @(...)` block: the block still sees the change made
+// at time zero.
+module blockfatal;
+  int a = 0;
+  always @(a) begin
+    $display("blk a=%0d", a);
+    if (a == 1) $fatal(1, "F");
+    $display("not printed a=%0d", a);
+  end
+  initial begin a = 1; #1 a = 2; end
+  final $display("not printed");
+endmodule
+
+// BF:      blk a=1
+// BF-NEXT: Fatal: F
+// BF-NOT:  not printed
+
+module posfatal;
+  bit k = 0;
+  always @(posedge k) begin $display("pos t=%0d", $time); $fatal(1, "F"); $display("not printed"); end
+  initial begin k = 1; #1 k = 0; #1 k = 1; end
+  final $display("not printed");
+endmodule
+
+// PF:      pos t=0
+// PF-NEXT: Fatal: F
+// PF-NOT:  not printed
+
+// After a `$finish`, the block still runs, and its `$fatal` is ignored.
+module finishblockfatal;
+  int a = 0;
+  initial begin #3 a = 1; $finish; end
+  always @(a) begin
+    $display("blk a=%0d", a);
+    if (a == 1) $fatal(1, "F");
+    $display("blk after a=%0d", a);
+  end
+  final $display("final");
+endmodule
+
+// FBF:      blk a=1
+// FBF-NEXT: Fatal: F
+// FBF-NEXT: blk after a=1
+// FBF-NEXT: final

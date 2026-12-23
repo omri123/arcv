@@ -2139,3 +2139,51 @@ hw.module @StaticTriggerReaderOfCycle() {
   llhd.assign %gk, %1#0 if %1#1 : i1
   arc.coroutine.instance @TriggerBlockI1(%0) sensitive [true] {seq.static_trigger} : (i1) -> ()
 }
+
+// A static trigger block with a `$fatal` keeps the static lowering: the halt
+// after the failure (marked `arc.failure_stop` by arc-lower-context-ops) is
+// only reached once the simulation has ended. Any other halt does not.
+
+arc.coroutine.define @FatalTriggerBlock(%arg0: i8) -> (i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  %false = hw.constant false
+  %c1 = hw.constant 1 : i8
+  cf.br ^bb1(%arg0 : i8)
+^bb1(%0: i8):
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb2(%0 : i8)
+^bb2(%1: i8, %2: i8):
+  %bad = comb.icmp eq %1, %c1 : i8
+  cf.cond_br %bad, ^bb3, ^bb1(%1 : i8)
+^bb3:
+  arc.coroutine.halt %false, %never : i1, i64 {arc.failure_stop}
+}
+arc.coroutine.define @HaltTriggerBlock(%arg0: i8) -> (i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  %false = hw.constant false
+  %c1 = hw.constant 1 : i8
+  cf.br ^bb1(%arg0 : i8)
+^bb1(%0: i8):
+  arc.coroutine.yield (%true, %never : i1, i64), ^bb2(%0 : i8)
+^bb2(%1: i8, %2: i8):
+  %done = comb.icmp eq %1, %c1 : i8
+  cf.cond_br %done, ^bb3, ^bb1(%1 : i8)
+^bb3:
+  arc.coroutine.halt %false, %never : i1, i64
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerWithFailureStop
+// CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @FatalTriggerBlock
+// CHECK: arc.coroutine.call @FatalTriggerBlock
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @HaltTriggerBlock
+// CHECK-NOT: arc.coroutine.call @HaltTriggerBlock
+hw.module @StaticTriggerWithFailureStop() {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @FatalTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  arc.coroutine.instance @HaltTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+}

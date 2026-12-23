@@ -96,7 +96,11 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
   auto *block = terminate->getBlock();
   auto *rest = rewriter.splitBlock(block, std::next(terminate->getIterator()));
   auto *stop = rewriter.createBlock(rest);
-  ub::UnreachableOp::create(rewriter, loc);
+  // Mark the stop: the halt it becomes is only reached after a failure, which
+  // ends the simulation, so it does not change how the process is scheduled
+  // (see `isStaticTrigger` in LowerState).
+  auto stopOp = ub::UnreachableOp::create(rewriter, loc);
+  stopOp->setAttr("arc.failure_stop", rewriter.getUnitAttr());
   rewriter.setInsertionPointToEnd(block);
   cf::CondBranchOp::create(rewriter, loc, first, stop, rest);
   return success();

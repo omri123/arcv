@@ -537,7 +537,10 @@ LogicalResult ProcessLowering::rewriteTerminators() {
       auto never = hw::ConstantOp::create(builder, loc, APInt::getAllOnes(64));
       yieldOperands.push_back(mask);
       yieldOperands.push_back(never);
-      CoroutineHaltOp::create(builder, loc, yieldOperands);
+      auto haltOp = CoroutineHaltOp::create(builder, loc, yieldOperands);
+      // Keep the mark of a stop after a failure (see LowerContextOps).
+      if (term->hasAttr("arc.failure_stop"))
+        haltOp->setAttr("arc.failure_stop", builder.getUnitAttr());
       term->erase();
       continue;
     }
