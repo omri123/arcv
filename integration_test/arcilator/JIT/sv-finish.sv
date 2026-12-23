@@ -9,6 +9,8 @@
 // RUN: FileCheck --check-prefix=ERR --match-full-lines %s < %t.step.err
 // RUN: circt-verilog %s --top=finishfatal | arcilator --run --jit-entry=finishfatal_main | FileCheck --check-prefix=FF --match-full-lines %s
 // RUN: circt-verilog %s --top=waitafter | arcilator --run --jit-entry=waitafter_main | FileCheck --check-prefix=WAIT --match-full-lines %s
+// RUN: circt-verilog %s --top=foreach2d | arcilator --run --jit-entry=foreach2d_main | FileCheck --check-prefix=FE --match-full-lines %s
+// RUN: circt-verilog %s --top=funcloop | arcilator --run --jit-entry=funcloop_main | FileCheck --check-prefix=FN --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -136,3 +138,36 @@ endmodule
 
 // WAIT:     final s=1
 // WAIT-NOT: not printed
+
+module foreach2d;
+  int a[2][3];
+  initial begin
+    foreach (a[i, j]) begin
+      $display("%0d%0d", i, j);
+      if (i == 0 && j == 1) $finish;
+    end
+    $display("out");
+  end
+endmodule
+
+// FE:      00
+// FE-NEXT: 01
+// FE-NEXT: out
+
+module funcloop;
+  function automatic void check(int i);
+    if (i == 1) $finish;
+  endfunction
+  initial begin
+    for (int i = 0; i < 3; i++) begin
+      check(i);
+      $display("i=%0d", i);
+    end
+    $display("after loop");
+  end
+endmodule
+
+// FN:      i=0
+// FN-NEXT: i=1
+// FN-NEXT: i=2
+// FN-NEXT: after loop

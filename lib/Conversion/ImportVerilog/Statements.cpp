@@ -153,7 +153,7 @@ struct StmtVisitor {
   }
 
   LogicalResult recursiveForeach(const slang::ast::ForeachLoopStatement &stmt,
-                                 uint32_t level) {
+                                 uint32_t level, Block *outerExit = nullptr) {
     // find current dimension we are operating on.
     const auto &loopDim = stmt.loopDims[level];
     auto &exitBlock = createBlock();
@@ -162,7 +162,9 @@ struct StmtVisitor {
     auto &checkBlock = createBlock();
 
     // Push the blocks onto the loop stack such that we can continue and break.
-    context.loopStack.push_back({&stepBlock, &exitBlock});
+    // A `$finish` leaves all dimensions of the `foreach`.
+    context.loopStack.push_back(
+        {&stepBlock, &exitBlock, outerExit ? outerExit : &exitBlock});
     llvm::scope_exit done([&] { context.loopStack.pop_back(); });
 
     // Get the loop variable's type
@@ -219,7 +221,8 @@ struct StmtVisitor {
     for (uint32_t nextLevel = level + 1; nextLevel < stmt.loopDims.size();
          nextLevel++) {
       if (stmt.loopDims[nextLevel].loopVar) {
-        if (failed(recursiveForeach(stmt, nextLevel)))
+        if (failed(recursiveForeach(stmt, nextLevel,
+                                    outerExit ? outerExit : &exitBlock)))
           return failure();
         hasNext = true;
         break;
@@ -1420,11 +1423,14 @@ struct StmtVisitor {
       moore::FinishBIOp::create(builder, loc, 0);
       // Inside a `fork` the enclosing loop is not left (Verilator ends the
       // fork branch instead).
-      if (!context.loopStack.empty() &&
-          context.loopStack.back().breakBlock->getParent() ==
-              builder.getInsertionBlock()->getParent()) {
-        cf::BranchOp::create(builder, loc, context.loopStack.back().breakBlock);
-        setTerminated();
+      if (!context.loopStack.empty()) {
+        auto &frame = context.loopStack.back();
+        auto *target =
+            frame.finishBlock ? frame.finishBlock : frame.breakBlock;
+        if (target->getParent() == builder.getInsertionBlock()->getParent()) {
+          cf::BranchOp::create(builder, loc, target);
+          setTerminated();
+        }
       }
       return true;
     }

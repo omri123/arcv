@@ -151,6 +151,10 @@ struct LoopFrame {
   Block *continueBlock;
   /// The block to jump to from a `break` statement.
   Block *breakBlock;
+  /// The block a `$finish` jumps to: the exit of the whole loop statement,
+  /// which for a multi-dimensional `foreach` is the exit of its outermost
+  /// dimension (as in Verilator). Null means `breakBlock`.
+  Block *finishBlock = nullptr;
 };
 
 /// Hierarchical path information.

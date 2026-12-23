@@ -52,6 +52,17 @@ function void SimulationControlBuiltins(bit x);
   $exit;
 endfunction
 
+// A `$finish` in a multi-dimensional `foreach` leaves all of its dimensions.
+// CHECK-LABEL: func.func private @ForeachFinish(
+// CHECK: cf.cond_br {{%.+}}, ^{{.+}}, ^[[OUTER:bb[0-9]+]]
+// CHECK: cf.cond_br {{%.+}}, ^{{.+}}, ^[[INNER:bb[0-9]+]]
+// CHECK: moore.builtin.finish 0
+// CHECK-NEXT: cf.br ^[[OUTER]]
+function void ForeachFinish();
+  int a[2][3];
+  foreach (a[i, j]) if (i == 0 && j == 1) $finish(0);
+endfunction
+
 // IEEE 1800-2017 § 20.10 "Severity tasks"
 // IEEE 1800-2017 § 21.2 "Display system tasks"
 // CHECK-LABEL: func.func private @DisplayAndSeverityBuiltins(
