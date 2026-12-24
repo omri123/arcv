@@ -1,5 +1,6 @@
 // RUN: circt-verilog %s --top=waits | arcilator --run --jit-entry=waits_main | FileCheck --check-prefix=WAITS --match-full-lines %s
 // RUN: circt-verilog %s --top=twowait | arcilator --run --jit-entry=twowait_main | FileCheck --check-prefix=TWOWAIT --match-full-lines %s
+// RUN: circt-verilog %s --top=partial | arcilator --run --jit-entry=partial_main | FileCheck --check-prefix=PARTIAL --match-full-lines %s
 // RUN: circt-verilog %s --top=comb | arcilator --run --jit-entry=comb_main | FileCheck --check-prefix=COMB --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
@@ -52,3 +53,18 @@ endmodule
 // COMB-NEXT: y=22 z=a0
 // COMB-NEXT: y=23 z=a1
 // COMB-NEXT: y=24 z=a0
+
+// Combinational locals without an initializer written only in part.
+module partial;
+  bit clk = 0; bit [7:0] x = 0; bit [7:0] y, z;
+  initial repeat (4) begin #5 clk = 1; #5 clk = 0; end
+  always_ff @(posedge clk) x <= x + 3;
+  always_comb begin bit [7:0] k; k[0] = x[0]; y = k; end
+  always @* begin bit [7:0] j; j[1] = x[0]; z = j; end
+  always @(negedge clk) $display("y=%h z=%h", y, z);
+endmodule
+
+// PARTIAL:      y=01 z=02
+// PARTIAL-NEXT: y=00 z=00
+// PARTIAL-NEXT: y=01 z=02
+// PARTIAL-NEXT: y=00 z=00

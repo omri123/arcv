@@ -1156,9 +1156,13 @@ struct ModuleVisitor : public BaseVisitor {
     // not suspend after its leading event control (see
     // `declareStaticLocal`).
     auto prevHoist = context.hoistStaticLocals;
+    auto *prevBody = context.staticLocalProcedureBody;
     context.hoistStaticLocals = !procedureSuspendsInBody(procNode);
-    llvm::scope_exit hoistGuard(
-        [&] { context.hoistStaticLocals = prevHoist; });
+    context.staticLocalProcedureBody = &procNode.getBody();
+    llvm::scope_exit hoistGuard([&] {
+      context.hoistStaticLocals = prevHoist;
+      context.staticLocalProcedureBody = prevBody;
+    });
 
     // Detect `always @(*) <stmt>` and convert to `always_comb <stmt>` if
     // requested by the user.
@@ -4945,4 +4949,152 @@ Context::getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt) {
   if (it == numbers.end())
     return {};
   return "unnamedblk1_" + std::to_string(it->second);
+}
+
+//===----------------------------------------------------------------------===//
+// Uses of procedure locals
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// Walks a procedure body in source order and records how a local is first
+/// used: whether it is read before any write, read (or written in part, which
+/// keeps the other parts) before a write of the whole variable that every path
+/// takes, and whether it is ever written in part.
+struct LocalUseFinder
+    : public slang::ast::ASTVisitor<LocalUseFinder,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  const slang::ast::ValueSymbol &var;
+  Context::LocalUses uses;
+  unsigned depth = 0;
+  bool seenWrite = false;
+  bool seenDefiniteWrite = false;
+
+  explicit LocalUseFinder(const slang::ast::ValueSymbol &var) : var(var) {}
+
+  void noteRead() {
+    if (!seenWrite)
+      uses.readBeforeAnyWrite = true;
+    if (!seenDefiniteWrite)
+      uses.carriesOver = true;
+  }
+  void notePartialWrite() {
+    noteRead(); // the parts that are not written keep their value
+    uses.partialWrite = true;
+    seenWrite = true;
+  }
+  void noteFullWrite() {
+    seenWrite = true;
+    if (depth == 0)
+      seenDefiniteWrite = true;
+    else
+      uses.conditionalWrite = true;
+  }
+
+  /// The variable a selection of an lvalue is rooted in, if it is `var`.
+  bool isRootedInVar(const slang::ast::Expression &expr) {
+    const slang::ast::Expression *e = &expr;
+    while (true) {
+      if (auto *sel = e->as_if<slang::ast::ElementSelectExpression>())
+        e = &sel->value();
+      else if (auto *sel = e->as_if<slang::ast::RangeSelectExpression>())
+        e = &sel->value();
+      else if (auto *mem = e->as_if<slang::ast::MemberAccessExpression>())
+        e = &mem->value();
+      else
+        break;
+    }
+    auto *named = e->as_if<slang::ast::NamedValueExpression>();
+    return named && &named->symbol == &var;
+  }
+
+  void handle(const slang::ast::NamedValueExpression &expr) {
+    if (&expr.symbol == &var)
+      noteRead();
+  }
+
+  void handle(const slang::ast::AssignmentExpression &expr) {
+    expr.right().visit(*this);
+    auto &lhs = expr.left();
+    if (auto *named = lhs.as_if<slang::ast::NamedValueExpression>();
+        named && &named->symbol == &var) {
+      if (expr.isCompound())
+        noteRead();
+      noteFullWrite();
+      return;
+    }
+    // A write of a part (`k[0] = x`, `p.b = x`, `{k, j} = x`).
+    bool partial = isRootedInVar(lhs);
+    if (auto *concat = lhs.as_if<slang::ast::ConcatenationExpression>())
+      for (auto *operand : concat->operands())
+        partial |= isRootedInVar(*operand);
+    if (partial) {
+      notePartialWrite();
+      return;
+    }
+    lhs.visit(*this);
+  }
+
+  void handle(const slang::ast::ConditionalStatement &stmt) {
+    for (auto &cond : stmt.conditions)
+      cond.expr->visit(*this);
+    ++depth;
+    stmt.ifTrue.visit(*this);
+    if (stmt.ifFalse)
+      stmt.ifFalse->visit(*this);
+    --depth;
+  }
+  void handle(const slang::ast::CaseStatement &stmt) {
+    stmt.expr.visit(*this);
+    ++depth;
+    for (auto &item : stmt.items) {
+      for (auto *e : item.expressions)
+        e->visit(*this);
+      item.stmt->visit(*this);
+    }
+    if (stmt.defaultCase)
+      stmt.defaultCase->visit(*this);
+    --depth;
+  }
+  template <typename T>
+  void visitLoop(const T &stmt) {
+    ++depth;
+    visitDefault(stmt);
+    --depth;
+  }
+  void handle(const slang::ast::ForLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::WhileLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::DoWhileLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::ForeachLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::RepeatLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::ForeverLoopStatement &stmt) { visitLoop(stmt); }
+  void handle(const slang::ast::ConditionalExpression &expr) {
+    for (auto &cond : expr.conditions)
+      cond.expr->visit(*this);
+    ++depth;
+    expr.left().visit(*this);
+    expr.right().visit(*this);
+    --depth;
+  }
+  void handle(const slang::ast::BinaryExpression &expr) {
+    expr.left().visit(*this);
+    bool shortCircuit =
+        expr.op == slang::ast::BinaryOperator::LogicalAnd ||
+        expr.op == slang::ast::BinaryOperator::LogicalOr ||
+        expr.op == slang::ast::BinaryOperator::LogicalImplication;
+    if (shortCircuit)
+      ++depth;
+    expr.right().visit(*this);
+    if (shortCircuit)
+      --depth;
+  }
+};
+} // namespace
+
+Context::LocalUses
+Context::getLocalUses(const slang::ast::ValueSymbol &var,
+                      const slang::ast::Statement &body) {
+  LocalUseFinder finder(var);
+  body.visit(finder);
+  return finder.uses;
 }

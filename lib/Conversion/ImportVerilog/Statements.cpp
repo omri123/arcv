@@ -446,14 +446,31 @@ struct StmtVisitor {
     const auto *init = var.getInitializer();
     if (init && context.evaluateConstant(*init).bad())
       return {};
-    // A local of a combinational procedure with an initializer is left in the
-    // procedure and initialized on every activation, as before. Verilator runs
-    // the initializer once, which only differs where the procedure reads a
-    // part of the local that it wrote in an earlier activation but not in this
-    // one (a latch). In the module, a local the procedure writes only in part
-    // (`p.b = x; y = p;`) would be a combinational loop through the signal.
-    if (init && (procOp.getKind() == moore::ProcedureKind::AlwaysComb ||
-                 procOp.getKind() == moore::ProcedureKind::AlwaysLatch))
+    // Only a local whose value can carry over from one activation to the
+    // next needs to exist once; the others are left in the procedure, as
+    // before. Whether it can carry over is decided from the uses in source
+    // order (`getLocalUses`):
+    // - in a clocked or event-controlled procedure, a local that is read, or
+    //   written in part, before a write of the whole local on every path
+    //   (`cnt = cnt + 1;`, `k[0] = x; q <= k;`, `if (c) t = x; q <= t;`);
+    // - in a combinational procedure (`always_comb`, `always_latch`,
+    //   `always @*`), only a local without an initializer whose first use
+    //   reads all of it and that is only ever written as a whole on every
+    //   path (`y = last; last = x;`). A local that is written in part or only
+    //   conditionally would be a combinational loop through its signal in the
+    //   module; left in the
+    //   procedure, it starts from its default (or initial) value in every
+    //   activation, as at base. Verilator keeps its value instead, which only
+    //   differs where the procedure reads a part it did not write in this
+    //   activation but did in an earlier one (a latch).
+    if (!context.staticLocalProcedureBody)
+      return {};
+    auto uses = context.getLocalUses(var, *context.staticLocalProcedureBody);
+    bool comb = procOp.getKind() == moore::ProcedureKind::AlwaysComb ||
+                procOp.getKind() == moore::ProcedureKind::AlwaysLatch;
+    if (comb ? (init || !uses.readBeforeAnyWrite || uses.partialWrite ||
+                uses.conditionalWrite)
+             : !uses.carriesOver)
       return {};
 
     OpBuilder::InsertionGuard guard(builder);

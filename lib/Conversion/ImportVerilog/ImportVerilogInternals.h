@@ -820,6 +820,24 @@ struct Context {
   /// Whether static locals of the procedure being converted may be declared
   /// in the module (see `declareStaticLocal` in Statements.cpp).
   bool hoistStaticLocals = false;
+  /// The body of the procedure being converted (see `declareStaticLocal`).
+  const slang::ast::Statement *staticLocalProcedureBody = nullptr;
+  /// How a procedure uses a local, in source order (see `getLocalUses`).
+  struct LocalUses {
+    /// The first use of the local reads it.
+    bool readBeforeAnyWrite = false;
+    /// The local is read, or written in part, before a write of the whole
+    /// local that every path takes: its value can carry over from the
+    /// previous activation.
+    bool carriesOver = false;
+    /// The local is written in part somewhere.
+    bool partialWrite = false;
+    /// The local is written as a whole on some paths only (in a branch or a
+    /// loop).
+    bool conditionalWrite = false;
+  };
+  LocalUses getLocalUses(const slang::ast::ValueSymbol &var,
+                         const slang::ast::Statement &body);
 
   /// The time scale currently in effect.
   slang::TimeScale timeScale;

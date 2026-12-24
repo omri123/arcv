@@ -46,3 +46,24 @@ module KeptInProcedure(input bit clk, input int x, output int y);
   // CHECK: %k = moore.variable
   always_comb begin logic [7:0] k = 8'hA0; k[0] = x[0]; y = k; end
 endmodule
+
+// Only a local whose value can carry over to the next activation is declared
+// in the module. A clocked temporary written before it is read stays; a
+// combinational local is declared in the module only if it is read before any
+// write and never written in part.
+// CHECK-LABEL: moore.module @CarryOver
+module CarryOver(input bit clk, input logic [7:0] x, output logic [7:0] y, z, w, v);
+  // CHECK: %c = moore.variable
+  // CHECK: moore.procedure always_ff
+  // CHECK: %t = moore.variable
+  always_ff @(posedge clk) begin logic [7:0] t; logic [7:0] c; t = x; c[0] = x[0]; y <= t + c; end
+  // CHECK: %last = moore.variable
+  // CHECK: moore.procedure always_comb
+  // CHECK: %k = moore.variable
+  // CHECK: %m = moore.variable
+  always_comb begin logic [7:0] last; logic [7:0] k; logic [7:0] m; z = last; last = x; k[0] = x[0]; m = x; w = k + m; end
+  // A conditional write before the read: a latch, left in the procedure.
+  // CHECK: moore.procedure always_comb
+  // CHECK: %q = moore.variable
+  always_comb begin logic [7:0] q; if (x[1]) q = x; v = q; end
+endmodule
