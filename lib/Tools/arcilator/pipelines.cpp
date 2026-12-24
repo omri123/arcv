@@ -139,6 +139,8 @@ void circt::populateArcStateLoweringPipeline(
     pm.addPass(arc::createCacheStableValues());
     pm.addPass(createCSEPass());
   }
+  if (options.switchMinCases > 0)
+    pm.addPass(arc::createMuxChainsToSwitch({options.switchMinCases}));
 }
 
 void circt::populateArcStateAllocationPipeline(
