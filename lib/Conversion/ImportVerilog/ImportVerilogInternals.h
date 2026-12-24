@@ -335,7 +335,13 @@ struct Context {
   /// Whether an event expression is a simple clock: a variable, its
   /// inversion or a constant bit-select of it, possibly through alias and
   /// inverter nets (see TimingControls.cpp).
-  bool isSimpleClock(const slang::ast::Expression &expr);
+  bool isSimpleClock(const slang::ast::Expression &expr,
+                     slang::ast::EdgeKind edge);
+  /// The instances of each canonical instance body, built on first use by
+  /// `isSimpleClock`.
+  std::optional<DenseMap<const slang::ast::InstanceBodySymbol *,
+                         SmallVector<const slang::ast::InstanceSymbol *>>>
+      instancesByBody;
 
   /// While converting a procedure: whether it has event expressions, and
   /// whether all of them are simple clocks. Null outside procedures.

@@ -67,13 +67,39 @@ module SimpleClock;
   Child u(.i(clk), .o(q));
 endmodule
 
-// A port is not a simple clock.
+// An input port is a simple clock if it is connected to a simple clock at
+// every instance (a port connection is an alias of the actual).
 // CHECK-LABEL: moore.module private @Child
 module Child(input bit i, output bit o);
   int a;
   assign o = 1;
-  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge i) a <= 1;
+endmodule
+
+// CHECK-LABEL: moore.module @ChildPorts
+module ChildPorts;
+  bit clk, x, y, en;
+  initial begin #5 clk = 1; x = 1; y = 1; en = 1; end
+  wire q0, q1, q2;
+  // Connected to a simple clock at both instances.
+  Twice t0(.i(clk), .o(q0));
+  Twice t1(.i(~clk), .o(q1));
+  // Connected to logic at one of two instances.
+  Mixed m0(.i(clk), .o(q2));
+  Mixed m1(.i(x & y), .o());
+endmodule
+
+// CHECK-LABEL: moore.module private @Twice
+module Twice(input bit i, output bit o);
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
+  always_ff @(posedge i) o <= ~o;
+endmodule
+
+// CHECK-LABEL: moore.module private @Mixed
+module Mixed(input bit i, output bit o);
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  always_ff @(posedge i) o <= ~o;
 endmodule
 
 // An input of a top-level module that nothing else drives is a simple clock:
@@ -92,4 +118,21 @@ module TopInput(input bit clk, input wire w, input bit d, output bit o);
   always @(posedge d) a <= 3;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge o) a <= 4;
+endmodule
+
+// A term whose value never changes is simple unless Verilator could see an
+// event when a net of it settles at time zero (rising to one).
+// CHECK-LABEL: moore.module @FixedTerms
+module FixedTerms;
+  bit clk, x = 1, y = 1, z;
+  initial #5 clk = 1;
+  wire one = x & y;
+  wire zero = x & z;
+  int a1, a2, a3;
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
+  always_ff @(posedge clk or negedge one) a1 <= 1;
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
+  always_ff @(posedge clk or posedge zero) a2 <= 2;
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  always_ff @(posedge clk or posedge one) a3 <= 3;
 endmodule

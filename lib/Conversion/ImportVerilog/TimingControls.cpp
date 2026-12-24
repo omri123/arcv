@@ -8,6 +8,7 @@
 
 #include "ImportVerilogInternals.h"
 #include "slang/analysis/ValueDriver.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/TimingControl.h"
 #include "slang/ast/symbols/BlockSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -62,7 +63,7 @@ struct EventControlVisitor {
   LogicalResult visit(const slang::ast::SignalEventControl &ctrl) {
     if (auto *events = context.procedureEvents) {
       events->any = true;
-      if (!context.isSimpleClock(ctrl.expr))
+      if (!context.isSimpleClock(ctrl.expr, ctrl.edge))
         events->allSimple = false;
     }
     auto edge = convertEdgeKind(ctrl.edge);
@@ -294,42 +295,77 @@ namespace {
 /// the event is the variable's static value. Anything else is not simple.
 struct SimpleClockChecker {
   const slang::analysis::AnalysisManager &analysis;
+  /// The instances of each canonical instance body (see `getCanonicalBody`).
+  const DenseMap<const slang::ast::InstanceBodySymbol *,
+                 SmallVector<const slang::ast::InstanceSymbol *>> &instances;
   SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
 
-  /// An input port of a top-level module that nothing else drives. Its value
-  /// is the caller's: Verilator takes the previous value of an event on it at
-  /// the first evaluation, arcilator in the model's initial phase.
-  bool isTopLevelInput(const slang::ast::ValueSymbol &symbol) {
+  /// An input port of a module that nothing inside the module drives, whose
+  /// value is a simple clock wherever the module is instantiated:
+  /// - of a top-level module, its value is the caller's: Verilator takes the
+  ///   previous value of an event on it at the first evaluation, arcilator in
+  ///   the model's initial phase;
+  /// - of an instantiated module, the port connection is a continuous
+  ///   assignment of the actual expression, which Verilator folds into the
+  ///   event like an alias net if it is simple; it must be simple at every
+  ///   instance of the module body.
+  bool isSimpleInputPort(const slang::ast::ValueSymbol &symbol) {
     using slang::analysis::DriverFlags;
     auto *body = symbol.getParentScope()
                      ->asSymbol()
                      .as_if<slang::ast::InstanceBodySymbol>();
-    if (!body || !body->parentInstance || !body->parentInstance->isTopLevel())
+    if (!body || !body->parentInstance)
       return false;
     if (!symbol.getType().isIntegral())
       return false;
-    bool isInput = false;
+    const slang::ast::PortSymbol *inputPort = nullptr;
     for (auto *port : body->getPortList()) {
       auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
       if (portSymbol && portSymbol->internalSymbol == &symbol &&
           portSymbol->direction == slang::ast::ArgumentDirection::In)
-        isInput = true;
+        inputPort = portSymbol;
     }
-    if (!isInput)
+    if (!inputPort)
       return false;
     for (auto *driver : analysis.getDrivers(symbol))
       if (!driver->flags.has(DriverFlags::InputPort))
         return false;
+    if (body->parentInstance->isTopLevel())
+      return true;
+    if (!visitedNets.insert(&symbol).second)
+      return false;
+    auto it = instances.find(body);
+    if (it == instances.end() || it->second.empty())
+      return false;
+    for (auto *instance : it->second) {
+      // The port of this instance's own body that corresponds to the port.
+      const slang::ast::PortSymbol *instancePort = nullptr;
+      for (auto *port : instance->body.getPortList())
+        if (auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
+            portSymbol && portSymbol->name == inputPort->name)
+          instancePort = portSymbol;
+      if (!instancePort)
+        return false;
+      auto *connection = instance->getPortConnection(*instancePort);
+      auto *actual = connection ? connection->getExpression() : nullptr;
+      // Each instance is checked on its own: two instances may connect the
+      // same net, which the cycle guard must not reject the second time.
+      auto saved = visitedNets;
+      bool simple = actual && isSimple(*actual);
+      visitedNets = std::move(saved);
+      if (!simple)
+        return false;
+    }
     return true;
   }
 
   /// A variable that only procedural blocks write (not a port, not a
   /// combinational procedure, not a clocking block), of a packed type, or an
-  /// input of a top-level module (see `isTopLevelInput`).
+  /// input port whose value is a simple clock (see `isSimpleInputPort`).
   bool isPlainVariable(const slang::ast::ValueSymbol &symbol) {
     using slang::analysis::DriverFlags;
     using slang::analysis::DriverKind;
-    if (isTopLevelInput(symbol))
+    if (isSimpleInputPort(symbol))
       return true;
     if (symbol.kind != slang::ast::SymbolKind::Variable ||
         !symbol.getType().isIntegral())
@@ -412,6 +448,72 @@ struct SimpleClockChecker {
     return &expr->right();
   }
 
+  /// The value of an expression that never changes: constants and variables
+  /// that only their declaration initializes, through `~`, `&`, `|`, `^` and
+  /// alias nets. Verilator folds such values like constants.
+  std::optional<slang::SVInt> getFixedValue(const slang::ast::Expression &expr,
+                                            unsigned depth = 0) {
+    using slang::analysis::DriverFlags;
+    if (depth > 16 || !expr.type->isIntegral())
+      return std::nullopt;
+    if (auto *cv = expr.getConstant(); cv && cv->isInteger())
+      return cv->integer();
+    if (auto *conv = expr.as_if<slang::ast::ConversionExpression>()) {
+      auto value = getFixedValue(conv->operand(), depth + 1);
+      if (!value || !conv->isImplicit() ||
+          conv->operand().type->getBitWidth() != expr.type->getBitWidth())
+        return std::nullopt;
+      return value;
+    }
+    if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
+      if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
+        auto saved = visitedNets;
+        auto *driver = getAliasDriver(*net);
+        visitedNets = std::move(saved);
+        return driver ? getFixedValue(*driver, depth + 1) : std::nullopt;
+      }
+      auto *var = named->symbol.as_if<slang::ast::VariableSymbol>();
+      if (!var)
+        return std::nullopt;
+      for (auto *driver : analysis.getDrivers(*var))
+        if (!driver->flags.has(DriverFlags::Initializer))
+          return std::nullopt;
+      auto *init = var->getInitializer();
+      if (!init)
+        return slang::SVInt(expr.type->getBitWidth(), 0, false);
+      auto *cv = init->getConstant();
+      if (!cv || !cv->isInteger())
+        return std::nullopt;
+      return cv->integer();
+    }
+    if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
+      if (unary->op != slang::ast::UnaryOperator::BitwiseNot)
+        return std::nullopt;
+      auto value = getFixedValue(unary->operand(), depth + 1);
+      if (!value)
+        return std::nullopt;
+      return ~*value;
+    }
+    if (auto *binary = expr.as_if<slang::ast::BinaryExpression>()) {
+      using slang::ast::BinaryOperator;
+      auto lhs = getFixedValue(binary->left(), depth + 1);
+      auto rhs = getFixedValue(binary->right(), depth + 1);
+      if (!lhs || !rhs || lhs->getBitWidth() != rhs->getBitWidth())
+        return std::nullopt;
+      switch (binary->op) {
+      case BinaryOperator::BinaryAnd:
+        return *lhs & *rhs;
+      case BinaryOperator::BinaryOr:
+        return *lhs | *rhs;
+      case BinaryOperator::BinaryXor:
+        return *lhs ^ *rhs;
+      default:
+        return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  }
+
   bool isSimple(const slang::ast::Expression &expr) {
     // An implicit conversion that only changes the value domain (`bit` to
     // `logic` of a net) is a buffer.
@@ -424,7 +526,7 @@ struct SimpleClockChecker {
     }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
       if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
-        if (isTopLevelInput(*net))
+        if (isSimpleInputPort(*net))
           return true;
         auto *driver = getAliasDriver(*net);
         return driver && isSimple(*driver);
@@ -450,9 +552,34 @@ struct SimpleClockChecker {
 } // namespace
 
 /// Whether an event expression is a simple clock (see `SimpleClockChecker`).
-bool Context::isSimpleClock(const slang::ast::Expression &expr) {
+bool Context::isSimpleClock(const slang::ast::Expression &expr,
+                            slang::ast::EdgeKind edge) {
   if (!analysisManager)
     return false;
-  SimpleClockChecker checker{*analysisManager, {}};
-  return checker.isSimple(expr);
+  if (!instancesByBody) {
+    instancesByBody.emplace();
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+          (*instancesByBody)[getCanonicalBody(instance)].push_back(&instance);
+          visitor.visitDefault(instance);
+        }));
+  }
+  SimpleClockChecker checker{*analysisManager, *instancesByBody, {}};
+  if (checker.isSimple(expr))
+    return true;
+  // A term whose value never changes (`negedge rst_n` with `wire rst_n = x &
+  // y` and `bit x = 1, y = 1`) has no edge after time zero. At time zero
+  // Verilator either folds it (no event) or keeps a net of it as a variable
+  // that starts at zero before the nets settle, which is an event only for a
+  // rising or any change to a nonzero value: count it as simple otherwise.
+  checker.visitedNets.clear();
+  auto value = checker.getFixedValue(expr);
+  if (!value || value->hasUnknown())
+    return false;
+  if (edge == slang::ast::EdgeKind::NegEdge)
+    return true;
+  bool lsb = bool((*value)[0]);
+  if (edge == slang::ast::EdgeKind::PosEdge)
+    return !lsb;
+  return !bool(value->reductionOr());
 }
