@@ -2723,3 +2723,102 @@ moore.module @WaitEventSelect() {
     moore.return
   }
 }
+
+// A change event on a module port (a block argument whose block the conversion
+// replaces) is a whole value: no comparison.
+// CHECK-LABEL: hw.module @WaitEventOnPort
+moore.module @WaitEventOnPort(in %v : !moore.l4) {
+  // CHECK: llhd.process {
+  moore.procedure always {
+    // CHECK: llhd.wait (%v : i4), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK-NEXT: cf.br
+    moore.wait_event {
+      moore.detect_event any %v : l4
+    }
+    moore.return
+  }
+  // A select of a port is the same SSA value before and after the wait, so it
+  // cannot be compared: keep waiting for any change of the port.
+  // CHECK: llhd.process {
+  moore.procedure always {
+    // CHECK: llhd.wait (%v : i4), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK-NOT: comb.icmp
+    // CHECK: cf.br
+    moore.wait_event {
+      %0 = moore.extract %v from 1 : l4 -> l1
+      moore.detect_event any %0 : l1
+    }
+    moore.return
+  }
+  moore.output
+}
+
+// A port in the same event list as a select of a variable: the port cannot be
+// compared, so the whole wait keeps the shortcut (any change of the observed
+// values), as for a port alone.
+// CHECK-LABEL: hw.module @WaitEventPortAndSelect
+moore.module @WaitEventPortAndSelect(in %v : !moore.l4) {
+  %x = moore.variable : <l4>
+  // CHECK: llhd.process {
+  moore.procedure always {
+    // CHECK: llhd.wait ({{.*}}), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK-NOT: comb.icmp
+    // CHECK: cf.br
+    moore.wait_event {
+      moore.detect_event any %v : l4
+      %0 = moore.read %x : ref<l4>
+      %1 = moore.extract %0 from 2 : l4 -> l1
+      moore.detect_event any %1 : l1
+    }
+    moore.return
+  }
+  // Two selects of variables are both compared.
+  // CHECK: llhd.process {
+  moore.procedure always {
+    // CHECK: llhd.wait ({{.*}}), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK: comb.icmp bin ne
+    // CHECK: comb.icmp bin ne
+    // CHECK: cf.cond_br
+    moore.wait_event {
+      %0 = moore.read %x : ref<l4>
+      %1 = moore.extract %0 from 2 : l4 -> l1
+      moore.detect_event any %1 : l1
+      %2 = moore.read %x : ref<l4>
+      %3 = moore.extract %2 from 0 : l4 -> l1
+      moore.detect_event any %3 : l1
+    }
+    moore.return
+  }
+  moore.output
+}
+
+// A variable of the process itself in the event list cannot be read again after
+// the suspension: the whole wait keeps the shortcut.
+// CHECK-LABEL: hw.module @WaitEventProcessLocal
+moore.module @WaitEventProcessLocal() {
+  %a = moore.variable : <l4>
+  // CHECK: llhd.process attributes {llhd.initial} {
+  moore.procedure initial {
+    %t = moore.variable : <l4>
+    %0 = moore.read %a : ref<l4>
+    moore.blocking_assign %t, %0 : l4
+    // CHECK: llhd.wait ({{.*}}), ^[[CHECK:.+]]
+    // CHECK: ^[[CHECK]]:
+    // CHECK-NOT: comb.icmp
+    // CHECK: cf.br
+    moore.wait_event {
+      %1 = moore.read %a : ref<l4>
+      %2 = moore.extract %1 from 1 : l4 -> l1
+      moore.detect_event any %2 : l1
+      %3 = moore.read %t : ref<l4>
+      %4 = moore.extract %3 from 0 : l4 -> l1
+      moore.detect_event any %4 : l1
+    }
+    moore.return
+  }
+  moore.output
+}

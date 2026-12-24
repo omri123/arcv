@@ -755,27 +755,85 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
     // of a select or an expression (`@(a[0])`, `@(a + b)`) is only an event if
     // the value of the expression changed, so it is compared like an edge.
     // Values that are not integers can only be compared as a whole.
-    bool allDetectsAreAnyChange = true;
-    bool anyNotInt = false;
+    // Whether a value is computed inside the cloned `wait_event`. A block
+    // argument may belong to a block the conversion already detached (a
+    // module port), which is outside.
+    auto isInsideWait = [&](Value value) {
+      Operation *op = value.getDefiningOp();
+      if (!op)
+        if (auto *block = cast<BlockArgument>(value).getOwner())
+          op = block->getParentOp();
+      return op && clonedOp->isAncestor(op);
+    };
+    // A detect input can be compared before and after the wait if it is read
+    // inside the wait: a `moore.read`, or an expression whose leaves are
+    // `moore.read`s and constants. A value defined outside the wait (a module
+    // port, say) is the same SSA value before and after, so a comparison would
+    // never see a change.
+    auto isComparable = [&](Value input) {
+      if (!isa<IntType>(input.getType()))
+        return false;
+      // The root of a reference read inside the wait must be a variable or net
+      // of the module, outside any procedure or function: the wait reads it
+      // again after the suspension. A variable of the process itself (an
+      // automatic, a loop variable) or of a function, a port or argument
+      // reference (a block argument) cannot be read again there.
+      auto isModuleStorage = [&](Operation *op) {
+        return isa<VariableOp, NetOp>(op) &&
+               !op->getParentOfType<ProcedureOp>() &&
+               !op->getParentOfType<llhd::ProcessOp>() &&
+               !op->getParentOfType<func::FuncOp>() &&
+               !op->getParentOfType<llhd::CombinationalOp>();
+      };
+      SmallVector<Value> worklist{input};
+      DenseSet<Value> seen;
+      while (!worklist.empty()) {
+        auto value = worklist.pop_back_val();
+        if (!seen.insert(value).second)
+          continue;
+        auto *op = value.getDefiningOp();
+        if (op && op->hasTrait<OpTrait::ConstantLike>())
+          continue;
+        if (op && isModuleStorage(op))
+          continue;
+        // Anything else must be computed inside the wait, without side
+        // effects other than reads (`moore.read` and reference selects).
+        if (!op || !isInsideWait(value))
+          return false;
+        if (!isa<ReadOp>(op) && !mlir::isMemoryEffectFree(op))
+          return false;
+        if (op->getNumRegions() != 0)
+          return false;
+        worklist.append(op->operand_begin(), op->operand_end());
+      }
+      return true;
+    };
+
+    // If every event is a change without `iff`, the shortcut waits for a
+    // change of the observed values and needs no comparison. That is exact
+    // when every event is a whole value. If some event is a select or an
+    // expression (`@(a[0])`, `@(a + b)`), it is only an event if its value
+    // changed, so the events are compared before and after the wait, like
+    // edges, but only if every event can be compared; otherwise (a port in
+    // the list, a non-integer value) keep the shortcut for the whole wait.
+    bool allAnyChange = true;
+    bool anySelect = false;
+    bool allComparable = true;
     for (auto detectOp :
          llvm::make_early_inc_range(clonedOp.getOps<DetectEventOp>())) {
       auto input = detectOp.getInput();
-      bool wholeValue =
-          input.getDefiningOp<ReadOp>() ||
-          !clonedOp->isAncestor(input.getParentRegion()->getParentOp());
-      if (detectOp.getEdge() != Edge::AnyChange || detectOp.getCondition() ||
-          !wholeValue)
-        allDetectsAreAnyChange = false;
-      if (!isa<IntType>(input.getType()))
-        anyNotInt = true;
+      if (detectOp.getEdge() != Edge::AnyChange || detectOp.getCondition())
+        allAnyChange = false;
+      bool wholeValue = input.getDefiningOp<ReadOp>() || !isInsideWait(input);
+      if (!wholeValue)
+        anySelect = true;
+      if (!isComparable(input))
+        allComparable = false;
       valuesBefore.push_back(input);
       rewriter.eraseOp(detectOp);
     }
-    if (anyNotInt && llvm::all_of(detectOps, [](DetectEventOp detectOp) {
-          return detectOp.getEdge() == Edge::AnyChange &&
-                 !detectOp.getCondition();
-        }))
-      allDetectsAreAnyChange = true;
+    bool allDetectsAreAnyChange =
+        allAnyChange && (!anySelect || !allComparable);
 
     // Determine the values used during event detection that are defined outside
     // the `wait_event`'s body region. We want to wait for a change on these
