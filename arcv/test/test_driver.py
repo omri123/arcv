@@ -53,8 +53,9 @@ def parse(*argv):
     return opts
 
 
-def run_arcv(*argv, cwd=None):
-    return subprocess.run([sys.executable, ARCV, *argv], capture_output=True, text=True, cwd=cwd)
+def run_arcv(*argv, cwd=None, env=None):
+    return subprocess.run([sys.executable, ARCV, *argv], capture_output=True, text=True, cwd=cwd,
+                          env=env)
 
 
 class CommandLine(unittest.TestCase):
@@ -103,6 +104,27 @@ class CommandLine(unittest.TestCase):
         p = run_arcv("--lint-only", "--no-assert", "--x-assign", "unique", os.path.join(CASES, "widths.sv"))
         self.assertIn("%Warning: arcv: --no-assert:", p.stderr)
         self.assertIn("%Warning: arcv: --x-assign unique:", p.stderr)
+
+    def test_x_initial_edge_warns(self):
+        o = parse("--x-initial-edge", "t.v")
+        self.assertEqual(len(o.no_effect), 1)
+        self.assertIn("not implemented", o.no_effect[0])
+
+    def test_argfile_hash_is_not_a_comment(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.f")
+            with open(f, "w") as fh:
+                fh.write("a.v // comment\n  # b.v\nc.v # d.v\n")
+            o = parse("-f", f)
+        self.assertEqual(o.vfiles, ["a.v", "c.v", "#", "d.v"])
+
+    def test_missing_parameter(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "t.sv")
+            with open(f, "w") as fh:
+                fh.write("module t #(parameter W = 4)(); // NOPE in a comment\nendmodule\n")
+            self.assertEqual(arcv.missing_parameters(parse("-GW=8", "-GNOPE=3", f)), ["NOPE"])
+            self.assertEqual(arcv.missing_parameters(parse("-GNOPE=3", "-y", d, f)), [])
 
     def test_timing_option(self):
         self.assertIsNone(parse("t.v").timing)
@@ -424,6 +446,14 @@ ALL_CASES = [
     Case("fatal", "fatal", "s", args=["0"], harness="stop", xfail=FATAL),
     # Inputs set before the first eval() are seen by initial blocks.
     Case("initial_inputs", "initial_inputs", "ii"),
+    # $finish in an include file found through an absolute -I.
+    Case("finish_include", "finish_include", "t", args=["0"], harness="finish",
+         flags=["-I" + os.path.join(CASES, "inc")]),
+    # eventsPending() is false after $finish.
+    Case("finish_events", "finish_events", "fe", flags=["--timing"]),
+    # final(): never evaluated; and with time and inputs changed after the last eval().
+    Case("final_only", "final_only", "fo", args=["0"]),
+    Case("final_late", "final_only", "fo", args=["1"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().
@@ -572,6 +602,94 @@ class Flow(unittest.TestCase):
         p = run_arcv("--cc", "--no-timing", "--top-module", "w", "--Mdir", os.path.join(self.dir, "c"),
                      os.path.join(CASES, "widths.sv"))
         self.assertEqual(p.returncode, 0, p.stderr)
+
+
+def have_circt_tools():
+    import contextlib
+    import io
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            t = arcv.Tools()
+            for name in ("circt-verilog", "arcilator", "opt", "llc"):
+                t.tool(name)
+            return bool(t.llvm_includes)
+    except SystemExit:
+        return False
+
+
+@unittest.skipUnless(have_circt_tools(), "CIRCT tools not found")
+class Generation(unittest.TestCase):
+    """Model generation (--cc, no C++ build) with the CIRCT tools only: runs
+    circt-verilog, the driver's rewrites, arcilator, opt, llc and the output
+    helper's compile.  A stand-in runtime root holds only the version header,
+    so this runs where no Verilator is installed (CI)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="arcv-test-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        root = os.path.join(self.dir, "runtime")
+        os.makedirs(os.path.join(root, "include"))
+        with open(os.path.join(root, "include", "verilated_config.h"), "w") as f:
+            f.write(f"#define VERILATOR_VERSION_INTEGER {arcv.RUNTIME_VERSION_INTEGER}\n")
+        open(os.path.join(root, "include", "verilated.h"), "w").close()
+        self.env = dict(os.environ, ARCV_VERILATOR_ROOT=root)
+
+    def src(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_generated_files(self):
+        mdir = os.path.join(self.dir, "m")
+        p = run_arcv("--cc", "--top-module", "t", "--Mdir", mdir, os.path.join(CASES, "finish.sv"),
+                     env=self.env)
+        self.assertEqual(p.returncode, 0, p.stderr[-3000:])
+        for f in ("Vt.h", "Vt.cpp", "Vt.mk", "Vt_classes.mk", "Vt___024root.h", "Vt__arc.o",
+                  "Vt__arcvio.o", "Vt__arcv.log", "Vt__arcv_model.mlir"):
+            self.assertTrue(os.path.isfile(os.path.join(mdir, f)), f)
+        with open(os.path.join(mdir, "Vt__arcv_model.mlir")) as f:
+            self.assertIn('"- ' + os.path.join(CASES, "finish.sv") + ':11: Verilog $finish\\0A"',
+                          f.read())
+        with open(os.path.join(mdir, "Vt.cpp")) as f:
+            cpp = f.read()
+        self.assertIn("if (contextp()->gotFinish()) return false;", cpp)
+        self.assertIn("vl_stop(", cpp)
+
+    def test_parallel_models_in_one_mdir(self):
+        """Two models generated at once into one make directory keep their own
+        intermediate files (all are named after the prefix)."""
+        one = self.src("one.sv", "module top(input [7:0] a, output [7:0] y); assign y = a + 8'd1; endmodule\n")
+        two = self.src("two.sv", "module top(input [7:0] a, output [7:0] y); assign y = a ^ 8'h5a; endmodule\n")
+        mdir = os.path.join(self.dir, "m")
+        for _ in range(3):
+            procs = [subprocess.Popen([sys.executable, ARCV, "--cc", "--prefix", pre, "--Mdir", mdir, src],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+                     for pre, src in (("Vone", one), ("Vtwo", two))]
+            for pr in procs:
+                _, err = pr.communicate(timeout=300)
+                self.assertEqual(pr.returncode, 0, err[-2000:])
+            with open(os.path.join(mdir, "Vone__arcv_model.mlir")) as f:
+                text = f.read()
+                self.assertIn("comb.add", text)
+                self.assertNotIn("comb.xor", text)
+            with open(os.path.join(mdir, "Vtwo__arcv_model.mlir")) as f:
+                text = f.read()
+                self.assertIn("comb.xor", text)
+                self.assertNotIn("comb.add", text)
+
+    def test_missing_parameter_is_an_error(self):
+        p = run_arcv("--cc", "-GNOPE=3", "--top-module", "w", "--Mdir", os.path.join(self.dir, "m"),
+                     os.path.join(CASES, "widths.sv"), env=self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("parameters from the command line were not found in the design: NOPE", p.stderr)
+
+    def test_async_reset_option_warns(self):
+        env = dict(self.env, ARCV_ARCILATOR_ARGS="--async-resets-as-sync")
+        p = run_arcv("--cc", "--top-module", "w", "--Mdir", os.path.join(self.dir, "m"),
+                     os.path.join(CASES, "widths.sv"), env=env)
+        self.assertEqual(p.returncode, 0, p.stderr[-2000:])
+        self.assertIn("%Warning: arcv: ARCV_ARCILATOR_ARGS=--async-resets-as-sync", p.stderr)
 
 
 if __name__ == "__main__":

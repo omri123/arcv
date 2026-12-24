@@ -1,0 +1,9 @@
+t=0 n=0 fin=0 pending=1
+t=5 n=1 fin=0 pending=1
+t=10 n=1 fin=0 pending=1
+t=15 n=2 fin=0 pending=1
+t=20 n=2 fin=0 pending=1
+- finish_events.sv:7: Verilog $finish
+t=25 n=3 fin=1 pending=0
+end t=25 n=3
+exit=0

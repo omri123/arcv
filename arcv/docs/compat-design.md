@@ -36,7 +36,7 @@ Contents: 1 What was built · 2 Results · 3 Driver design · 4 Model class mapp
    | `V<top>__arcvio.o` | flushes the model's printed output (section 4.4); compiled by `arcv` against the LLVM headers of the CIRCT build |
    | `V<top>.mk`, `V<top>_classes.mk` | makefiles with Verilator's variable names; `make -C obj_dir -f V<top>.mk` builds `V<top>__ALL.a` or, with `--exe`, the executable |
    | `V<top>__main.cpp` | with `--main` / `--binary` |
-   | `arcv.log`, `arcv_model.{mlir,json,ll}` | commands run and intermediate files |
+   | `V<top>__arcv.log`, `V<top>__arcv_model.{mlir,json,ll}` | commands run and intermediate files (named after the prefix, like every other file, so that several models can be generated into one make directory at the same time) |
 
 4. with `--build`, runs `make` like Verilator does.
 
@@ -152,7 +152,7 @@ hand-written loop. Every option falls in one of four classes:
 |---|---|---|
 | Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V` | as Verilator |
 | Accepted, no effect and no difference | warning control (`-Wall`, `-Wno-<x>`, `-Wwarn-<x>`, `-Werror-<x>`), Verilator's optimizer switches (`-fno-<name>`/`-f<name>` for the names in Verilator's manual, `-O<letter>`), `--x-assign 0|fast`, `--x-initial 0|fast`, `--language 1800-2023`, `-sv`, and options that tune Verilator internals, its statistics or the shape of trace files (`--debug-check`, `--stats`, `--output-split*`, `--unroll-count`, `--trace-depth`, `--trace-structs`, …; complete list: `arcv --help-compat`) | silently accepted: the simulation is the same with or without them |
-| Accepted with a warning | `--assert`, `--no-assert`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
+| Accepted with a warning | `--assert`, `--no-assert`, `--x-initial-edge`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
 | Everything else | | `%Error: arcv: unsupported option '<opt>'`, one line per option, exit status 1 |
 
 The optimizer switches are checked against the list of names in Verilator's manual, not
@@ -163,7 +163,9 @@ with delays needs `--timing` (implied by `--binary`). Without `--timing` and
 `--no-timing` the run fails, as with Verilator. With `--no-timing` Verilator ignores the
 delays; arcilator always schedules them, so `arcv` rejects `--no-timing` for a design
 that has delays instead of producing a different simulation. Designs without delays
-accept all three.
+accept all three. The check covers delays only: event controls and `wait` inside a
+procedure (`initial @(posedge clk)`), which Verilator also refuses without `--timing`, are
+accepted in all three modes (arcilator then schedules them or rejects them).
 
 Defaults follow Verilator: prefix `V<top>` (or `V<first file>` without `--top-module`),
 make directory `obj_dir`, language IEEE 1800-2023, all source files one compilation unit
@@ -306,7 +308,11 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
   process print and test pre-edge values (cases `display_edge`, `counter`).
 - `eventsPending()` / `nextTimeSlot()` are mapped to Arc's "next wake-up" slot. Delays in
   an `initial` block driven this way give Verilator's result (case `delays`).
-- `final()` calls the model's final function.
+- `final()` stores the context time and the inputs, as `eval()` does, and runs the final
+  blocks; for a model that was never evaluated it runs only the final blocks, as
+  Verilator does (case `final_only`).
+- `eventsPending()` is false once the simulation has finished (case `finish_events`), so
+  harness loops and the generated `--main` stop at `$finish` as Verilator's do.
 
 **`$finish`, `$stop`, `$fatal`.** arcilator lowers them to the termination flag of the
 model state (offset 8: 1 for `$finish`, 2 for `$stop` and `$fatal`; the first termination
@@ -674,38 +680,13 @@ now compile) and on `e50efe750` **89 passes** (42 + 47, the same tests on both t
 | `t_array_packed_sign`, `t_math_pow3`, `t_math_signed3_noopt`, `t_repeat`, and on `feb7650af` also `t_case_itemwidth`, `t_castdyn_enum`, `t_gen_intdot`, `t_tri_eqcase` | the design's own self-check finds a wrong value and calls `$stop`; exit status 1 as Verilator gives for a failing test | back end (values) |
 | `t_flag_xinitial_0` | the test reads a file that only Verilator's code generator writes | not attemptable by construction |
 
-Apart from the last row, the table above and the notes below are from the spike's first
-run (driver of 2026-12-22, tree `a0b2febf0`).
-
-How to read it:
-
-- A test stops at its first failing stage, so each column is a first blocker. Removing
-  the 81 rejected options by hand moves those tests to the front end (44) and arcilator
-  (30); it adds 2 passes.
-- Only 7 of 474 tests reach a built model. No test fails in the C++ build of the
-  generated model or main, and no test builds, runs and gives a wrong answer.
-- The single passing simulation has its own C++ harness and never executes `$finish`.
-  The compile-only passes link but do not run; the lint passes mean the front end
-  accepted the source (Verilator's lint warnings are not reproduced).
-
-Top reasons:
-
-| Stage | Tests | Reason |
-|---|---|---|
-| arcilator | 46 | a process with side effects that reads state it writes: `arc.coroutine.instance … combinational loop` |
-| | 37 | `$finish` / `$stop` outside a clocked assertion context: `sim.terminate` not legalized |
-| | 18 | `arc.coroutine.call` operand type mismatch |
-| | 24 | compiler crashes (assertion failures) |
-| | 13 | `body contains non-pure operation` |
-| front end | 196 | 105 distinct messages; most frequent: hierarchical reference to a type (12), assertion action blocks (6), `disable` (6), `fork` (5), `force` (5), assignment patterns (5), interface ports (5) |
-| options | 81 | `--vpi` 14, `--coverage*` 34 in total, `--trace-saif` 8, `--public-flat-rw` 5, `--hierarchical` 4, `--no-l2name` 4, protected libraries 8 |
-
-The first two arcilator rows are one feature: the standard shape of a self-checking
-test, `always @(posedge clk) begin cyc <= cyc + 1; … $write(…); $finish; end`. Until
-arcilator runs that, the simulation pass rate stays near zero whatever the driver does.
-
-A full run costs about 15 minutes with six jobs today (most tests fail within a second)
-and will approach Verilator's 60 to 70 minutes as tests start to build and run.
+Apart from the last two rows, the table above is from the spike's first run (driver of
+2026-12-22, tree `a0b2febf0`), when only 7 of the 474 tests reached a built model. A test
+stops at its first failing stage, so each column is a first blocker. The largest
+blockers of that run, processes with side effects that read state they write and
+`$finish` in clocked processes, have been removed by arcilator since; the remaining
+first blockers are the front end and arcilator. A run of the sample takes a few minutes
+with six jobs.
 
 ## 7. Plan for the compat track in phase 1
 
@@ -780,6 +761,11 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 7 | Position in the `$stop` message when the design has more than one `$stop`/`$fatal` statement | two `$stop` | `%Error: t.v:8: Verilog $stop` | `%Error: Verilog $stop` (exit status the same) | none (the one-statement form is in `stop`) | Compat (needs the site from arcilator) |
 | 8 | Static variables in functions are folded as constants | `function integer f; static integer i = 0; return ++i; endfunction`, called twice | `1`, `2` | `1`, `1` | none (`test_regress` `t_display_impure`) | Types and tasks (known, recorded as unowned) |
 | 9 | `$printtimescale` without the module name | `$printtimescale;` in module `t` | `Time scale of t is 1ps / 1ps` | `Time scale is 1ps / 1ps` | none (`test_regress` `t_timescale_default`) | Types and tasks |
+| 10 | Fractional delays are truncated to the time unit by the front end | `#2.5` in a `1ns/1ps` module | waits 2.5 ns | waits 2 ns (`llhd.int_to_time 2000000` fs) | none | Types and tasks / State (front end; also without the driver) |
+| 11 | Output order of processes woken by the same event | four instances of one module that print on the same clock edge | Verilator's order | lines of two instances in another order (both orders are legal) | none | Processes |
+| 12 | `%X` prints upper-case hex digits | `$display("%X", 8'hcd)` | `cd` | `CD` | none | Types and tasks |
+| 13 | Input bits above a port's width written by the harness (outside Verilator's documented contract: unused bits must be zero) | `top->nib = 18;` for a 4-bit input | the model's own result for the dirty value | another result | none | none (harness contract) |
+| 14 | Asynchronous resets with `ARCV_ARCILATOR_ARGS=--async-resets-as-sync` (opt-in, the driver warns) | `always @(posedge clk or negedge rst_n)`, reset asserted between clock edges | reset applies at once | reset applies at the next clock edge | none | State |
 
 The usual lockstep comparison of a core does not meet these (no prints, no divisions by
 zero in the benchmarks). Row 2 (the first `eval()` saw clock edges that Verilator does
@@ -832,6 +818,8 @@ differ in which signals they contain:
 - No `- V e r i l a t i o n   R e p o r t` lines when the model is generated.
 - Time scale: directives produced by macro expansion and modules found only through
   `-y` are not seen by the driver's scan (section 3.1).
+- Verilator stops on lint warnings without `-Wno-fatal`; `arcv` has no lint and builds
+  such designs.
 - Lint mode reports the front end's diagnostics, not Verilator's warnings; tests that
   expect Verilator's messages are out of reach by construction.
 

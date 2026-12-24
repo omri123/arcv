@@ -90,7 +90,6 @@ IGNORED_FLAGS = {
     "MMD": "", "no-MMD": "", "MP": "",
     "decoration": "", "no-decoration": "",
     "relative-includes": "",
-    "x-initial-edge": "state starts at zero; initial edges are not synthesized",
     "trace-underscore": "", "trace-structs": "", "trace-params": "",
     "no-trace-params": "",
     "Wall": "", "Wpedantic": "", "Wno-fatal": "", "Wno-lint": "",
@@ -162,7 +161,7 @@ Accepted and ignored (no effect, and no difference in the simulation):
   +librescan  +notimingchecks
 
 Accepted with a warning (Verilator's behaviour is not provided):
-  --assert  --no-assert  --x-assign 1|unique  --x-initial unique
+  --assert  --no-assert  --x-assign 1|unique  --x-initial unique  --x-initial-edge
   --language <other>  --threads <n> with n > 1
 
 Rejected when the design has delays: --no-timing, and neither --timing nor
@@ -224,7 +223,11 @@ def read_argfile(path, relative_to=None):
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     out = []
     for line in text.splitlines():
-        line = re.sub(r"(^|\s)(//|#).*$", "", line)
+        # As Verilator: `#` starts a comment only at the start of a line
+        # (after spaces), `//` only after a space.
+        if line.lstrip().startswith("#"):
+            continue
+        line = re.sub(r"(^|\s)//.*$", "", line)
         try:
             out += shlex.split(line)
         except ValueError:
@@ -350,6 +353,10 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.timing = True
             elif name == "no-timing":
                 opts.timing = False
+            elif name == "x-initial-edge":
+                opts.no_effect.append(
+                    f"{a}: not implemented; no edge is generated when an initial value is "
+                    "assigned, so processes Verilator triggers at time zero do not run")
             elif name in ("assert", "no-assert"):
                 opts.no_effect.append(
                     f"{a}: assertion control is not implemented; assertions and $error "
@@ -655,7 +662,7 @@ def mlir_string(text):
     return '"' + "".join(out) + '"'
 
 
-def instrument_terminations(mlir_path, sources=()):
+def instrument_terminations(mlir_path, sources=(), incdirs=()):
     """Verilator's runtime prints `- <file>:<line>: Verilog $finish` each time a
     `$finish` runs, in the order of the design's own output.  The front end
     lowers `$finish` to `sim.terminate success` and does not print anything,
@@ -675,11 +682,20 @@ def instrument_terminations(mlir_path, sources=()):
             aliases[m.group(1)] = m.group(2)
     # Verilator names a source file as it was given on the command line; the
     # front end may name it relative to the working directory instead.
+    # An included file is named as Verilator names it: the include directory
+    # as given, joined with the file's path below it.
     spelled = {os.path.realpath(f): f for f in sources}
+    roots = [(os.path.realpath(d), d) for d in incdirs]
 
     def given(where):
-        if where:
-            return spelled.get(os.path.realpath(where[0]), where[0]), where[1]
+        if not where:
+            return where
+        real = os.path.realpath(where[0])
+        if real in spelled:
+            return spelled[real], where[1]
+        for root, d in roots:
+            if real.startswith(root + os.sep):
+                return os.path.join(d, os.path.relpath(real, root)), where[1]
         return where
 
     out, failures, count, renamed = [], [], 0, False
@@ -1077,11 +1093,29 @@ void {p}::eval_end_step() {{}}
 
 void {p}::final() {{
     {p}__ArcvImpl& impl = *m_impl;
-    if (!impl.started) return;
-    impl.report(contextp(), impl.call([&] {{ return arcRuntimeFinalize(impl.instance); }}));
+    uint8_t* const state = impl.state;
+    // As eval(): the context time and the inputs are those of the call.
+    impl.setTime(contextp()->time());
+{nl.join(copy_in)}
+    uint64_t status;
+    if (!impl.started) {{
+        // Never evaluated: a Verilator model runs only its final blocks then.
+        // The Arc runtime finalizes only an initialized instance, so the
+        // model's final function is called directly.
+        impl.started = true;
+        status = impl.call([&] {{
+            if ({sym}.finalFn) {sym}.finalFn(state);
+            return impl.slot(kArcTermination) & 0xff;
+        }});
+    }} else {{
+        status = impl.call([&] {{ return arcRuntimeFinalize(impl.instance); }});
+    }}
+    impl.report(contextp(), status);
 }}
 
 bool {p}::eventsPending() {{
+    // As for a Verilator model: nothing is pending once the simulation finished.
+    if (contextp()->gotFinish()) return false;
     const uint64_t next = m_impl->slot(kArcNextWakeupFs);
     return m_impl->started && next != UINT64_MAX && next > m_impl->slot(kArcTimeFs);
 }}
@@ -1497,6 +1531,47 @@ def time_exponent(magnitude, unit):
     return TIME_UNITS[unit] + len(magnitude) - 1
 
 
+def source_words(files, incdirs):
+    """Identifiers in the sources and the files they include (comments and
+    strings removed; preprocessor conditions not evaluated)."""
+    seen, words = set(), set()
+    strip = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
+
+    def scan(path, depth):
+        real = os.path.realpath(path)
+        if real in seen or depth > 32:
+            return
+        seen.add(real)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return
+        for inc in re.findall(r'`include\s*"([^"]+)"', text):
+            for d in [os.path.dirname(path)] + incdirs:
+                cand = os.path.join(d, inc)
+                if os.path.isfile(cand):
+                    scan(cand, depth + 1)
+                    break
+        words.update(re.findall(r"[A-Za-z_][\w$]*", strip.sub(" ", text)))
+
+    for f in files:
+        scan(f, 0)
+    return words
+
+
+def missing_parameters(opts):
+    """-G names that occur nowhere in the sources.  Verilator stops on a -G for
+    a parameter the design does not have; the front end would ignore it.  Only
+    names that are not in the text at all are reported, so a parameter that
+    exists is never refused; with -y library directories the check is off."""
+    if opts.libdirs or not opts.params:
+        return []
+    words = source_words(opts.vfiles + opts.libfiles, opts.incdirs)
+    names = [g.split("=", 1)[0] for g in opts.params]
+    return [n for n in names if n not in words]
+
+
 def find_error_tasks(files, incdirs):
     """First use of `$error` or of an immediate `assert` in the sources (and
     the files they include), as (file, line), or None.  Comments and strings
@@ -1727,6 +1802,10 @@ def main(argv):
         warn(f"--threads {opts.threads}: the model is single-threaded for now")
     for msg in opts.no_effect:
         warn(msg)
+    if "--async-resets-as-sync" in shlex.split(os.environ.get("ARCV_ARCILATOR_ARGS", "")):
+        warn("ARCV_ARCILATOR_ARGS=--async-resets-as-sync: asynchronous resets are approximated "
+             "as synchronous ones; a reset that is applied between clock edges takes effect "
+             "only at the next edge (Verilator applies it at once)")
 
     # Like Verilator, look for a source file that is not found as given in
     # the include and library directories.
@@ -1737,6 +1816,9 @@ def main(argv):
                     opts.vfiles[k] = os.path.join(d, f)
                     break
 
+    missing = missing_parameters(opts)
+    if missing:
+        die("parameters from the command line were not found in the design: " + ", ".join(missing))
     tunit, tprec, opts.fallback_timescale = design_timescale(opts)
     if opts.mode == "cc":
         where = find_error_tasks(opts.vfiles + opts.libfiles, opts.incdirs)
@@ -1760,9 +1842,15 @@ def main(argv):
     mdir = opts.mdir
     os.makedirs(mdir, exist_ok=True)
 
-    with open(os.path.join(mdir, "arcv.log"), "w", encoding="utf-8") as log:
+    # Verilator: V + the --top-module name, else V + the first source file's base name.
+    prefix = opts.prefix or "V" + mangle(
+        opts.top or os.path.splitext(os.path.basename(opts.vfiles[0]))[0])
+
+    # Every file arcv writes is named after the prefix, as Verilator's are, so
+    # that several models can be generated into one make directory at once.
+    with open(os.path.join(mdir, f"{prefix}__arcv.log"), "w", encoding="utf-8") as log:
         # 1. Front end.
-        base = os.path.join(mdir, "arcv_model")
+        base = os.path.join(mdir, f"{prefix}__arcv_model")
         mlir = base + ".mlir"
         # With locations: they give the source lines of $finish, $stop, $fatal.
         run_stage("circt-verilog", [cv] + front_end_args(opts) + opts.vfiles +
@@ -1770,11 +1858,8 @@ def main(argv):
                   shlex.split(os.environ.get("ARCV_CIRCT_VERILOG_ARGS", "")), log)
         top, raw_ports = module_ports(mlir, opts.top)
         delays = check_timing(mlir, opts)
-        stop_sites = instrument_terminations(mlir, opts.vfiles + opts.libfiles)
+        stop_sites = instrument_terminations(mlir, opts.vfiles + opts.libfiles, opts.incdirs)
         self_stop = model_reports_stop(mlir)
-        # Verilator: V + the --top-module name, else V + the first source file's base name.
-        prefix = opts.prefix or "V" + mangle(
-            opts.top or os.path.splitext(os.path.basename(opts.vfiles[0]))[0])
 
         ports = []
         for direction, name, ty in raw_ports:

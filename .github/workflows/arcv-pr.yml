@@ -116,9 +116,12 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: arcv driver tests
-        # Unit tests of the Verilator-compatible driver. The differential
-        # cases need a Verilator runtime and are skipped here.
-        run: ARCV_CIRCT_ROOT="$ARCV_BUILD" python3 arcv/test/test_driver.py -v
+        # Unit tests of the Verilator-compatible driver and model generation
+        # with the CIRCT tools (class Generation). The differential cases need
+        # a Verilator runtime and are skipped here.
+        run: |
+          PATH="$ARCV_LLVM/install/bin:$PATH" ARCV_CIRCT_ROOT="$ARCV_BUILD" \
+            python3 arcv/test/test_driver.py -v
 
       - name: Arcilator integration tests
         run: arcv/ci/ci.sh integration

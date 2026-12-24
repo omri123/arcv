@@ -1,0 +1,15 @@
+i=0 cyc=1 fin=0
+i=1 cyc=1 fin=0
+i=2 cyc=2 fin=0
+i=3 cyc=2 fin=0
+i=4 cyc=3 fin=0
+i=5 cyc=3 fin=0
+*-* All Finished *-*
+- inc/finish_body.svh:3: Verilog $finish
+i=6 cyc=4 fin=1
+i=7 cyc=4 fin=1
+i=8 cyc=5 fin=1
+i=9 cyc=5 fin=1
+i=10 cyc=6 fin=1
+done
+exit=0
