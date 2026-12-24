@@ -190,3 +190,30 @@ arc.model @TwoGroups io !hw.modty<input x : i8, input e1 : i1, input e2 : i1, ou
   %4 = comb.add %2, %3 : i8
   arc.state_write %o = %4 : <i8>
 }
+
+// Observed states (a `name`/`names` attribute, or a tap) are exposed by the
+// state layout and may be written by the user of the model between
+// evaluations; they are never stable, and neither is logic reading them.
+// CHECK-LABEL: arc.model @Observed
+// CHECK-NOT:   arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+// CHECK:       [[R:%.+]] = arc.state_read %0
+// CHECK-NEXT:  comb.mul [[R]], [[R]]
+arc.model @Observed io !hw.modty<input en : i1, output o : i8> {
+^bb0(%arg0: !arc.storage):
+  %enS = arc.root_input "en", %arg0 : (!arc.storage) -> !arc.state<i1>
+  %o = arc.root_output "o", %arg0 : (!arc.storage) -> !arc.state<i8>
+  %r = arc.alloc_state %arg0 {name = "r"} : (!arc.storage) -> !arc.state<i8>
+  %t = arc.alloc_state %arg0 tap : (!arc.storage) -> !arc.state<i8>
+  %en = arc.state_read %enS : <i1>
+  scf.if %en {
+    %c = hw.constant 3 : i8
+    arc.state_write %r = %c : <i8>
+    arc.state_write %t = %c : <i8>
+  }
+  %1 = arc.state_read %r : <i8>
+  %2 = comb.mul %1, %1 : i8
+  %3 = arc.state_read %t : <i8>
+  %4 = comb.mul %3, %3 : i8
+  %5 = comb.add %2, %4 : i8
+  arc.state_write %o = %5 : <i8>
+}

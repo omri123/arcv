@@ -16,9 +16,12 @@
 // rest of the evaluation needs in new cache states.
 //
 // - A state or memory is stable if it is allocated in the model
-//   (`arc.alloc_state`, `arc.alloc_memory`) and every write to it is nested in
-//   a region of a top-level operation (never a write directly in the body).
-//   Inputs (`arc.root_input`) are written by the driver and are never stable.
+//   (`arc.alloc_state`, `arc.alloc_memory`), is not observable (no `name` or
+//   `names` attribute, no tap: the state layout exposes observed states, which
+//   the user of the model may write between evaluations), and every write to
+//   it is nested in a region of a top-level operation (never a write directly
+//   in the body). Inputs (`arc.root_input`) are written by the driver and are
+//   never stable.
 // - Candidates are the top-level operations after the last top-level operation
 //   that contains a write to a stable state. A candidate is stable if it is a
 //   read of a stable state or memory, or a side-effect free operation without
@@ -41,6 +44,12 @@
 // hold what its operations would compute. Models with an operation that may
 // write state storage in an unknown way (a call with a storage, state, memory
 // or pointer operand) are left unchanged.
+//
+// The flags and caches are states in the same storage. A copy of the whole
+// storage taken between two evaluations and restored later (a checkpoint)
+// restores states, flags and caches of the same instant, for which the
+// invariant holds, so it stays consistent; writing single states from
+// outside is only possible for observed states, which are never stable.
 //
 //===----------------------------------------------------------------------===//
 
@@ -135,11 +144,19 @@ void CacheStableValuesPass::runOnModel(ModelOp model) {
   if (unknownWriter)
     return;
 
-  // Stable allocatables: allocated here and only written in nested regions.
+  // Stable allocatables: allocated here, only written in nested regions, and
+  // not observable. An observed state or memory (with a `name`/`names`
+  // attribute, or tapped) is exposed by the state layout, so the user of the
+  // model can write it between evaluations (forcing a register, say).
   DenseSet<Value> stable;
-  for (Operation &op : body)
-    if (isa<AllocStateOp, AllocMemoryOp>(op))
-      stable.insert(op.getResult(0));
+  for (Operation &op : body) {
+    if (!isa<AllocStateOp, AllocMemoryOp>(op) || op.hasAttr("name") ||
+        op.hasAttr("names"))
+      continue;
+    if (auto alloc = dyn_cast<AllocStateOp>(op); alloc && alloc.getTap())
+      continue;
+    stable.insert(op.getResult(0));
+  }
   for (Operation *write : writes)
     if (write->getBlock() == &body)
       stable.erase(getWrittenAllocatable(write));
