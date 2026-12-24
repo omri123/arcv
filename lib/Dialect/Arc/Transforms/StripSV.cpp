@@ -162,11 +162,36 @@ void StripSVPass::runOnOperation() {
         Value presetValue;
         // Materialize initial value, assume zero initialization as default.
         if (reg.getPreset() && !reg.getPreset()->isZero()) {
-          assert(hw::type_isa<IntegerType>(reg.getType()) &&
-                 "cannot lower non integer preset");
-          presetValue = circt::seq::createConstantInitialValue(
-              builder, reg.getLoc(),
-              IntegerAttr::get(reg.getType(), *reg.getPreset()));
+          if (hw::type_isa<IntegerType>(reg.getType())) {
+            presetValue = circt::seq::createConstantInitialValue(
+                builder, reg.getLoc(),
+                IntegerAttr::get(reg.getType(), *reg.getPreset()));
+          } else {
+            // A register of an aggregate type: the preset holds its bits as
+            // `hw.bitcast` lays them out.
+            auto bitWidth = hw::getBitWidth(reg.getType());
+            if (bitWidth < 0 ||
+                reg.getPreset()->getBitWidth() != (unsigned)bitWidth) {
+              reg.emitOpError("preset does not match the register's width");
+              return signalPassFailure();
+            }
+            auto loc = reg.getLoc();
+            auto type = reg.getType();
+            auto preset = *reg.getPreset();
+            presetValue = seq::InitialOp::create(builder, loc, type, [&]() {
+                            auto constant = hw::ConstantOp::create(
+                                builder, loc, builder.getIntegerAttr(
+                                                  builder.getIntegerType(
+                                                      preset.getBitWidth()),
+                                                  preset));
+                            auto cast =
+                                hw::BitcastOp::create(builder, loc, type,
+                                                      constant);
+                            seq::YieldOp::create(builder, loc,
+                                                 ArrayRef<Value>{cast});
+                          })
+                              ->getResult(0);
+          }
         }
 
         Value compReg = seq::CompRegOp::create(

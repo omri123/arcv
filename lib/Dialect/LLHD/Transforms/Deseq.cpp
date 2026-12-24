@@ -1382,6 +1382,131 @@ Value Deseq::materializeProjection(OpBuilder &builder, Location loc,
   return value;
 }
 
+/// Find the signal a constant part of which `ref` is (`llhd.sig` itself, or a
+/// `sig.array_get`, `sig.struct_extract` or `sig.extract` with a constant
+/// index of one) and the initial value of that part. Returns the signal, or
+/// null if `ref` is not such a part. `init` is the part of the signal's
+/// constant initializer (null if the signal has none); `known` is false if the
+/// initializer is not a constant or the part cannot be computed from it.
+static SignalOp getPartInit(Value ref, Attribute &init, bool &known) {
+  init = {};
+  known = true;
+  if (auto sigOp = ref.getDefiningOp<SignalOp>()) {
+    if (sigOp.getInit() && !matchPattern(sigOp.getInit(), m_Constant(&init)))
+      known = false;
+    return sigOp;
+  }
+  auto getParent = [&](Value input) { return getPartInit(input, init, known); };
+  if (auto getOp = ref.getDefiningOp<SigArrayGetOp>()) {
+    APInt index;
+    if (!matchPattern(getOp.getIndex(), m_ConstantInt(&index)))
+      return {};
+    auto sigOp = getParent(getOp.getInput());
+    if (!sigOp || !known || !init)
+      return sigOp;
+    auto elements = dyn_cast<ArrayAttr>(init);
+    // Array constants list the elements from the highest index down.
+    if (!elements || index.uge(elements.size())) {
+      known = false;
+      return sigOp;
+    }
+    init = elements[elements.size() - 1 - index.getZExtValue()];
+    return sigOp;
+  }
+  if (auto extractOp = ref.getDefiningOp<SigStructExtractOp>()) {
+    auto structType = dyn_cast<hw::StructType>(
+        cast<RefType>(extractOp.getInput().getType()).getNestedType());
+    auto sigOp = getParent(extractOp.getInput());
+    if (!sigOp || !known || !init)
+      return sigOp;
+    auto fields = dyn_cast<ArrayAttr>(init);
+    auto fieldIndex =
+        structType ? structType.getFieldIndex(extractOp.getFieldAttr())
+                   : std::nullopt;
+    if (!fields || !fieldIndex || *fieldIndex >= fields.size()) {
+      known = false;
+      return sigOp;
+    }
+    init = fields[*fieldIndex];
+    return sigOp;
+  }
+  if (auto extractOp = ref.getDefiningOp<SigExtractOp>()) {
+    APInt lowBit;
+    if (!matchPattern(extractOp.getLowBit(), m_ConstantInt(&lowBit)))
+      return {};
+    auto sigOp = getParent(extractOp.getInput());
+    if (!sigOp || !known || !init)
+      return sigOp;
+    auto value = dyn_cast<IntegerAttr>(init);
+    auto width = hw::getBitWidth(
+        cast<RefType>(extractOp.getResult().getType()).getNestedType());
+    if (!value || width <= 0 ||
+        lowBit.getZExtValue() + width > value.getValue().getBitWidth()) {
+      known = false;
+      return sigOp;
+    }
+    init = IntegerAttr::get(
+        IntegerType::get(ref.getContext(), width),
+        value.getValue().extractBits(width, lowBit.getZExtValue()));
+    return sigOp;
+  }
+  return {};
+}
+
+/// The bits of a constant of an integer, array or struct type, as `hw.bitcast`
+/// lays them out: array elements and struct fields in the order the constant
+/// lists them, the first one in the most significant bits.
+static std::optional<APInt> flattenConstant(Attribute attr, Type type) {
+  if (auto intType = dyn_cast<IntegerType>(type)) {
+    auto value = dyn_cast<IntegerAttr>(attr);
+    if (!value || value.getValue().getBitWidth() != intType.getWidth())
+      return std::nullopt;
+    return value.getValue();
+  }
+  auto elements = dyn_cast<ArrayAttr>(attr);
+  if (!elements)
+    return std::nullopt;
+  SmallVector<Type> elementTypes;
+  if (auto arrayType = dyn_cast<hw::ArrayType>(type)) {
+    if (elements.size() != arrayType.getNumElements())
+      return std::nullopt;
+    elementTypes.append(elements.size(), arrayType.getElementType());
+  } else if (auto structType = dyn_cast<hw::StructType>(type)) {
+    if (elements.size() != structType.getElements().size())
+      return std::nullopt;
+    for (auto field : structType.getElements())
+      elementTypes.push_back(field.type);
+  } else {
+    return std::nullopt;
+  }
+  std::optional<APInt> result;
+  for (auto [element, elementType] : llvm::zip(elements, elementTypes)) {
+    auto bits = flattenConstant(element, elementType);
+    if (!bits)
+      return std::nullopt;
+    result = result ? result->concat(*bits) : *bits;
+  }
+  return result;
+}
+
+/// Set the preset of a register of an array or struct type: the bits of the
+/// constant initializer of the signal (or the constant part of a signal) it
+/// replaces. Without a preset the register would start at zero, and a read
+/// before the first write would not see the declaration initializer
+/// (`bit [7:0] m [8] = '{...}; always @(posedge clk) m[i] <= x;`). Constant
+/// drives at time zero are not merged (see `inferRegisterPreset`).
+static void inferAggregatePreset(seq::FirRegOp regOp, DriveInfo &drive) {
+  Attribute init;
+  bool known;
+  if (!getPartInit(drive.op.getDriven(), init, known) || !known || !init)
+    return;
+  auto bits = flattenConstant(init, regOp.getType());
+  if (!bits || bits->isZero())
+    return;
+  regOp.setPresetAttr(IntegerAttr::get(
+      IntegerType::get(regOp.getContext(), bits->getBitWidth()), *bits));
+}
+
 /// Attempt to find and set an preset (initializer) value for the newly created
 /// register. This needs to be a constant value that is either used to
 /// initialize the signal itself, or is unconditionally driven to the signal
@@ -1448,6 +1573,14 @@ static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
     if (!matchPattern(sigOp.getInit(), m_Constant(&preset)))
       return sigOp->emitError("cannot lower a nonconstant signal initializer "
                               "to a register preset");
+  } else if (!sigOp) {
+    // A register of a constant part of a signal (an element of an array with
+    // a declaration initializer, `bit [7:0] m [4] = '{...}; ... m[2] <= x;`)
+    // starts at that part of the initializer.
+    Attribute partInit;
+    bool partKnown;
+    if (getPartInit(drive.op.getDriven(), partInit, partKnown) && partKnown)
+      preset = dyn_cast_or_null<IntegerAttr>(partInit);
   }
 
   if (preset)
@@ -1460,11 +1593,12 @@ static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
   // register at the register's initial value: a simulator evaluates the
   // previous value of an event expression on the static values, so only a
   // procedural assignment at time zero is an edge.
-  if (sigOp) {
-    IntegerAttr staticValue;
-    bool staticKnown = true;
-    if (sigOp.getInit())
-      staticKnown = matchPattern(sigOp.getInit(), m_Constant(&staticValue));
+  Attribute staticAttr;
+  bool staticKnown = true;
+  if (getPartInit(drive.op.getDriven(), staticAttr, staticKnown)) {
+    IntegerAttr staticValue = dyn_cast_or_null<IntegerAttr>(staticAttr);
+    if (staticAttr && !staticValue)
+      staticKnown = false;
     auto isZero = [](IntegerAttr attr) {
       return !attr || attr.getValue().isZero();
     };
@@ -1645,9 +1779,12 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   }
 
   // Attempt to merge an initial value into the register op
-  if (isa<IntegerType>(reg.getType()))
+  if (isa<IntegerType>(reg.getType())) {
     if (failed(inferRegisterPreset(reg, drive)))
       return failure();
+  } else {
+    inferAggregatePreset(reg, drive);
+  }
 
   return success();
 }

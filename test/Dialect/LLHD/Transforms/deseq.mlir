@@ -23,6 +23,47 @@ hw.module @ClockPosEdge(in %clock: i1, in %d: i42) {
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
+// A register of a constant element of an array signal starts at that element
+// of the signal's initializer; a register of an array starts at the bits of the
+// whole initializer (first element in the most significant bits).
+// CHECK-LABEL: @ClockPosEdgeArrayInit(
+hw.module @ClockPosEdgeArrayInit(in %clock: i1, in %d: i8, in %da: !hw.array<2xi8>) {
+  %zero = hw.constant 0 : i8
+  %zeroa = hw.aggregate_constant [0 : i8, 0 : i8] : !hw.array<2xi8>
+  %init = hw.aggregate_constant [18 : i8, 52 : i8] : !hw.array<2xi8>
+  %c1 = hw.constant 1 : i1
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK-DAG: seq.firreg %d clock {{%.+}} preset 18 {seq.nonblocking, seq.static_init} : i8
+  // CHECK-DAG: seq.firreg %da clock {{%.+}} preset 4660 {name = "arr2", seq.nonblocking} : !hw.array<2xi8>
+  %value, %enable = llhd.process -> i8, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zero, %false : i8, i1)
+  ^bb1(%data: i8, %en: i1):
+    llhd.wait yield (%data, %en : i8, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%d, %true : i8, i1), ^bb1(%zero, %false : i8, i1)
+  }
+  %arr = llhd.sig %init : <!hw.array<2xi8>>
+  %elem = llhd.sig.array_get %arr[%c1] : <!hw.array<2xi8>>
+  llhd.drv %elem, %value after %time if %enable : i8
+  %value2, %enable2 = llhd.process -> !hw.array<2xi8>, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zeroa, %false : !hw.array<2xi8>, i1)
+  ^bb1(%data: !hw.array<2xi8>, %en: i1):
+    llhd.wait yield (%data, %en : !hw.array<2xi8>, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%da, %true : !hw.array<2xi8>, i1), ^bb1(%zeroa, %false : !hw.array<2xi8>, i1)
+  }
+  %arr2 = llhd.sig %init : <!hw.array<2xi8>>
+  llhd.drv %arr2, %value2 after %time if %enable2 : !hw.array<2xi8>
+}
+
 // Explicit source initializers become register presets. The signal without an
 // initializer in ClockPosEdge above produces a register without a preset.
 // CHECK-LABEL: @ClockPosEdgeExplicitInit(

@@ -50,3 +50,16 @@ hw.module @HasBeenReset(in %clock: i1, in %reset: i1, out z: i1) {
   // CHECK: hw.output [[OUT]]
   hw.output %0 : i1
 }
+
+// A register of an array type with a preset starts at the preset's bits.
+// CHECK-LABEL: hw.module @ArrayPreset(
+hw.module @ArrayPreset(in %clock: !seq.clock, in %d: !hw.array<2xi8>, out z: !hw.array<2xi8>) {
+  // CHECK:      [[INIT:%.+]] = seq.initial() {
+  // CHECK-NEXT:   [[BITS:%.+]] = hw.constant 4660 : i16
+  // CHECK-NEXT:   [[CAST:%.+]] = hw.bitcast [[BITS]] : (i16) -> !hw.array<2xi8>
+  // CHECK-NEXT:   seq.yield [[CAST]]
+  // CHECK-NEXT: }
+  // CHECK: seq.compreg %d, %clock initial [[INIT]] : !hw.array<2xi8>
+  %0 = seq.firreg %d clock %clock preset 4660 : !hw.array<2xi8>
+  hw.output %0 : !hw.array<2xi8>
+}
