@@ -1,8 +1,8 @@
 # arcv compatibility track: design note (phase-0 spike)
 
 Status: spike, written 2026-12-22, brought up to date 2026-12-24 on this fork's `arcv`
-at `e50efe750` (with `$finish`, `$stop` and `$fatal` support in arcilator); reference
-Verilator 5.054.
+at `e50efe750` (with `$finish`, `$stop` and `$fatal` support in arcilator; the branch is
+rebased on `1e5573645`, where the driver tests were rerun); reference Verilator 5.054.
 
 **Decision (2026-12-23): for phase 1 the generated model uses the installed Verilator
 runtime (option A of section 5).**
@@ -62,12 +62,16 @@ makefile that calls `$(VERILATOR) ... --build` and links `VSnitch__ALL.a` with
 5.054 and once with `VERILATOR=arcv`. Both binaries then ran every benchmark on the
 "Verilator" model of the harness.
 
-| | Result (2026-12-24, `d8cf8e23e` + this driver) |
+| | Result (2026-12-24, `d8cf8e23e` + this driver; rerun on `e50efe750`: the first 15 benchmarks identical, the rest not run) |
 |---|---|
 | Benchmarks (27: Embench, CoreMark, Dhrystone, …) | 27 of 27: same exit status, same edge count, identical data-bus trace and program output |
 | riscv-tests ISA (41) | 41 of 41 identical |
 | Total | 548,578,952 clock edges and 290,876,143 trace lines compared, no difference |
 | Lockstep inside the `arcv` build (arcilator model against the `arcv` model, all ports every cycle) | passed at the spike (9 benchmarks, 41 ISA tests); not rerun in this update |
+
+The model class generated on `e50efe750` differs from the one of the full run only in an
+`#include` and a comment (Snitch has no shadow-copied input), so the partial rerun checks
+the compiler changes in between, not the driver.
 
 "Identical data-bus trace" means: the harness logs every data-bus access with its cycle
 number (`--trace-mem`); the complete log and the program output of the two binaries have
@@ -97,11 +101,11 @@ because arcilator does not support asynchronous resets yet (without it the build
 with `'seq.firreg' op only synchronous resets are currently supported`). The hand-written
 loop of the spike is no longer needed. Both builds compile the same RTL.
 
-| | Result (2026-12-24, `d8cf8e23e` + this driver) |
+| | Result (2026-12-24, `d8cf8e23e` + this driver; rerun on `e50efe750`: the first 9 benchmarks identical, the rest not run) |
 |---|---|
-| Benchmarks (27: Embench, CoreMark, Dhrystone, …) | @@IB@@ |
-| riscv-tests ISA (50) | @@II@@ |
-| Total | @@IT@@ |
+| Benchmarks (27: Embench, CoreMark, Dhrystone, …) | 27 of 27: same exit status, same edge count, identical data-bus trace and program output |
+| riscv-tests ISA (50) | 50 of 50 identical |
+| Total | 233,280,462 clock edges and 98,585,721 trace lines compared, no difference |
 
 The asynchronous-reset approximation is not visible in these runs (reset is held over
 clock edges), but it is an approximation: Ibex counts as "runs through the driver",
@@ -132,7 +136,7 @@ Verilator 5.054.
 |---|---|
 | Can an existing Verilator harness build unchanged against the generated model? | Yes for harnesses that use ports, `eval()`, `final()`, `gotFinish()`, the context and VCD tracing: Snitch, Ibex (with the reset option), `make_hello_c`, `make_hello_binary`, the fork's own tests, and the generated mains of `test_regress`. |
 | Are the results identical to Verilator? | Cycle- and bus-identical on Snitch (68 programs) and Ibex (77 programs), sections 2.1 and 2.2; identical output on the two hello examples. Known differences are listed in section 9. |
-| What limits wider use today? | Language coverage of circt-verilog and arcilator, not the driver: of 474 attemptable `test_regress` tests 89 pass on `feb7650af`; the first blockers are the front end (197) and arcilator (86). |
+| What limits wider use today? | Language coverage of circt-verilog and arcilator, not the driver: of 474 attemptable `test_regress` tests 89 pass on `e50efe750`; the first blockers are the front end (197) and arcilator (86). |
 
 ## 3. Driver design
 
@@ -647,7 +651,7 @@ on the same machine (58 are not, for missing tools such as a constraint solver).
 | Compile only | 35 | 5 | 9 | 7 | 11 | 0 | 0 | 0 | 3 |
 | Lint only | 22 | 17 | 2 | 3 | 0 | 0 | 0 | 0 | 0 |
 | All, rerun 2026-12-24 (tree `d8cf8e23e`, this driver) | 474 | 67 (14.1%) | 80 | 196 | 114 | 2 | 0 | 9 | 6 |
-| All, rerun 2026-12-24 (tree `feb7650af`, this driver) | 474 | 89 (18.8%) | 80 | 197 | 86 | 2 | 0 | 13 | 7 |
+| All, rerun 2026-12-24 (trees `feb7650af` and `e50efe750`, this driver; the same tests in every column) | 474 | 89 (18.8%) | 80 | 197 | 86 | 2 | 0 | 13 | 7 |
 
 These rows are from the first version of the driver. A rerun with the driver of this
 branch gives the same 23 passes and nearly the same first blockers: 80 option, 196 front
@@ -657,8 +661,8 @@ design with delays is now an error; one more is a time-out).
 **Reruns (2026-12-24)** with this branch's driver: on `d8cf8e23e` **67 passes** (31 + 36;
 the driver of the spike gave 65 on the same tree, no test lost; new: `t_runflag_quiet`,
 `t_wrapper_del_context_bad`); on `feb7650af` (clocked processes that print or finish
-now compile) **89 passes** (42 + 47), 64 of the 417 attemptable simulations (spike: 1).
-On `feb7650af` thirteen attemptable tests build, run and fail the test's own check
+now compile) and on `e50efe750` **89 passes** (42 + 47, the same tests on both trees),
+64 of the 417 attemptable simulations (spike: 1). On both thirteen attemptable tests build, run and fail the test's own check
 ("runtime-wrong"):
 
 | Test | What differs | Where |
