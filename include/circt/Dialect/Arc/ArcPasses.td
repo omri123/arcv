@@ -566,6 +566,21 @@ def RemoveI0Types : Pass<"arc-remove-i0-types", "mlir::ModuleOp"> {
   let dependentDialects = ["arc::ArcDialect", "hw::HWDialect"];
 }
 
+def LowerImmediateAssertions
+    : Pass<"arc-lower-immediate-assertions", "mlir::ModuleOp"> {
+  let summary = "Lower procedural immediate assertions like Verilator";
+  let description = [{
+    Lowers `verif.assert`, `verif.assume` and `verif.cover` in processes that
+    carry a `sim.report` attribute (immediate assertions without an action
+    block, from ImportVerilog): a failing assertion prints Verilator's
+    `[T] %Error: f.sv:L: Assertion failed in HIER: 'assert' failed.` and ends
+    the simulation with a failure; a cover reports nothing.
+  }];
+  let dependentDialects = ["comb::CombDialect", "hw::HWDialect",
+                           "llhd::LLHDDialect", "sim::SimDialect",
+                           "mlir::cf::ControlFlowDialect"];
+}
+
 def ResolveHierPaths : Pass<"arc-resolve-hier-paths", "mlir::ModuleOp"> {
   let summary = "Replace `%m` hierarchical names with literals";
   let description = [{

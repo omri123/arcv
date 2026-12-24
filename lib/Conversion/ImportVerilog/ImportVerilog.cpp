@@ -365,9 +365,14 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
   // The hierarchical names of instances are only needed by `%m` and severity
   // messages; leave the IR of other designs unchanged.
   bool anyHierPath = false;
-  module.walk([&](moore::FormatHierPathOp) {
-    anyHierPath = true;
-    return WalkResult::interrupt();
+  module.walk([&](Operation *op) {
+    // An immediate assertion with a report (`sim.report`) prints the
+    // hierarchical name when it fails.
+    if (isa<moore::FormatHierPathOp>(op) || op->hasAttr("sim.report")) {
+      anyHierPath = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
   });
   if (!anyHierPath)
     module.walk([](moore::InstanceOp inst) { inst->removeAttr("sim.hier_name"); });

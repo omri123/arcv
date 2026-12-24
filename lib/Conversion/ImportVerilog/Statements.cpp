@@ -1099,13 +1099,19 @@ struct StmtVisitor {
 
       switch (stmt.assertionKind) {
       case slang::ast::AssertionKind::Assert:
-        moore::AssertOp::create(builder, loc, defer, cond, StringAttr{});
+        setSimReport(
+            moore::AssertOp::create(builder, loc, defer, cond, StringAttr{}),
+            stmt);
         return success();
       case slang::ast::AssertionKind::Assume:
-        moore::AssumeOp::create(builder, loc, defer, cond, StringAttr{});
+        setSimReport(
+            moore::AssumeOp::create(builder, loc, defer, cond, StringAttr{}),
+            stmt);
         return success();
       case slang::ast::AssertionKind::CoverProperty:
-        moore::CoverOp::create(builder, loc, defer, cond, StringAttr{});
+        setSimReport(
+            moore::CoverOp::create(builder, loc, defer, cond, StringAttr{}),
+            stmt);
         return success();
       default:
         break;
@@ -1919,6 +1925,41 @@ struct StmtVisitor {
     // Give up on any other system tasks. These will be tried again as an
     // expression later.
     return false;
+  }
+
+  /// Describe how a simulator reports a failing immediate assertion without
+  /// an action block, as Verilator does (`[T] %Error: f.sv:L: Assertion failed
+  /// in HIER: 'assert' failed.`, then a stop): the attribute `sim.report` holds
+  /// the base name and line (`place`), the path as given and line (`source`),
+  /// the scopes below the instance (`scope`, as for `%m`; the whole name if
+  /// `absolute`), the time unit and the design's finest precision in
+  /// femtoseconds. arcilator lowers the assertion with it.
+  void setSimReport(Operation *op,
+                    const slang::ast::ImmediateAssertionStatement &stmt) {
+    auto start = stmt.sourceRange.start();
+    if (!start)
+      return;
+    std::string path = context.getGivenFileName(start.buffer());
+    std::string line =
+        std::to_string(context.sourceManager.getLineNumber(start));
+    SmallVector<NamedAttribute> fields;
+    fields.push_back(builder.getNamedAttr(
+        "place",
+        builder.getStringAttr(llvm::sys::path::filename(path) + ":" + line)));
+    fields.push_back(
+        builder.getNamedAttr("source", builder.getStringAttr(path + ":" + line)));
+    auto hierName = context.getHierName(context.hierScope);
+    fields.push_back(
+        builder.getNamedAttr("scope", builder.getStringAttr(hierName.text)));
+    if (hierName.absolute)
+      fields.push_back(
+          builder.getNamedAttr("absolute", builder.getUnitAttr()));
+    fields.push_back(builder.getNamedAttr(
+        "unit", builder.getI64IntegerAttr(getUnitInFemtoseconds())));
+    fields.push_back(builder.getNamedAttr(
+        "precision",
+        builder.getI64IntegerAttr(context.getGlobalPrecisionInFemtoseconds())));
+    op->setAttr("sim.report", builder.getDictionaryAttr(fields));
   }
 
   /// Create the line printed by a severity task, in Verilator's format:

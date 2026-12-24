@@ -2917,8 +2917,12 @@ struct AssertLikeOpConversion : public OpConversionPattern<MooreOpTy> {
         op.getLabel().has_value()
             ? StringAttr::get(op->getContext(), op.getLabel().value())
             : StringAttr::get(op->getContext());
-    rewriter.replaceOpWithNewOp<VerifOpTy>(op, adaptor.getCond(), mlir::Value(),
-                                           label);
+    auto report = op->getAttr("sim.report");
+    auto newOp = rewriter.replaceOpWithNewOp<VerifOpTy>(
+        op, adaptor.getCond(), mlir::Value(), label);
+    // Keep how a simulator reports a failure (see ImportVerilog).
+    if (report)
+      newOp->setAttr("sim.report", report);
     return success();
   }
 };

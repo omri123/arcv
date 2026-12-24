@@ -2647,7 +2647,7 @@ module ImmediateAssert(input clk);
     // CHECK: [[READ_CLK:%.+]] = moore.read [[CLK]] : net<l1>
     // CHECK: [[OneBX:%.+]] = moore.constant bX : l1
     // CHECK: [[NE:%.+]] = moore.ne [[READ_CLK]], [[OneBX]] : l1 -> l1
-    // CHECK: moore.assert immediate [[NE]] : l1
+    // CHECK: moore.assert immediate [[NE]] {sim.report = {place = "basic.sv:{{[0-9]+}}", precision = {{[0-9]+}} : i64, scope = "", source = "{{.*}}basic.sv:{{[0-9]+}}", unit = {{[0-9]+}} : i64}} : l1
   always_comb begin
     assert (clk != 1'bx);
   end
@@ -2655,14 +2655,14 @@ module ImmediateAssert(input clk);
   // CHECK: moore.procedure always_comb
     // CHECK: [[C100:%.+]] = moore.constant 100 : i32
     // CHECK: [[BC:%.+]] = moore.bool_cast [[C100]] : i32 -> i1
-    // CHECK: moore.assume observed [[BC]] : i1
+    // CHECK: moore.assume observed [[BC]] {sim.report = {{.*}}} : i1
   always_comb begin
     assume #0 (100);
   end
 
   // CHECK: moore.procedure always_comb
     // CHECK: [[READ_A:%.+]] = moore.read [[A]] : ref<i1>
-    // CHECK: moore.cover final [[READ_A]] : i1
+    // CHECK: moore.cover final [[READ_A]] {sim.report = {{.*}}} : i1
   always_comb begin
     cover final (a);
   end
@@ -2730,7 +2730,7 @@ module ImmediateAssertiWithActionBlock;
   // CHECK:func.func private @check([[ARG:%.*]]: !moore.l32) {
   // CHECK:  [[C0:%.+]] = moore.constant 0 : l32
   // CHECK:  [[COND:%.+]] = moore.ugt [[ARG]], [[C0]] : l32 -> l1
-  // CHECK:  moore.assert immediate [[COND]] : l1
+  // CHECK:  moore.assert immediate [[COND]] {sim.report = {{.*}}} : l1
   function automatic void check(logic[31:0] w);
     assert (w > 0);
   endfunction
@@ -5636,8 +5636,8 @@ endmodule
 
 // CHECK-LABEL: moore.module @ModuleWithAttrs() attributes {sv.attributes = [#sv.attribute<"flag_attr">, #sv.attribute<"str_attr" = "\22hello \\\22world\\\22\22">, #sv.attribute<"int_attr" = "42">]} {
 // CHECK-NEXT:    moore.instance "u0" @Dummy() -> () {sv.attributes = [#sv.attribute<"keep_hierarchy">, #sv.attribute<"mark" = "\22val\22">, #sv.attribute<"weight" = "7">]}
-// CHECK-NEXT:    moore.instance "arr_0" @Dummy() -> () {sv.attributes = [#sv.attribute<"keep_hierarchy">]}
-// CHECK-NEXT:    moore.instance "arr_1" @Dummy() -> () {sv.attributes = [#sv.attribute<"keep_hierarchy">]}
+// CHECK-NEXT:    moore.instance "arr_0" @Dummy() -> () {sim.hier_name = "arr[0]", sv.attributes = [#sv.attribute<"keep_hierarchy">]}
+// CHECK-NEXT:    moore.instance "arr_1" @Dummy() -> () {sim.hier_name = "arr[1]", sv.attributes = [#sv.attribute<"keep_hierarchy">]}
 // CHECK-NEXT:    moore.output
 // CHECK-NEXT:  }
 (* flag_attr, str_attr = "hello \"world\"", int_attr = 42 *)

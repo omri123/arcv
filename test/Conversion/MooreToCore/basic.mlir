@@ -1692,6 +1692,9 @@ moore.module @Assert(in %cond : !moore.l1)  {
   moore.assume observed %cond  : l1
   // CHECK: verif.cover %cond label "" : i1
   moore.cover final %cond : l1
+  // The report description of ImportVerilog is kept.
+  // CHECK: verif.assert %cond label "" {sim.report = {place = "a.sv:1"}} : i1
+  moore.assert immediate %cond {sim.report = {place = "a.sv:1"}} : l1
   moore.return
   }
 }
