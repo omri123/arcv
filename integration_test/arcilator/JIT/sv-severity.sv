@@ -141,6 +141,9 @@ module names;
     names_pkg::pf();
     repeat (1) begin repeat (1) $warning("in repeat"); end
   end
+  for (genvar g = 0; g < 2; g++) begin : rg
+    initial #4 repeat (1) $warning("rg%0d", g);
+  end
 endmodule
 
 // NAMES:      names.i0
@@ -149,3 +152,5 @@ endmodule
 // NAMES:      names.unnamedblk1
 // NAMES-NEXT: names_pkg.pf
 // NAMES-NEXT: [3000] %Warning: sv-severity.sv:{{[0-9]+}}: names.unnamedblk1_1.unnamedblk1_2: in repeat
+// NAMES-NEXT: [4000] %Warning: sv-severity.sv:{{[0-9]+}}: names.rg[0].unnamedblk1_3: rg0
+// NAMES-NEXT: [4000] %Warning: sv-severity.sv:{{[0-9]+}}: names.rg[1].unnamedblk1_4: rg1

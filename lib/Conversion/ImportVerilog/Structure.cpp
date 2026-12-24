@@ -4880,8 +4880,9 @@ uint64_t Context::getGlobalPrecisionInFemtoseconds() {
 }
 
 namespace {
-/// Numbers the `repeat` loops of a module in source order, by syntax: the
-/// iterations of a generate loop share their statements' syntax.
+/// Numbers the `repeat` loops of a module in elaboration order, as Verilator
+/// does: in source order, with the iterations of a generate loop one after
+/// the other (`g[0]` gets `unnamedblk1_2` and `g[1]` `unnamedblk1_3`).
 struct RepeatNumberer
     : public slang::ast::ASTVisitor<RepeatNumberer,
                                     slang::ast::VisitFlags::Statements |
@@ -4891,10 +4892,8 @@ struct RepeatNumberer
   explicit RepeatNumberer(DenseMap<const void *, unsigned> &numbers)
       : numbers(numbers) {}
   void handle(const slang::ast::RepeatLoopStatement &stmt) {
-    const void *key = stmt.syntax ? (const void *)stmt.syntax
-                                  : (const void *)&stmt;
-    if (!numbers.count(key))
-      numbers[key] = ++next;
+    if (!numbers.count(&stmt))
+      numbers[&stmt] = ++next;
     visitDefault(stmt);
   }
   // Instances are numbered by their own module.
@@ -4908,17 +4907,11 @@ struct RepeatNumberer
 
 std::string
 Context::getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt) {
-  // The module the loop is in; a loop in a generate loop with several
-  // iterations is not named (Verilator's numbering there is not checked).
+  // The module the loop is in.
   const slang::ast::InstanceBodySymbol *body = nullptr;
-  for (auto *s = hierScope; s; s = s->asSymbol().getParentScope()) {
-    auto &sym = s->asSymbol();
-    if (auto *array = sym.as_if<slang::ast::GenerateBlockArraySymbol>())
-      if (array->entries.size() > 1)
-        return {};
-    if ((body = sym.as_if<slang::ast::InstanceBodySymbol>()))
+  for (auto *s = hierScope; s; s = s->asSymbol().getParentScope())
+    if ((body = s->asSymbol().as_if<slang::ast::InstanceBodySymbol>()))
       break;
-  }
   if (!body ||
       body->getDefinition().definitionKind ==
           slang::ast::DefinitionKind::Interface)
@@ -4928,9 +4921,7 @@ Context::getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt) {
     RepeatNumberer numberer(numbers);
     body->visit(numberer);
   }
-  const void *key =
-      stmt.syntax ? (const void *)stmt.syntax : (const void *)&stmt;
-  auto it = numbers.find(key);
+  auto it = numbers.find(&stmt);
   if (it == numbers.end())
     return {};
   return "unnamedblk1_" + std::to_string(it->second);

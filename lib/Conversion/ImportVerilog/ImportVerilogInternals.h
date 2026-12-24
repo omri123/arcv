@@ -842,8 +842,9 @@ struct Context {
   /// each is in, and its Verilator name (empty if it cannot be named).
   SmallVector<std::pair<const slang::ast::Scope *, std::string>> repeatScopes;
   /// Verilator's name of the scope of a `repeat` loop, `unnamedblk1_N`: the
-  /// loops of a module are numbered in source order; empty if it cannot be
-  /// named (a loop in a generate loop with several iterations).
+  /// loops of a module are numbered in elaboration order (source order, the
+  /// iterations of a generate loop one after the other); empty if it cannot
+  /// be named (a loop in an interface).
   std::string getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt);
   DenseMap<const slang::ast::InstanceBodySymbol *,
            DenseMap<const void *, unsigned>>

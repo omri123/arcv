@@ -54,4 +54,11 @@ module Top;
     repeat (1) for (int j = 0; j < 1; j++) $display("%m");
     Pkg::pf();
   end
+  // The `repeat` loops of a generate loop are numbered iteration by
+  // iteration, after the ones before it in the module.
+  // CHECK: moore.fmt.hier_path
+  // CHECK-NEXT: moore.fmt.literal ".gr[0].unnamedblk1_3"
+  // CHECK: moore.fmt.hier_path
+  // CHECK-NEXT: moore.fmt.literal ".gr[1].unnamedblk1_4"
+  for (genvar g = 0; g < 2; g++) begin : gr initial repeat (1) $display("%m"); end
 endmodule
