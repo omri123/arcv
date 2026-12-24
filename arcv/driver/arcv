@@ -682,7 +682,7 @@ def instrument_terminations(mlir_path, sources=()):
             return spelled.get(os.path.realpath(where[0]), where[0]), where[1]
         return where
 
-    out, failures, count = [], [], 0
+    out, failures, count, renamed = [], [], 0, False
     op = re.compile(r"^(\s*)(sim\.terminate\s+(success|failure)|sim\.pause)\b.*?\bloc\((.*)\)\s*$")
     for line in lines:
         m = op.match(line)
@@ -695,13 +695,34 @@ def instrument_terminations(mlir_path, sources=()):
                 count += 1
                 out.append(f"{m.group(1)}{name} = sim.fmt.literal {mlir_string(msg)}")
                 out.append(f"{m.group(1)}sim.proc.print {name}")
-            elif where not in failures:
-                failures.append(where)
+            else:
+                if where not in failures:
+                    failures.append(where)
+                # A front end that records the place of a $stop/$fatal for the
+                # model's own message (`sim.source = "<file>:<line>"`): name the
+                # file as given on the command line, as Verilator does.
+                src = re.search(r'\bsim\.source = "((?:[^"\\]|\\.)*):(\d+)"', line)
+                if src:
+                    name = given((mlir_unescape(src.group(1)), int(src.group(2))))[0]
+                    new = f'sim.source = {mlir_string(name + ":" + src.group(2))}'
+                    if new != src.group(0):
+                        line = line[:src.start()] + new + line[src.end():]
+                        renamed = True
         out.append(line)
-    if count:
+    if count or renamed:
         with open(mlir_path, "w", encoding="utf-8") as f:
             f.write("\n".join(out))
     return failures
+
+
+def model_reports_stop(mlir_path):
+    """True when the front end marks its `$stop`/`$fatal` operations with the
+    `sim.source` place: arcilator then prints Verilator's `%Error: <file>:<line>:
+    Verilog $stop` and `Aborting...` lines itself (and the model class must not
+    print them again)."""
+    op = re.compile(r"^\s*(sim\.terminate\s+failure|sim\.pause)\b.*\bsim\.source\b")
+    with open(mlir_path, encoding="utf-8", errors="replace") as f:
+        return any(op.match(line) for line in f)
 
 
 def type_bits(ty):
@@ -888,7 +909,8 @@ class {p}___024root {{
 """
 
 
-def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=None):
+def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=None,
+               model_reports_stop=False):
     shadows = "\n".join(f"    {x.ctype} {x.cname}{{}};" for x in ports if not x.aliased)
     inits = []
     for x in ports:
@@ -921,6 +943,7 @@ def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=N
 #include "circt/Dialect/Arc/Runtime/ArcRuntime.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -987,7 +1010,7 @@ struct {p}__ArcvImpl {{
         if (status == 1) {{
             context->gotFinish(true);
         }} else {{
-            vl_stop({stop_file}, {stop_line}, instanceName.c_str());
+{(STOP_SELF if model_reports_stop else STOP_RUNTIME).format(stop_file=stop_file, stop_line=stop_line)}
         }}
     }}
 }};
@@ -1080,6 +1103,21 @@ unsigned {p}::threads() const {{ return 1; }}
 
 {trace_code}
 """
+
+
+# Status 2 ($stop, $fatal, or a stopping $error): the end of vl_stop() of the
+# runtime.  Either the runtime prints Verilator's message, or the model has
+# already printed it (newer front ends, see model_reports_stop) and only the
+# rest is done: error and finish flags, flush and exit callbacks, exit 1.
+STOP_RUNTIME = """            vl_stop({stop_file}, {stop_line}, instanceName.c_str());"""
+STOP_SELF = """            context->gotError(true);
+            context->gotFinish(true);
+            if (context->fatalOnError()) {{
+                Verilated::runFlushCallbacks();
+                Verilated::runExitCallbacks();
+                context->threadPoolShutdown();
+                std::exit(1);
+            }}"""
 
 
 def cxx_string(text):
@@ -1733,6 +1771,7 @@ def main(argv):
         top, raw_ports = module_ports(mlir, opts.top)
         delays = check_timing(mlir, opts)
         stop_sites = instrument_terminations(mlir, opts.vfiles + opts.libfiles)
+        self_stop = model_reports_stop(mlir)
         # Verilator: V + the --top-module name, else V + the first source file's base name.
         prefix = opts.prefix or "V" + mangle(
             opts.top or os.path.splitext(os.path.basename(opts.vfiles[0]))[0])
@@ -1832,7 +1871,7 @@ def main(argv):
         write(f"{prefix}__pch.h", f'// {NOTE.format(top=top)}\n#include "{prefix}.h"\n')
         stop_site = stop_sites[0] if len(stop_sites) == 1 else None
         write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec,
-                                          stop_site))
+                                          stop_site, self_stop))
         if opts.main:
             main_cpp = os.path.join(mdir, f"{prefix}__main.cpp")
             write(f"{prefix}__main.cpp", gen_main(prefix, top, opts.timing, delays))

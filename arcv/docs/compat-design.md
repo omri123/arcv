@@ -1,7 +1,7 @@
 # arcv compatibility track: design note (phase-0 spike)
 
 Status: spike, written 2026-12-22, brought up to date 2026-12-24 on this fork's `arcv`
-at `d8cf8e23e` (with `$finish`, `$stop` and `$fatal` support in arcilator); reference
+at `feb7650af` (with `$finish`, `$stop` and `$fatal` support in arcilator); reference
 Verilator 5.054.
 
 **Decision (2026-12-23): for phase 1 the generated model uses the installed Verilator
@@ -132,7 +132,7 @@ Verilator 5.054.
 |---|---|
 | Can an existing Verilator harness build unchanged against the generated model? | Yes for harnesses that use ports, `eval()`, `final()`, `gotFinish()`, the context and VCD tracing: Snitch, Ibex (with the reset option), `make_hello_c`, `make_hello_binary`, the fork's own tests, and the generated mains of `test_regress`. |
 | Are the results identical to Verilator? | Cycle- and bus-identical on Snitch (68 programs) and Ibex (77 programs), sections 2.1 and 2.2; identical output on the two hello examples. Known differences are listed in section 9. |
-| What limits wider use today? | Language coverage of circt-verilog and arcilator, not the driver: of 474 attemptable `test_regress` tests 67 pass on `d8cf8e23e`; the first blockers are the front end (196) and arcilator (114). |
+| What limits wider use today? | Language coverage of circt-verilog and arcilator, not the driver: of 474 attemptable `test_regress` tests 89 pass on `feb7650af`; the first blockers are the front end (197) and arcilator (86). |
 
 ## 3. Driver design
 
@@ -309,7 +309,7 @@ runtime:
 |---|---|---|
 | `$finish` | prints `- <file>:<line>: Verilog $finish` where the statement runs, sets `gotFinish()`; the rest of the time step runs | the same line, printed by the model at the same point: the driver inserts a print of it before every `sim.terminate success` of the front end's output, with the source line taken from the location (`circt-verilog --mlir-print-debuginfo`; the file named as on the command line). After the evaluation, `contextp->gotFinish(true)` |
 | `eval()` after `$finish` | evaluates: processes woken by input changes still run, `final` runs | the same: `arcRuntimeEval` skips a terminated model, so the class calls the model's eval function directly; the flag stays set, and the model itself no longer resumes processes that wait for time (arcilator's `$finish` semantics) |
-| `$stop`, `$fatal` | `vl_stop()`: `%Error: <file>:<line>: Verilog $stop`, `Aborting...`, exit status 1 (unless the context is set not to stop on errors); ignored once the simulation has finished | `vl_stop()` of the runtime, called when the evaluation returns status 2 (the model gives status 2 only if no `$finish` came first). The position is known when the design has one `$stop`/`$fatal` statement; with several the message has none (`%Error: Verilog $stop`) |
+| `$stop`, `$fatal` | `vl_stop()`: `%Error: <file>:<line>: Verilog $stop`, `Aborting...`, exit status 1 (unless the context is set not to stop on errors); ignored once the simulation has finished | when the evaluation returns status 2 (the model gives it only if no `$finish` came first): `vl_stop()` of the runtime; the position is known when the design has one `$stop`/`$fatal` statement, with several the message has none (`%Error: Verilog $stop`). A front end that marks these operations with their place (`sim.source`) makes the model print the two lines itself, at the right position; the driver detects that in the front end's output and then only does the rest of `vl_stop()` (error and finish flags, flush and exit callbacks, exit status 1) |
 | `$finish` in `final`, in `initial` at time 0, in a loop, from a macro | as above | the same (status checked after `initial`, every `eval()` and `final()`) |
 | `$stop`/`$fatal` in `final`; `$finish` in a task | stops / finishes | rejected by arcilator (error, no model) |
 
@@ -644,17 +644,19 @@ on the same machine (58 are not, for missing tools such as a constraint solver).
 | Compile only | 35 | 5 | 9 | 7 | 11 | 0 | 0 | 0 | 3 |
 | Lint only | 22 | 17 | 2 | 3 | 0 | 0 | 0 | 0 | 0 |
 | All, rerun 2026-12-24 (tree `d8cf8e23e`, this driver) | 474 | 67 (14.1%) | 80 | 196 | 114 | 2 | 0 | 9 | 6 |
+| All, rerun 2026-12-24 (tree `feb7650af`, this driver) | 474 | 89 (18.8%) | 80 | 197 | 86 | 2 | 0 | 13 | 7 |
 
 These rows are from the first version of the driver. A rerun with the driver of this
 branch gives the same 23 passes and nearly the same first blockers: 80 option, 196 front
 end, 168 arcilator, 2 port type, 5 other (one test moved because `--no-timing` on a
 design with delays is now an error; one more is a time-out).
 
-**Rerun on `d8cf8e23e` (2026-12-24)** with this branch's driver: **67 passes** (31 + 36;
+**Reruns (2026-12-24)** with this branch's driver: on `d8cf8e23e` **67 passes** (31 + 36;
 the driver of the spike gave 65 on the same tree, no test lost; new: `t_runflag_quiet`,
-`t_wrapper_del_context_bad`); 43 of the 417 attemptable simulations pass (spike: 1).
-Nine attemptable tests now build, run and fail the test's
-own check ("runtime-wrong"):
+`t_wrapper_del_context_bad`); on `feb7650af` (clocked processes that print or finish
+now compile) **89 passes** (42 + 47), 64 of the 417 attemptable simulations (spike: 1).
+On `feb7650af` thirteen attemptable tests build, run and fail the test's own check
+("runtime-wrong"):
 
 | Test | What differs | Where |
 |---|---|---|
@@ -662,7 +664,7 @@ own check ("runtime-wrong"):
 | `t_runflag_errorlimit_bad` | `$error` does not stop (row 1; the driver warns) | back end |
 | `t_timescale_default` | `$printtimescale` text (row 9) | front end |
 | `t_define_override_empty` | `%s` of an empty string (row 5b) | back end |
-| `t_array_packed_sign`, `t_math_pow3`, `t_math_signed3_noopt`, `t_repeat` | the design's own self-check finds a wrong value and calls `$stop`; exit status 1 as Verilator gives for a failing test | back end (values) |
+| `t_array_packed_sign`, `t_math_pow3`, `t_math_signed3_noopt`, `t_repeat`, and on `feb7650af` also `t_case_itemwidth`, `t_castdyn_enum`, `t_gen_intdot`, `t_tri_eqcase` | the design's own self-check finds a wrong value and calls `$stop`; exit status 1 as Verilator gives for a failing test | back end (values) |
 | `t_flag_xinitial_0` | the test reads a file that only Verilator's code generator writes | not attemptable by construction |
 
 Apart from the last row, the table above and the notes below are from the spike's first

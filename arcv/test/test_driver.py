@@ -236,6 +236,37 @@ class FrontEndText(unittest.TestCase):
             self.assertEqual(arcv.find_error_tasks([os.path.join(CASES, "errors.sv")], []),
                              (os.path.join(CASES, "errors.sv"), 4))
 
+    def test_stop_reported_by_model(self):
+        """A front end that records the place of $stop/$fatal (`sim.source`)
+        makes the model print Verilator's message itself; the class then only
+        exits.  The place is renamed to the file as given."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.mlir")
+            src = os.path.join(d, "t.sv")
+            open(src, "w").close()
+            with open(path, "w") as f:
+                f.write("\n".join([
+                    "module {",
+                    "  llhd.process {",
+                    f'    sim.pause quiet {{sim.source = "{os.path.relpath(src)}:8"}} loc("x.sv":8:3)',
+                    "  }",
+                    "}"]))
+            self.assertTrue(arcv.model_reports_stop(path))
+            arcv.instrument_terminations(path, [src])
+            with open(path) as f:
+                self.assertIn(f'sim.source = "{src}:8"', f.read())
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "m.mlir")
+            with open(path, "w") as f:
+                f.write('    sim.pause quiet loc("x.sv":8:3)\n')
+            self.assertFalse(arcv.model_reports_stop(path))
+        ports = [arcv.Port("in", "clk", 1)]
+        own = arcv.gen_source("Vt", "t", ports, "sym", "", stop_site=("t.sv", 8))
+        self.assertIn('vl_stop("t.sv", 8, ', own)
+        theirs = arcv.gen_source("Vt", "t", ports, "sym", "", model_reports_stop=True)
+        self.assertNotIn("vl_stop(", theirs)
+        self.assertIn("std::exit(1);", theirs)
+
     def test_names_for_cxx_and_mlir(self):
         self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
         self.assertEqual(arcv.mlir_string('x"\n'), '"x\\22\\0A"')
