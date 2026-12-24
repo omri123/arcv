@@ -1023,12 +1023,15 @@ void {p}::eval_step() {{
     {p}__ArcvImpl& impl = *m_impl;
     uint8_t* const state = impl.state;
     impl.setTime(contextp()->time());
+    // Inputs first: as with Verilator, values the application set before the
+    // first eval() are visible to initial blocks.  (Ports that alias the
+    // state are written there directly.)
+{nl.join(copy_in)}
     if (!impl.started) {{
         impl.started = true;
         m_didInit = true;
         impl.report(contextp(), impl.call([&] {{ return arcRuntimeInitialize(impl.instance); }}));
     }}
-{nl.join(copy_in)}
     uint64_t status;
     if (!impl.terminationSeen) {{
         status = impl.call([&] {{ return arcRuntimeEval(impl.instance); }});

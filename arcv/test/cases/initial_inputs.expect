@@ -1,0 +1,7 @@
+initial: clk=0 a=42 w=70000
+after eval0 q=0
+i=0 q=0
+i=1 q=0
+i=2 q=2
+i=3 q=2
+exit=0

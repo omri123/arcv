@@ -392,6 +392,8 @@ ALL_CASES = [
     Case("finish_stop", "finish", "t", args=["1"]),
     Case("stop", "stop", "s", args=["0"]),
     Case("fatal", "fatal", "s", args=["0"], harness="stop", xfail=FATAL),
+    # Inputs set before the first eval() are seen by initial blocks.
+    Case("initial_inputs", "initial_inputs", "ii"),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().
