@@ -29,6 +29,8 @@ hw.module @FailureInProcess(in %c: i1) {
   // CHECK-NEXT: arc.terminate [[CTX]], false
   // CHECK-NEXT: cf.cond_br [[FIRST]], ^[[HALT:.+]], ^[[REST:.+]]
   // CHECK-NEXT: ^[[HALT]]:
+  // CHECK-NEXT: [[MSG:%.+]] = sim.fmt.literal "%Error: src.sv:7: Verilog $stop\0AAborting...\0A"
+  // CHECK-NEXT: sim.proc.print [[MSG]]
   // CHECK-NEXT: ub.unreachable {arc.failure_stop}
   // CHECK-NEXT: ^[[REST]]:
   // CHECK-NEXT: sim.proc.print
@@ -41,7 +43,7 @@ hw.module @FailureInProcess(in %c: i1) {
   llhd.process {
     cf.cond_br %c, ^stop, ^go
   ^stop:
-    sim.terminate failure, quiet
+    sim.terminate failure, quiet {sim.source = "src.sv:7"}
     sim.proc.print %msg
     sim.pause quiet
     sim.proc.print %msg

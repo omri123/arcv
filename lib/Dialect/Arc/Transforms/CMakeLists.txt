@@ -32,6 +32,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   PrintCostModel.cpp
   RemoveDeadStates.cpp
   RemoveI0Types.cpp
+  ResolveHierPaths.cpp
   ResolveXMRRef.cpp
   SimplifyVariadicOps.cpp
   SplitFuncs.cpp

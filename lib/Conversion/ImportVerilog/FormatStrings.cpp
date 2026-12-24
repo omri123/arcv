@@ -109,6 +109,10 @@ struct FormatStringParser {
       bool useEscapes = std::isupper(specifier);
       fragments.push_back(
           moore::FormatHierPathOp::create(builder, loc, useEscapes));
+      // Named blocks and the subroutine around the statement follow the
+      // instance's path.
+      if (auto suffix = context.getHierScopeSuffix(); !suffix.empty())
+        emitLiteral(suffix);
       return success();
     }
 

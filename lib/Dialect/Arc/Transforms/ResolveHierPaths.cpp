@@ -1,0 +1,227 @@
+//===----------------------------------------------------------------------===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Replace `sim.fmt.hier_path` (`%m`) with the hierarchical name of the module
+// instance it is in, as a literal. A module instantiated several times along
+// different paths is specialized: each path gets its own copy of the modules
+// above a `sim.fmt.hier_path`, so that every copy prints its own name. The
+// copies are flattened into the top module later anyway.
+//
+// The name starts with the name of the top module, as in Verilator's
+// `--binary` models (`top.u.v`), or with `root` if it is given.
+//
+//===----------------------------------------------------------------------===//
+
+#include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/HW/HWInstanceGraph.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
+#include "circt/Dialect/Sim/SimOps.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Pass/Pass.h"
+
+namespace circt {
+namespace arc {
+#define GEN_PASS_DEF_RESOLVEHIERPATHS
+#include "circt/Dialect/Arc/ArcPasses.h.inc"
+} // namespace arc
+} // namespace circt
+
+using namespace circt;
+using namespace mlir;
+
+namespace {
+struct ResolveHierPathsPass
+    : public arc::impl::ResolveHierPathsBase<ResolveHierPathsPass> {
+  using ResolveHierPathsBase::ResolveHierPathsBase;
+  void runOnOperation() override;
+
+  /// Whether a module, or a module it instantiates, contains a
+  /// `sim.fmt.hier_path`.
+  bool needsPath(hw::HWModuleOp module);
+  /// Make `module` print `path`: replace its hier path ops, and specialize the
+  /// modules it instantiates. Returns the module to instantiate for this path
+  /// (the module itself the first time, a copy afterwards).
+  hw::HWModuleOp specialize(hw::HWModuleOp module, const std::string &path);
+
+  SymbolTable *symbolTable = nullptr;
+  DenseMap<Operation *, bool> needsPathCache;
+  DenseSet<Operation *> used;
+  /// Unmodified copies (not in the IR) of the modules specialized so far.
+  DenseMap<Operation *, Operation *> pristine;
+};
+} // namespace
+
+bool ResolveHierPathsPass::needsPath(hw::HWModuleOp module) {
+  if (auto it = needsPathCache.find(module); it != needsPathCache.end())
+    return it->second;
+  needsPathCache[module] = false; // guards against (invalid) recursion
+  bool result = false;
+  module.walk([&](Operation *op) {
+    if (isa<sim::FormatHierPathOp>(op)) {
+      result = true;
+      return WalkResult::interrupt();
+    }
+    if (auto inst = dyn_cast<hw::InstanceOp>(op))
+      if (auto child = symbolTable->lookup<hw::HWModuleOp>(
+              inst.getReferencedModuleNameAttr()))
+        if (needsPath(child)) {
+          result = true;
+          return WalkResult::interrupt();
+        }
+    return WalkResult::advance();
+  });
+  needsPathCache[module] = result;
+  return result;
+}
+
+hw::HWModuleOp ResolveHierPathsPass::specialize(hw::HWModuleOp module,
+                                                const std::string &path) {
+  if (!needsPath(module))
+    return module;
+  if (!used.insert(module).second) {
+    // Copy the module as it was before its first specialization.
+    auto copy = cast<hw::HWModuleOp>(pristine.lookup(module)->clone());
+    copy.setPrivate();
+    OpBuilder(module).insert(copy);
+    symbolTable->insert(copy);
+    needsPathCache[copy] = true;
+    used.insert(copy);
+    module = copy;
+  } else {
+    pristine[module] = module->clone();
+  }
+  module.walk([&](sim::FormatHierPathOp op) {
+    OpBuilder builder(op);
+    op.replaceAllUsesWith(
+        sim::FormatLiteralOp::create(builder, op.getLoc(), path).getResult());
+    op.erase();
+  });
+  module.walk([&](hw::InstanceOp inst) {
+    auto child = symbolTable->lookup<hw::HWModuleOp>(
+        inst.getReferencedModuleNameAttr());
+    if (!child)
+      return;
+    auto specialized =
+        specialize(child, path + "." + inst.getInstanceName().str());
+    if (specialized != child)
+      inst.setModuleNameAttr(
+          FlatSymbolRefAttr::get(specialized.getModuleNameAttr()));
+  });
+  return module;
+}
+
+/// The value a predecessor's terminator passes to argument `index` of `block`,
+/// or null if unknown.
+static Value getIncomingValue(Operation *term, Block *block, unsigned index) {
+  if (auto waitOp = dyn_cast<llhd::WaitOp>(term))
+    return waitOp.getDest() == block ? waitOp.getDestOperands()[index]
+                                     : Value{};
+  auto branchOp = dyn_cast<BranchOpInterface>(term);
+  if (!branchOp)
+    return {};
+  Value value;
+  for (unsigned succ = 0; succ < term->getNumSuccessors(); ++succ) {
+    if (term->getSuccessor(succ) != block)
+      continue;
+    auto operands = branchOp.getSuccessorOperands(succ);
+    if (index < operands.getProducedOperandCount())
+      return {};
+    auto operand = operands[index];
+    if (!operand || (value && value != operand))
+      return {};
+    value = operand;
+  }
+  return value;
+}
+
+/// Replace block arguments of format string type that receive the same
+/// literal from every predecessor with that literal. A `sim.fmt.hier_path`
+/// that CSE merged across the waits of a process reaches the later parts of
+/// the process as such an argument; once it is a literal, it need not be
+/// carried across the wait (a format string has no bit width and cannot be
+/// stored as process state).
+static void forwardLiteralArguments(Operation *root) {
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    root->walk([&](Block *block) {
+      if (block->isEntryBlock())
+        return;
+      for (auto arg : llvm::make_early_inc_range(block->getArguments())) {
+        if (!isa<sim::FormatStringType>(arg.getType()))
+          continue;
+        std::optional<StringRef> literal;
+        bool same = !block->hasNoPredecessors();
+        for (auto *pred : block->getPredecessors()) {
+          auto value =
+              getIncomingValue(pred->getTerminator(), block, arg.getArgNumber());
+          auto literalOp =
+              value ? value.getDefiningOp<sim::FormatLiteralOp>() : nullptr;
+          if (!literalOp ||
+              (literal && *literal != literalOp.getLiteral())) {
+            same = false;
+            break;
+          }
+          literal = literalOp.getLiteral();
+        }
+        if (!same || !literal)
+          continue;
+        OpBuilder builder = OpBuilder::atBlockBegin(block);
+        arg.replaceAllUsesWith(
+            sim::FormatLiteralOp::create(builder, arg.getLoc(), *literal)
+                .getResult());
+        // Drop the argument and the operands that fed it.
+        unsigned index = arg.getArgNumber();
+        for (auto *pred : block->getPredecessors()) {
+          auto *term = pred->getTerminator();
+          if (auto waitOp = dyn_cast<llhd::WaitOp>(term)) {
+            waitOp.getDestOperandsMutable().erase(index);
+            continue;
+          }
+          auto branchOp = cast<BranchOpInterface>(term);
+          for (unsigned succ = 0; succ < term->getNumSuccessors(); ++succ)
+            if (term->getSuccessor(succ) == block)
+              branchOp.getSuccessorOperands(succ).erase(index);
+        }
+        block->eraseArgument(index);
+        changed = true;
+      }
+    });
+  }
+}
+
+void ResolveHierPathsPass::runOnOperation() {
+  SymbolTable table(getOperation());
+  symbolTable = &table;
+  auto &instanceGraph = getAnalysis<hw::InstanceGraph>();
+  SmallVector<hw::HWModuleOp> tops;
+  auto topNodes = instanceGraph.getInferredTopLevelNodes();
+  if (failed(topNodes))
+    return signalPassFailure();
+  for (auto *node : *topNodes)
+    if (auto module = dyn_cast_or_null<hw::HWModuleOp>(
+            node->getModule().getOperation()))
+      tops.push_back(module);
+  for (auto top : tops)
+    specialize(top, root.empty() ? top.getModuleName().str() : root.getValue());
+  for (auto [module, copy] : pristine)
+    copy->erase();
+  // Hier path ops left in modules no top instantiates: name the module.
+  getOperation().walk([&](sim::FormatHierPathOp op) {
+    auto module = op->getParentOfType<hw::HWModuleOp>();
+    OpBuilder builder(op);
+    op.replaceAllUsesWith(
+        sim::FormatLiteralOp::create(builder, op.getLoc(),
+                                     module ? module.getModuleName() : "")
+            .getResult());
+    op.erase();
+  });
+  forwardLiteralArguments(getOperation());
+}

@@ -2361,6 +2361,13 @@ Context::defineFunction(const slang::ast::SubroutineSymbol &subroutine) {
   timeScale = subroutine.getTimeScale().value_or(slang::TimeScale());
   llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
+  // `%m` in the body names the subroutine.
+  auto prevHierScopeNames = std::move(hierScopeNames);
+  hierScopeNames.clear();
+  hierScopeNames.push_back(std::string(subroutine.name));
+  llvm::scope_exit hierScopeGuard(
+      [&] { hierScopeNames = std::move(prevHierScopeNames); });
+
   // DPI-C imported functions are extern declarations with no Verilog body.
   // Leave the func.func without a body region so it survives as an external
   // symbol and calls to it are not eliminated.

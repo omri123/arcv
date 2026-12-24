@@ -811,10 +811,16 @@ void LowerArraysPass::runOnOperation() {
   }
 
   // Apply some cleanup patterns to optimize away ArrayRefAllocOps.
+  // Region simplification is off: merging identical blocks would turn
+  // differing constants into block arguments, such as the `sim.fmt.literal`
+  // of two prints, which the LLVM lowering of `sim.proc.print` cannot handle.
   RewritePatternSet cleanupPatterns(&getContext());
   cleanupPatterns.add<OptimizeReturnOfAlloc>(&getContext());
-  if (failed(
-          applyPatternsGreedily(getOperation(), std::move(cleanupPatterns)))) {
+  GreedyRewriteConfig cleanupConfig;
+  cleanupConfig.setRegionSimplificationLevel(
+      mlir::GreedySimplifyRegionLevel::Disabled);
+  if (failed(applyPatternsGreedily(getOperation(), std::move(cleanupPatterns),
+                                   cleanupConfig))) {
     return signalPassFailure();
   }
 }

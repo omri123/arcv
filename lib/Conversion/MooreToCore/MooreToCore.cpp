@@ -3872,49 +3872,53 @@ struct ReadMemBIOpConversion : public OpConversionPattern<ReadMemBIOp> {
 // Simulation Control Conversion
 //===----------------------------------------------------------------------===//
 
+/// Keep the source location of a `$stop`/`$fatal`/`$error` as a string on the
+/// simulation control op (`sim.source`, `file:line`), for simulators that
+/// report it when the simulation stops (arcilator prints Verilator's
+/// `%Error: file:line: Verilog $stop`). The op's own location does not survive
+/// printing the IR without debug info.
+static void setSourceAttr(Operation *newOp, Location loc, StringAttr source,
+                          ConversionPatternRewriter &rewriter) {
+  // ImportVerilog sets the place as Verilator names it; else use the location.
+  if (source)
+    newOp->setAttr("sim.source", source);
+  else if (auto fileLoc = loc->findInstanceOf<FileLineColLoc>())
+    newOp->setAttr("sim.source",
+                   rewriter.getStringAttr(fileLoc.getFilename().getValue() +
+                                          ":" + Twine(fileLoc.getLine())));
+}
+
 // moore.builtin.stop -> sim.pause
 static LogicalResult convert(StopBIOp op, StopBIOp::Adaptor adaptor,
                              ConversionPatternRewriter &rewriter) {
-  rewriter.replaceOpWithNewOp<sim::PauseOp>(op, /*verbose=*/false);
+  auto loc = op.getLoc();
+  auto source = op->getAttrOfType<StringAttr>("sim.source");
+  auto newOp = rewriter.replaceOpWithNewOp<sim::PauseOp>(op, /*verbose=*/false);
+  setSourceAttr(newOp, loc, source, rewriter);
   return success();
 }
 
 // moore.builtin.finish -> sim.terminate
 static LogicalResult convert(FinishBIOp op, FinishBIOp::Adaptor adaptor,
                              ConversionPatternRewriter &rewriter) {
-  rewriter.replaceOpWithNewOp<sim::TerminateOp>(op, op.getExitCode() == 0,
-                                                /*verbose=*/false);
-  return success();
+  auto loc = op.getLoc();
+  auto source = op->getAttrOfType<StringAttr>("sim.source");
+  bool success = op.getExitCode() == 0;
+  auto newOp = rewriter.replaceOpWithNewOp<sim::TerminateOp>(
+      op, success, /*verbose=*/false);
+  if (!success)
+    setSourceAttr(newOp, loc, source, rewriter);
+  return mlir::success();
 }
 
 // moore.builtin.severity -> sim.proc.print
+// The message is the complete diagnostic line (ImportVerilog formats it like
+// Verilator); it is printed as a line of its own.
 static LogicalResult convert(SeverityBIOp op, SeverityBIOp::Adaptor adaptor,
                              ConversionPatternRewriter &rewriter) {
-
-  std::string severityString;
-
-  switch (op.getSeverity()) {
-  case (Severity::Fatal):
-    severityString = "Fatal: ";
-    break;
-  case (Severity::Error):
-    severityString = "Error: ";
-    break;
-  case (Severity::Warning):
-    severityString = "Warning: ";
-    break;
-  case (Severity::Info):
-    severityString = "Info: ";
-    break;
-  }
-
-  // The message is printed as a line of its own, like a `$display`.
-  auto prefix =
-      sim::FormatLiteralOp::create(rewriter, op.getLoc(), severityString);
   auto newline = sim::FormatLiteralOp::create(rewriter, op.getLoc(), "\n");
   auto message = sim::FormatStringConcatOp::create(
-      rewriter, op.getLoc(),
-      ValueRange{prefix, adaptor.getMessage(), newline});
+      rewriter, op.getLoc(), ValueRange{adaptor.getMessage(), newline});
   rewriter.replaceOpWithNewOp<sim::PrintFormattedProcOp>(op, message);
   return success();
 }

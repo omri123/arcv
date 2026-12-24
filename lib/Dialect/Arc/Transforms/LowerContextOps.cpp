@@ -85,6 +85,14 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
            << "with a failure status outside a process (e.g. `$fatal` or "
               "`$stop` in a function that is not inlined) is not supported";
 
+  // The source location comes from the `sim.source` attribute (MooreToCore),
+  // else from the op's location.
+  std::string place = "?:0";
+  if (auto source = op->getAttrOfType<StringAttr>("sim.source"))
+    place = source.getValue().str();
+  else if (auto fileLoc = loc->findInstanceOf<FileLineColLoc>())
+    place = (fileLoc.getFilename().getValue() + ":" + Twine(fileLoc.getLine()))
+                .str();
   auto context = InferredContextOp::create(rewriter, loc);
   auto status = GetTerminationStatusOp::create(rewriter, loc, context);
   auto zero = hw::ConstantOp::create(rewriter, loc, rewriter.getI8Type(), 0);
@@ -96,6 +104,10 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
   auto *block = terminate->getBlock();
   auto *rest = rewriter.splitBlock(block, std::next(terminate->getIterator()));
   auto *stop = rewriter.createBlock(rest);
+  // Report the stop as Verilator's `vl_stop` does, on standard output.
+  auto text = sim::FormatLiteralOp::create(
+      rewriter, loc, "%Error: " + place + ": Verilog $stop\nAborting...\n");
+  sim::PrintFormattedProcOp::create(rewriter, loc, text);
   // Mark the stop: the halt it becomes is only reached after a failure, which
   // ends the simulation, so it does not change how the process is scheduled
   // (see `isStaticTrigger` in LowerState).

@@ -80,7 +80,9 @@ module fatal;
 endmodule
 
 // FATAL:      before
-// FATAL-NEXT: Fatal: boom 7
+// FATAL-NEXT: [2] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in fatal: boom 7
+// FATAL-NEXT: %Error: {{.*}}sv-finish.sv:{{[0-9]+}}: Verilog $stop
+// FATAL-NEXT: Aborting...
 // FATAL-NOT:  not printed
 
 module stop;
@@ -93,6 +95,8 @@ module stop;
 endmodule
 
 // STOP:      before
+// STOP-NEXT: %Error: {{.*}}sv-finish.sv:{{[0-9]+}}: Verilog $stop
+// STOP-NEXT: Aborting...
 // STOP-NOT:  not printed
 
 // ERR: simulation terminated with failure status 2
@@ -121,7 +125,9 @@ module fatalstep;
 endmodule
 
 // STEP:      checking
-// STEP-NEXT: Fatal: timeout
+// STEP-NEXT: [10] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in fatalstep: timeout
+// STEP-NEXT: %Error: {{.*}}sv-finish.sv:{{[0-9]+}}: Verilog $stop
+// STEP-NEXT: Aborting...
 // STEP-NOT:  not printed
 
 module finishfatal;
@@ -129,7 +135,7 @@ module finishfatal;
   final $display("final");
 endmodule
 
-// FF:      Fatal: after finish
+// FF:      [1] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in finishfatal: after finish
 // FF-NEXT: still here
 // FF-NEXT: final
 
@@ -191,7 +197,9 @@ module blockfatal;
 endmodule
 
 // BF:      blk a=1
-// BF-NEXT: Fatal: F
+// BF-NEXT: [0] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in blockfatal: F
+// BF-NEXT: %Error: {{.*}}sv-finish.sv:{{[0-9]+}}: Verilog $stop
+// BF-NEXT: Aborting...
 // BF-NOT:  not printed
 
 module posfatal;
@@ -202,7 +210,9 @@ module posfatal;
 endmodule
 
 // PF:      pos t=0
-// PF-NEXT: Fatal: F
+// PF-NEXT: [0] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in posfatal: F
+// PF-NEXT: %Error: {{.*}}sv-finish.sv:{{[0-9]+}}: Verilog $stop
+// PF-NEXT: Aborting...
 // PF-NOT:  not printed
 
 // After a `$finish`, the block still runs, and its `$fatal` is ignored.
@@ -218,6 +228,6 @@ module finishblockfatal;
 endmodule
 
 // FBF:      blk a=1
-// FBF-NEXT: Fatal: F
+// FBF-NEXT: [3] %Fatal: sv-finish.sv:{{[0-9]+}}: Assertion failed in finishblockfatal: F
 // FBF-NEXT: blk after a=1
 // FBF-NEXT: final

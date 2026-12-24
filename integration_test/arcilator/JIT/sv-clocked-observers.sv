@@ -47,5 +47,7 @@ endmodule
 // FATAL:      cnt=0
 // FATAL-NEXT: cnt=1
 // FATAL-NEXT: cnt=2
-// FATAL-NEXT: Fatal: cnt 2
+// FATAL-NEXT: [25] %Fatal: sv-clocked-observers.sv:{{[0-9]+}}: Assertion failed in fatal: cnt 2
+// FATAL-NEXT: %Error: {{.*}}sv-clocked-observers.sv:{{[0-9]+}}: Verilog $stop
+// FATAL-NEXT: Aborting...
 // FATAL-NOT:  not printed

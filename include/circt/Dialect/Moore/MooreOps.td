@@ -3348,12 +3348,14 @@ def SeverityAttr : I32EnumAttr<"Severity", "Diagnostic severity", [
 def SeverityBIOp : Builtin<"severity"> {
   let summary = "Print a diagnostic message";
   let description = [{
-    Prints the given format string to the standard diagnostic output of the
-    simulator. In most cases this should be stderr. This corresponds to the
-    `$info`, `$warning`, `$error`, and `$fatal` system tasks. Message formatting
-    is handled by `moore.fmt.*` ops. This only handles the message printing of
-    `$fatal`; printing of the additional statistics and the call to `$finish`
-    must be done through the `finish_message` and `finish` ops.
+    Prints the given format string as a line of its own to the diagnostic
+    output of the simulator. This corresponds to the `$info`, `$warning`,
+    `$error`, and `$fatal` system tasks. The message is the complete line:
+    ImportVerilog formats it like Verilator (severity, time, source location,
+    hierarchical name and the user message), with `moore.fmt.*` ops. This only
+    handles the message printing; printing of the additional statistics and the
+    call to `$finish` must be done through the `finish_message` and `finish`
+    ops.
 
     See IEEE 1800-2017 § 20.10 "Severity tasks".
   }];

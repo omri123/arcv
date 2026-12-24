@@ -808,6 +808,20 @@ struct Context {
   /// The time scale currently in effect.
   slang::TimeScale timeScale;
 
+  /// Names of the named blocks and the subroutine enclosing the statement
+  /// being converted, below the module instance. `%m` (and the scope of a
+  /// severity message) is the instance's path followed by these, as in
+  /// `top.u.my_task.my_block`.
+  SmallVector<std::string> hierScopeNames;
+  /// The part of `%m` below the module instance: `.name` for each entry of
+  /// `hierScopeNames`.
+  std::string getHierScopeSuffix() const {
+    std::string suffix;
+    for (auto &name : hierScopeNames)
+      suffix += "." + name;
+    return suffix;
+  }
+
   /// Variable to track the value of the current function's implicit `this`
   /// reference
   Value currentThisRef = {};

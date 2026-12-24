@@ -1891,47 +1891,46 @@ func.func @SimulationControl() {
   moore.builtin.finish_message false
   moore.builtin.finish_message true
 
-  // CHECK-NEXT: sim.pause quiet
+  // The source location of a stop or failure is kept as `sim.source`.
+  // CHECK-NEXT: sim.pause quiet {sim.source = "{{.*}}basic.mlir:{{[0-9]+}}"}
   moore.builtin.stop
 
-  // CHECK-NEXT: sim.terminate success, quiet
+  // CHECK-NEXT: sim.terminate success, quiet{{$}}
   moore.builtin.finish 0
-  // CHECK-NEXT: sim.terminate failure, quiet
+  // CHECK-NEXT: sim.terminate failure, quiet {sim.source = "{{.*}}basic.mlir:{{[0-9]+}}"}
   moore.builtin.finish 42
 
   return
 }
 
+// The message is the complete line (formatted by ImportVerilog); it is printed
+// as a line of its own.
 // CHECK-LABEL: @SeverityToPrint
 func.func @SeverityToPrint() {
   // CHECK: [[MSG:%.*]] = sim.fmt.literal "Fatal condition met!"
-  // CHECK-NEXT: [[PFX:%.*]] = sim.fmt.literal "Fatal: "
   // CHECK-NEXT: [[NL:%.*]] = sim.fmt.literal "\0A"
-  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[PFX]], [[MSG]], [[NL]])
+  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[MSG]], [[NL]])
   // CHECK-NEXT: sim.proc.print [[CONCAT]]
   %0 = moore.fmt.literal "Fatal condition met!"
   moore.builtin.severity fatal %0
 
   // CHECK: [[MSG:%.*]] = sim.fmt.literal "Error condition met!"
-  // CHECK-NEXT: [[PFX:%.*]] = sim.fmt.literal "Error: "
   // CHECK-NEXT: [[NL:%.*]] = sim.fmt.literal "\0A"
-  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[PFX]], [[MSG]], [[NL]])
+  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[MSG]], [[NL]])
   // CHECK-NEXT: sim.proc.print [[CONCAT]]
   %1 = moore.fmt.literal "Error condition met!"
   moore.builtin.severity error %1
 
   // CHECK: [[MSG:%.*]] = sim.fmt.literal "Warning condition met!"
-  // CHECK-NEXT: [[PFX:%.*]] = sim.fmt.literal "Warning: "
   // CHECK-NEXT: [[NL:%.*]] = sim.fmt.literal "\0A"
-  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[PFX]], [[MSG]], [[NL]])
+  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[MSG]], [[NL]])
   // CHECK-NEXT: sim.proc.print [[CONCAT]]
   %2 = moore.fmt.literal "Warning condition met!"
   moore.builtin.severity warning %2
 
   // CHECK: [[MSG:%.*]] = sim.fmt.literal "Info condition met!"
-  // CHECK-NEXT: [[PFX:%.*]] = sim.fmt.literal "Info: "
   // CHECK-NEXT: [[NL:%.*]] = sim.fmt.literal "\0A"
-  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[PFX]], [[MSG]], [[NL]])
+  // CHECK-NEXT: [[CONCAT:%.*]] = sim.fmt.concat ([[MSG]], [[NL]])
   // CHECK-NEXT: sim.proc.print [[CONCAT]]
   %3 = moore.fmt.literal "Info condition met!"
   moore.builtin.severity info %3

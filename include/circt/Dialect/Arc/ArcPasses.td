@@ -566,6 +566,22 @@ def RemoveI0Types : Pass<"arc-remove-i0-types", "mlir::ModuleOp"> {
   let dependentDialects = ["arc::ArcDialect", "hw::HWDialect"];
 }
 
+def ResolveHierPaths : Pass<"arc-resolve-hier-paths", "mlir::ModuleOp"> {
+  let summary = "Replace `%m` hierarchical names with literals";
+  let description = [{
+    Replaces each `sim.fmt.hier_path` with the hierarchical name of the module
+    instance it is in, as a `sim.fmt.literal`. Modules instantiated along
+    several paths are specialized so that each instance prints its own name.
+    The name starts with the top module's name (as in Verilator's `--binary`
+    models), or with `root` if given.
+  }];
+  let options = [
+    Option<"root", "root", "std::string", "\"\"",
+           "Name of the top instance (default: the top module's name)">
+  ];
+  let dependentDialects = ["sim::SimDialect"];
+}
+
 def ResolveXMRRef : Pass<"arc-resolve-xmr", "mlir::ModuleOp"> {
   let summary = "Resolve sv.xmr.ref into direct signal references";
   let description = [{

@@ -20,6 +20,7 @@
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/raw_ostream.h"
 
 using namespace mlir;
@@ -282,6 +283,14 @@ struct StmtVisitor {
   // their contents extracted directly, however fork-join blocks require special
   // handling.
   LogicalResult visit(const slang::ast::BlockStatement &stmt) {
+    // A named block is part of the hierarchical name (`%m`) of its contents.
+    bool named = stmt.blockSymbol && !stmt.blockSymbol->name.empty();
+    if (named)
+      context.hierScopeNames.push_back(std::string(stmt.blockSymbol->name));
+    llvm::scope_exit popName([&] {
+      if (named)
+        context.hierScopeNames.pop_back();
+    });
     moore::JoinKind kind;
     switch (stmt.blockKind) {
     case slang::ast::StatementBlockKind::Sequential:
@@ -1399,6 +1408,24 @@ struct StmtVisitor {
     auto nameId = subroutine.knownNameId;
     auto args = expr.arguments();
 
+    // The source file as named on the command line (not made relative to the
+    // working directory, as for diagnostics) and the line of the call, as
+    // Verilator reports them: `path:line`.
+    auto callStart = expr.sourceRange.start();
+    std::string sourcePath =
+        callStart ? std::string(context.sourceManager.getRawFileName(
+                        callStart.buffer()))
+                  : std::string();
+    std::string sourcePlace =
+        sourcePath + ":" +
+        std::to_string(callStart ? context.sourceManager.getLineNumber(callStart)
+                                 : 0);
+    // Mark a stop or failure with that place (see MooreToCore).
+    auto markSource = [&](Operation *op) {
+      if (callStart)
+        op->setAttr("sim.source", builder.getStringAttr(sourcePlace));
+    };
+
     // The `$cast` system call is handled by `Context::convertSystemCall` in the
     // `Expressions.cpp` file. Skip it is order to avoid visiting the
     // `EmptyArgument` node.
@@ -1410,7 +1437,7 @@ struct StmtVisitor {
 
     if (nameId == ksn::Stop) {
       createFinishMessage(args.size() >= 1 ? args[0] : nullptr);
-      moore::StopBIOp::create(builder, loc);
+      markSource(moore::StopBIOp::create(builder, loc));
       return true;
     }
 
@@ -1645,18 +1672,23 @@ struct StmtVisitor {
       if (failed(maybeMessage))
         return failure();
       auto message = maybeMessage.value();
+      bool hasMessage = !args.empty() && message != Value{};
 
-      if (message == Value{})
-        message = moore::FormatLiteralOp::create(builder, loc, "");
-      moore::SeverityBIOp::create(builder, loc, *severity, message);
+      moore::SeverityBIOp::create(
+          builder, loc, *severity,
+          createSeverityLine(*severity, hasMessage ? message : Value{},
+                             llvm::sys::path::filename(sourcePath).str() +
+                                 sourcePlace.substr(sourcePath.size())));
 
-      // Handle the `$fatal` case which behaves like a `$finish` with a failure
-      // status. Whether the process continues after it is up to the
-      // simulator: arcilator stops it unless the simulation has already
-      // finished, as Verilator does.
-      if (severity == Severity::Fatal) {
-        createFinishMessage(verbosityExpr);
-        moore::FinishBIOp::create(builder, loc, 1);
+      // `$fatal` behaves like a `$finish` with a failure status. So does
+      // `$error`, as in Verilator, which stops at the first error by default
+      // (`+verilator+error+limit+1`). Whether the process continues after it is
+      // up to the simulator: arcilator stops it unless the simulation has
+      // already finished, as Verilator does.
+      if (severity == Severity::Fatal || severity == Severity::Error) {
+        if (severity == Severity::Fatal)
+          createFinishMessage(verbosityExpr);
+        markSource(moore::FinishBIOp::create(builder, loc, 1));
       }
       return true;
     }
@@ -1884,6 +1916,81 @@ struct StmtVisitor {
     // Give up on any other system tasks. These will be tried again as an
     // expression later.
     return false;
+  }
+
+  /// Create the line printed by a severity task, in Verilator's format:
+  ///   [T] %Error: file.sv:L: Assertion failed in HIER: MESSAGE
+  ///   [T] %Fatal: file.sv:L: Assertion failed in HIER: MESSAGE
+  ///   [T] %Warning: file.sv:L: HIER: MESSAGE
+  ///   [T] -Info: file.sv:L: HIER: MESSAGE
+  /// `T` is `$time` (rounded) in units of the time precision, `file.sv` the
+  /// base name of the source file, `HIER` the hierarchical name of the scope
+  /// (as `%m`); `: MESSAGE` is left out without a message.
+  Value createSeverityLine(moore::Severity severity, Value message,
+                           StringRef place) {
+    SmallVector<Value> fragments;
+    auto literal = [&](StringRef text) {
+      fragments.push_back(moore::FormatLiteralOp::create(builder, loc, text));
+    };
+
+    // The current time like Verilator's: `$time` (in time units, rounded),
+    // expressed in units of the precision.
+    Value now = moore::TimeBIOp::create(builder, loc);
+    Value femtos = moore::TimeToLogicOp::create(builder, loc, now);
+    auto intType = cast<moore::IntType>(femtos.getType());
+    uint64_t unitFs = getUnitInFemtoseconds();
+    uint64_t precisionFs = getPrecisionInFemtoseconds();
+    auto half = moore::ConstantOp::create(builder, loc, intType, unitFs / 2);
+    auto unit = moore::ConstantOp::create(builder, loc, intType, unitFs);
+    auto ratio = moore::ConstantOp::create(
+        builder, loc, intType, precisionFs ? unitFs / precisionFs : 1);
+    Value time = moore::AddOp::create(builder, loc, femtos, half);
+    time = moore::DivUOp::create(builder, loc, time, unit);
+    time = moore::MulOp::create(builder, loc, time, ratio);
+    literal("[");
+    fragments.push_back(moore::FormatIntOp::create(
+        builder, loc, time, moore::IntFormat::Decimal, moore::IntAlign::Right,
+        moore::IntPadding::Space, builder.getI32IntegerAttr(0),
+        /*isSigned=*/false));
+
+    switch (severity) {
+    case moore::Severity::Fatal:
+      literal(("] %Fatal: " + place + ": Assertion failed in ").str());
+      break;
+    case moore::Severity::Error:
+      literal(("] %Error: " + place + ": Assertion failed in ").str());
+      break;
+    case moore::Severity::Warning:
+      literal(("] %Warning: " + place + ": ").str());
+      break;
+    case moore::Severity::Info:
+      literal(("] -Info: " + place + ": ").str());
+      break;
+    }
+    fragments.push_back(
+        moore::FormatHierPathOp::create(builder, loc, /*useEscapes=*/false));
+    if (auto suffix = context.getHierScopeSuffix(); !suffix.empty())
+      literal(suffix);
+    if (message) {
+      literal(": ");
+      fragments.push_back(message);
+    }
+    return moore::FormatConcatOp::create(builder, loc, fragments);
+  }
+
+  /// A time scale value of the current scope in femtoseconds.
+  static uint64_t getFemtoseconds(slang::TimeScaleValue value) {
+    auto exp = 5 - static_cast<unsigned>(value.unit);
+    uint64_t scale = static_cast<uint64_t>(value.magnitude);
+    while (exp-- > 0)
+      scale *= 1000;
+    return scale;
+  }
+  uint64_t getUnitInFemtoseconds() {
+    return getFemtoseconds(context.timeScale.base);
+  }
+  uint64_t getPrecisionInFemtoseconds() {
+    return getFemtoseconds(context.timeScale.precision);
   }
 
   /// Create the optional diagnostic message print for finish-like ops.
