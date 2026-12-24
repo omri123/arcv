@@ -210,3 +210,41 @@ arc.define @sub2(%arg0: i4, %arg1: i4) -> i4 {
   %0 = comb.add %arg0, %arg1 : i4
   arc.output %0 : i4
 }
+
+//--- maxusers
+// RUN: circt-opt %t/maxusers --arc-inline | FileCheck %t/maxusers --check-prefix=ONE
+// RUN: circt-opt %t/maxusers --arc-inline=max-users=2 | FileCheck %t/maxusers --check-prefix=TWO
+// RUN: circt-opt %t/maxusers --arc-inline="max-users=2 min-ops=5" | FileCheck %t/maxusers --check-prefix=ONE
+
+// An arc with more than `max-body-ops` operations and two users stays a call
+// by default and is inlined at both users with `max-users=2`; an arc with
+// three users stays a call. With `min-ops=5` the 4-op arc is too small.
+// ONE-LABEL: func.func @TwoUsers
+// ONE-COUNT-2: arc.call @Big
+// ONE: arc.call @Big3
+// TWO-LABEL: func.func @TwoUsers
+// TWO-NOT: arc.call @Big(
+// TWO-COUNT-3: arc.call @Big3
+// TWO-NOT: arc.define @Big(
+func.func @TwoUsers(%a: i4, %b: i4) -> (i4, i4, i4, i4, i4) {
+  %0 = arc.call @Big(%a, %b) : (i4, i4) -> i4
+  %1 = arc.call @Big(%b, %a) : (i4, i4) -> i4
+  %2 = arc.call @Big3(%a, %b) : (i4, i4) -> i4
+  %3 = arc.call @Big3(%b, %a) : (i4, i4) -> i4
+  %4 = arc.call @Big3(%a, %a) : (i4, i4) -> i4
+  return %0, %1, %2, %3, %4 : i4, i4, i4, i4, i4
+}
+arc.define @Big(%arg0: i4, %arg1: i4) -> i4 {
+  %0 = comb.add %arg0, %arg1 : i4
+  %1 = comb.mul %0, %arg1 : i4
+  %2 = comb.xor %1, %arg0 : i4
+  %3 = comb.sub %2, %0 : i4
+  arc.output %3 : i4
+}
+arc.define @Big3(%arg0: i4, %arg1: i4) -> i4 {
+  %0 = comb.add %arg0, %arg1 : i4
+  %1 = comb.mul %0, %arg1 : i4
+  %2 = comb.xor %1, %arg0 : i4
+  %3 = comb.sub %2, %0 : i4
+  arc.output %3 : i4
+}

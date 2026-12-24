@@ -254,7 +254,14 @@ bool InlineArcsAnalysis::shouldInline(mlir::CallOpInterface callOp) const {
   if (numOpsInArc.at(arcName) <= options.maxNonTrivialOpsInBody)
     return true;
 
-  return usersPerArc.at(arcName) == 1;
+  unsigned users = usersPerArc.at(arcName);
+  if (users == 1)
+    return true;
+  // Arcs with a few users are inlined only if they are large: smaller ones
+  // are inlined by LLVM later anyway, and inlining them here early changes
+  // the code without removing work.
+  return users <= options.maxUsers &&
+         numOpsInArc.at(arcName) >= options.minOpsMultiUser;
 }
 
 DefineOp InlineArcsAnalysis::getArc(mlir::CallOpInterface callOp) const {
@@ -325,6 +332,8 @@ void InlineArcsPass::runOnOperation() {
   InlineArcsOptions options;
   options.intoArcsOnly = intoArcsOnly;
   options.maxNonTrivialOpsInBody = maxNonTrivialOpsInBody;
+  options.maxUsers = maxUsers;
+  options.minOpsMultiUser = minOpsMultiUser;
   InlineArcsStatistics statistics;
   InlineArcsAnalysis analysis(statistics, options);
   ArcInliner inliner(analysis);

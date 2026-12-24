@@ -158,6 +158,17 @@ static llvm::cl::opt<bool> shouldGroupArrayStates(
                    "array state"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> inlineMaxUsers(
+    "inline-max-users",
+    llvm::cl::desc("Inline arcs with at most this many users if they have at "
+                   "least --inline-min-ops operations"),
+    llvm::cl::init(2), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<unsigned> inlineMinOps(
+    "inline-min-ops",
+    llvm::cl::desc("Minimum size of an arc with several users to inline"),
+    llvm::cl::init(50), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldInline("inline", llvm::cl::desc("Inline arcs"),
                                         llvm::cl::init(true),
                                         llvm::cl::cat(mainCategory));
@@ -445,6 +456,8 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   ArcStateLoweringOptions loweringOpt;
   loweringOpt.shouldInline = shouldInline;
   loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
+  loweringOpt.inlineMaxUsers = inlineMaxUsers;
+  loweringOpt.inlineMinOps = inlineMinOps;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;
   populateArcStateLoweringPipeline(pm, loweringOpt);
 

@@ -101,6 +101,15 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Compute logic that depends only on clocked states once "
                      "per change of those states"),
       llvm::cl::init(true)};
+  Option<unsigned> inlineMaxUsers{
+      *this, "inline-max-users",
+      llvm::cl::desc("Inline arcs with at most this many users if they have "
+                     "at least inline-min-ops operations"),
+      llvm::cl::init(2)};
+  Option<unsigned> inlineMinOps{
+      *this, "inline-min-ops",
+      llvm::cl::desc("Minimum size of an arc with several users to inline"),
+      llvm::cl::init(50)};
   Option<bool> shouldGroupArrayStates{
       *this, "group-array-states",
       llvm::cl::desc("Keep register files written as separate registers in "

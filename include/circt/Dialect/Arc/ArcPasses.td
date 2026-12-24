@@ -130,6 +130,11 @@ def InlineArcs : Pass<"arc-inline" , "mlir::ModuleOp"> {
            "Call operations to inline">,
     Option<"maxNonTrivialOpsInBody", "max-body-ops", "unsigned", "3",
            "Max number of non-trivial ops in the region to be inlined">,
+    Option<"maxUsers", "max-users", "unsigned", "1",
+           "Inline arcs that have at most this many users (see min-ops)">,
+    Option<"minOpsMultiUser", "min-ops", "unsigned", "0",
+           "Arcs with more than one user are only inlined (up to max-users) "
+           "if they have at least this many non-trivial ops">,
   ];
 }
 

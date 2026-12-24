@@ -121,8 +121,12 @@ void circt::populateArcStateLoweringPipeline(
   // TODO: InlineArcs seems to not properly handle scf.if operations, thus the
   // following is commented out
   // pm.addPass(arc::createMuxToControlFlow());
-  if (options.shouldInline)
-    pm.addPass(arc::createInlineArcs());
+  if (options.shouldInline) {
+    arc::InlineArcsOptions inlineOpts;
+    inlineOpts.maxUsers = options.inlineMaxUsers;
+    inlineOpts.minOpsMultiUser = options.inlineMinOps;
+    pm.addPass(arc::createInlineArcs(inlineOpts));
+  }
   // After inlining, so the register-file read ports are in the model.
   if (options.shouldGroupArrayStates)
     pm.addPass(arc::createGroupArrayStates());
