@@ -532,8 +532,9 @@ Value ModuleLowering::detectPosedge(Value clock, Value initialClock) {
 /// an edge at the first evaluation that never happened.
 ///
 /// `simple` is set if the clock is computed from a single source through
-/// clock casts, clock inversions, inversions (`xor` with all ones) and bit
-/// selections only, possibly inside arcs, and the source's initial value is
+/// clock casts, clock inversions, inversions (`xor` with all ones), bit
+/// selections, constant array elements and struct fields only, possibly
+/// inside arcs, and the source's initial value is
 /// its static value: a signal (its initializer is the declaration's;
 /// procedural assignments drive it later), a state result marked
 /// `arc.static_init` (see LLHD's Deseq), or a module input (its value when the
@@ -609,8 +610,13 @@ bool ModuleLowering::collectLogicSources(Value clock,
            inner});
       continue;
     }
+    // Constant array elements and struct fields, like in a simple chain.
+    if (auto getOp = dyn_cast<hw::ArrayGetOp>(op);
+        getOp && !matchPattern(getOp.getIndex(), m_Constant()))
+      return false;
     if (isa<comb::CombDialect>(op->getDialect()) ||
-        isa<seq::ToClockOp, seq::FromClockOp, seq::ClockInverterOp>(op)) {
+        isa<hw::ArrayGetOp, hw::StructExtractOp, seq::ToClockOp,
+            seq::FromClockOp, seq::ClockInverterOp>(op)) {
       for (auto operand : op->getOperands())
         worklist.push_back({operand, calls});
       continue;
@@ -675,6 +681,17 @@ ModuleLowering::ClockInfo ModuleLowering::getChainClockInfo(Value clock) {
       continue;
     }
     if (auto extractOp = dyn_cast<comb::ExtractOp>(op)) {
+      value = extractOp.getInput();
+      continue;
+    }
+    // A constant element of an array, a field of a struct.
+    if (auto getOp = dyn_cast<hw::ArrayGetOp>(op)) {
+      if (!matchPattern(getOp.getIndex(), m_Constant()))
+        return info;
+      value = getOp.getInput();
+      continue;
+    }
+    if (auto extractOp = dyn_cast<hw::StructExtractOp>(op)) {
       value = extractOp.getInput();
       continue;
     }

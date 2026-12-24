@@ -2288,3 +2288,34 @@ hw.module @InitialClockGatedUnmarked(in %c: i1, in %d: i42) {
   %divclock = seq.to_clock %div
   %r = arc.state @IdI42Arc(%d) clock %divclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
 }
+
+// A constant element of an array state (an array register marked
+// `arc.static_init`) and a field of a struct state are simple clocks: their
+// detectors start at the clock's initial value.
+// CHECK-LABEL: arc.model @InitialClockFromArrayElement
+hw.module @InitialClockFromArrayElement(in %c: !seq.clock, in %d: !hw.array<2xi1>, in %e: !hw.struct<a: i1, b: i1>, in %x: i42) {
+  // CHECK: arc.initial {
+  // CHECK:   hw.array_get
+  // CHECK:   arc.state_write
+  // CHECK:   hw.struct_extract
+  // CHECK:   arc.state_write
+  // CHECK: }
+  %c1 = hw.constant true
+  %init = hw.aggregate_constant [true, false] : !hw.array<2xi1>
+  %arr = arc.state @IdArr2(%d) clock %c initial (%init : !hw.array<2xi1>) latency 1 {names = ["arr"], arc.static_init = array<i1: true>, seq.simple_clock} : (!hw.array<2xi1>) -> !hw.array<2xi1>
+  %el = hw.array_get %arr[%c1] : !hw.array<2xi1>, i1
+  %clk = seq.to_clock %el
+  %q = arc.state @IdI42Arc(%x) clock %clk latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  %sinit = hw.aggregate_constant [true, false] : !hw.struct<a: i1, b: i1>
+  %st = arc.state @IdStruct(%e) clock %c initial (%sinit : !hw.struct<a: i1, b: i1>) latency 1 {names = ["st"], arc.static_init = array<i1: true>, seq.simple_clock} : (!hw.struct<a: i1, b: i1>) -> !hw.struct<a: i1, b: i1>
+  %fa = hw.struct_extract %st["a"] : !hw.struct<a: i1, b: i1>
+  %sclk = seq.to_clock %fa
+  %r = arc.state @IdI42Arc(%x) clock %sclk latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+arc.define @IdArr2(%arg0: !hw.array<2xi1>) -> !hw.array<2xi1> {
+  arc.output %arg0 : !hw.array<2xi1>
+}
+arc.define @IdStruct(%arg0: !hw.struct<a: i1, b: i1>) -> !hw.struct<a: i1, b: i1> {
+  arc.output %arg0 : !hw.struct<a: i1, b: i1>
+}

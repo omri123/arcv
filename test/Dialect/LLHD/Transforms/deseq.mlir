@@ -34,7 +34,7 @@ hw.module @ClockPosEdgeArrayInit(in %clock: i1, in %d: i8, in %da: !hw.array<2xi
   %c1 = hw.constant 1 : i1
   %time = llhd.constant_time <0ns, 1d>
   // CHECK-DAG: seq.firreg %d clock {{%.+}} preset 18 {seq.nonblocking, seq.static_init} : i8
-  // CHECK-DAG: seq.firreg %da clock {{%.+}} preset 4660 {name = "arr2", seq.nonblocking} : !hw.array<2xi8>
+  // CHECK-DAG: seq.firreg %da clock {{%.+}} preset 4660 {name = "arr2", seq.nonblocking, seq.static_init} : !hw.array<2xi8>
   %value, %enable = llhd.process -> i8, i1 {
     %true = hw.constant true
     %false = hw.constant false
@@ -73,7 +73,7 @@ hw.module @ClockPosEdgeNestedArrayInit(in %clock: i1, in %da: !hw.array<2xarray<
   %row0 = hw.aggregate_constant [1 : i8, 2 : i8] : !hw.array<2xi8>
   %init = hw.array_create %row0, %row1 : !hw.array<2xi8>
   %time = llhd.constant_time <0ns, 1d>
-  // CHECK: seq.firreg %da clock {{%.+}} preset 16909060 {name = "arr", seq.nonblocking} : !hw.array<2xarray<2xi8>>
+  // CHECK: seq.firreg %da clock {{%.+}} preset 16909060 {name = "arr", seq.nonblocking, seq.static_init} : !hw.array<2xarray<2xi8>>
   %value, %enable = llhd.process -> !hw.array<2xarray<2xi8>>, i1 {
     %true = hw.constant true
     %false = hw.constant false

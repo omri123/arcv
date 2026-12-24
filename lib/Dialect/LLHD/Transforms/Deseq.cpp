@@ -1545,10 +1545,20 @@ static void inferAggregatePreset(seq::FirRegOp regOp, DriveInfo &drive) {
     return;
   Attribute init;
   bool known;
-  if (!getPartInit(drive.op.getDriven(), init, known) || !known || !init)
+  if (!getPartInit(drive.op.getDriven(), init, known) || !known)
     return;
+  // The register starts at the static value of its variable (no drive at
+  // time zero is merged here): mark it like an integer register, see
+  // `inferRegisterPreset`.
+  if (!init) {
+    regOp->setAttr("seq.static_init", UnitAttr::get(regOp.getContext()));
+    return;
+  }
   auto bits = flattenConstant(init, regOp.getType());
-  if (!bits || bits->isZero())
+  if (!bits)
+    return;
+  regOp->setAttr("seq.static_init", UnitAttr::get(regOp.getContext()));
+  if (bits->isZero())
     return;
   regOp.setPresetAttr(IntegerAttr::get(
       IntegerType::get(regOp.getContext(), bits->getBitWidth()), *bits));
