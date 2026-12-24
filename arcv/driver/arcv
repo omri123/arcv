@@ -1601,15 +1601,17 @@ def include_conflicts(opts):
     ones.  The front end (slang) looks in the including file's directory first,
     then in the -I/+incdir+ directories, with the name as written.
 
-    Macro-named includes (`include `NAME) are resolved from the defines on the
-    command line and the `define lines seen so far (preprocessor conditions
-    are not evaluated).  Returns (conflicts, unresolved): conflicts are
+    The sources are read in order with their `ifdef/`ifndef/`elsif/`else/
+    `endif conditions evaluated against the macros defined so far (command
+    line, `define, `undef), so inactive branches are skipped.  Macro-named
+    includes (`include `NAME) are resolved from the active definition.  Returns (conflicts, unresolved): conflicts are
     (including file, name, Verilator's file, the front end's file) where both
     find a file and they are different files; unresolved are (including
     file, macro) for macro-named includes whose value is not a known string."""
     strip = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
     token = re.compile(r'`define[ \t]+(\w+)[ \t]*(?:\(([^)]*)\))?[ \t]*([^\n]*)'
-                       r'|`include\s*(?:"([^"]+)"|`(\w+))')
+                       r'|`include\s*(?:"([^"]+)"|`(\w+))'
+                       r'|`(ifdef|ifndef|elsif)\s+(\w+)|`(else|endif)\b|`undef\s+(\w+)')
     macros = {}
     for d in opts.defines:
         name, _, val = d.partition("=")
@@ -1644,14 +1646,37 @@ def include_conflicts(opts):
         # Drop comments, keep strings (they hold the file names).
         text = strip.sub(lambda m: m.group(0) if m.group(0).startswith('"') else " ", text)
         here = os.path.dirname(path)
+        conds = []  # per open `ifdef: [this branch active, some branch taken]
         for m in token.finditer(text):
+            kind = m.group(6) or m.group(8)
+            if kind in ("ifdef", "ifndef"):
+                hit = (m.group(7) in macros) == (kind == "ifdef")
+                conds.append([hit, hit])
+                continue
+            if kind == "elsif" and conds:
+                hit = not conds[-1][1] and m.group(7) in macros
+                conds[-1] = [hit, conds[-1][1] or hit]
+                continue
+            if kind == "else" and conds:
+                conds[-1] = [not conds[-1][1], True]
+                continue
+            if kind == "endif" and conds:
+                conds.pop()
+                continue
+            if not all(c[0] for c in conds):
+                continue  # inactive branch
+            if m.group(9):
+                macros.pop(m.group(9), None)
+                continue
             if m.group(1):
                 if m.group(2) is None:
                     macros[m.group(1)] = m.group(3).strip()
+                else:
+                    macros[m.group(1)] = None  # macro with arguments: not evaluated
                 continue
             name = m.group(4)
             if name is None:
-                val = macros.get(m.group(5), "")
+                val = macros.get(m.group(5)) or ""
                 lit = re.fullmatch(r'"([^"]+)"', val)
                 if not lit:
                     unresolved.append((path, m.group(5)))

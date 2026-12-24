@@ -178,8 +178,10 @@ quoted include of the sources and of the files they include: when the two orders
 read different files, it stops with an error that names both. Include names that come
 from a macro (`` `include `CFG ``) are checked when the macro is a string defined on the
 command line or by a `` `define `` seen earlier; otherwise the driver warns that it
-cannot check them. Preprocessor conditions are not evaluated, so an include inside an
-inactive `` `ifdef `` can give an error that Verilator would not.
+cannot check them. The check reads the sources in order and evaluates `` `ifdef ``,
+`` `ifndef ``, `` `elsif ``, `` `else `` and `` `undef `` against the macros defined so far,
+so a macro defined in a conditional branch takes its value from the active branch, and
+includes in inactive branches are not checked.
 
 Defaults follow Verilator: prefix `V<top>` (or `V<first file>` without `--top-module`),
 make directory `obj_dir`, language IEEE 1800-2023, all source files one compilation unit
@@ -784,7 +786,7 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 14 | Asynchronous resets with `ARCV_ARCILATOR_ARGS=--async-resets-as-sync` (opt-in, the driver warns) | `always @(posedge clk or negedge rst_n)`, reset asserted between clock edges | reset applies at once | reset applies at the next clock edge | none | State |
 | 15 | `final()` before the first `eval()`: the final blocks see values that the design's `initial` blocks set (arcilator applies such initial values when the instance is created); later `eval()` and `final()` calls behave as with Verilator | `initial c = 7;`, `final $display(c)`, harness calls `final()` first | `c=0` | `c=7` | `final_first_all` | State |
 | 16 | `--x-initial-edge` (the driver warns) | clock input 1 at the first `eval()`, a register clock initialised to 1 | the initial value counts as an edge: `n=1 m=1` | no edge: `n=0 m=0` | none | State |
-| 17 | A quoted `include whose name comes from a macro the driver cannot evaluate (for example a macro with arguments, or one defined only through another macro), when the two search orders of section 3.1 find different files (the driver warns that it cannot check the include) | `` `include `CFG `` with such a macro, `src/cfg.vh` and `inc/cfg.vh` both present, `-Iinc` | reads `inc/cfg.vh` | reads `src/cfg.vh` | none | Compat (needs the list of resolved includes from the front end) |
+| 17 | A quoted `include whose name comes from a macro the driver cannot evaluate (a macro with arguments, one defined through another macro, or one whose definition depends on conditions on macro expressions the check does not evaluate; `` `ifdef `` branches are evaluated), when the two search orders of section 3.1 find different files (the driver warns that it cannot check the include) | `` `include `CFG `` with such a macro, `src/cfg.vh` and `inc/cfg.vh` both present, `-Iinc` | reads `inc/cfg.vh` | reads `src/cfg.vh` | none | Compat (needs the list of resolved includes from the front end) |
 
 The usual lockstep comparison of a core does not meet these (no prints, no divisions by
 zero in the benchmarks). Row 2 (the first `eval()` saw clock edges that Verilator does

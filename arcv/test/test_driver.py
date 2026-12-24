@@ -373,6 +373,26 @@ class FrontEndText(unittest.TestCase):
         conflicts, unresolved = arcv.include_conflicts(parse("-Iinc", "src/top.sv"))
         self.assertEqual((conflicts, unresolved), ([], [("src/top.sv", "CFGFILE")]))
 
+    def test_include_under_conditions(self):
+        """The macro naming an include is taken from the active branch of
+        `ifdef; includes in inactive branches are not checked."""
+        top = ('`ifdef USE_A\n`define CFG "cfg.vh"\n`else\n`define CFG "other.vh"\n`endif\n'
+               "`include `CFG\nmodule top; endmodule\n")
+        self.layout({"src/top.sv": top, "src/cfg.vh": "1", "inc/cfg.vh": "2", "src/other.vh": "3"})
+        conflicts, unresolved = arcv.include_conflicts(parse("-Iinc", "+define+USE_A", "src/top.sv"))
+        self.assertEqual(([(n, t, o) for _, n, t, o in conflicts], unresolved),
+                         ([("cfg.vh", "inc/cfg.vh", "src/cfg.vh")], []))
+        self.assertEqual(arcv.include_conflicts(parse("-Iinc", "src/top.sv")), ([], []))
+        # An include inside an inactive branch is not a conflict.
+        self.layout({"src/top.sv": '`ifdef NEVER\n`include "cfg.vh"\n`endif\nmodule top; endmodule\n',
+                     "src/cfg.vh": "1", "inc/cfg.vh": "2"})
+        self.assertEqual(arcv.include_conflicts(parse("-Iinc", "src/top.sv")), ([], []))
+        # `undef, `ifndef and `elsif.
+        self.layout({"src/top.sv": '`define A\n`undef A\n`ifndef A\n`define CFG "x.vh"\n`elsif B\n'
+                     '`define CFG "cfg.vh"\n`endif\n`include `CFG\n', "src/x.vh": "1", "inc/x.vh": "2"})
+        conflicts, _ = arcv.include_conflicts(parse("-Iinc", "src/top.sv"))
+        self.assertEqual([n for _, n, _, _ in conflicts], ["x.vh"])
+
     def test_include_hard_link_is_not_a_conflict(self):
         d = self.layout({"src/top.sv": '`include "cfg.vh"\n', "src/cfg.vh": "1"})
         os.makedirs("inc")
