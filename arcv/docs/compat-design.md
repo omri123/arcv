@@ -167,12 +167,19 @@ accept all three. The check covers delays only: event controls and `wait` inside
 procedure (`initial @(posedge clk)`), which Verilator also refuses without `--timing`, are
 accepted in all three modes (arcilator then schedules them or rejects them).
 
-Include files: Verilator looks for a quoted `` `include `` in the working directory, then
-in the `-I`/`+incdir+` directories, and in the including file's directory only with
-`--relative-includes` (last); circt-verilog looks in the including file's directory first.
-The front end has no option for Verilator's order, so the driver checks every quoted
-include of the sources: when the two orders would read different files, it stops with an
-error that names both.
+Include files: Verilator 5.054 (`V3Options::filePath`) takes an absolute name as it is;
+otherwise it looks in the `-I`, `+incdir+` and `-y` directories in command-line order,
+then in the working directory and the make directory, and in the including file's
+directory only with `--relative-includes`, last; in each directory it also tries the name
+with `.v`, `.sv` and the `+libext+` extensions. circt-verilog looks in the including
+file's directory first, then in the `-I`/`+incdir+` directories, with the name as
+written, and has no option for Verilator's order. The driver therefore checks every
+quoted include of the sources and of the files they include: when the two orders would
+read different files, it stops with an error that names both. Include names that come
+from a macro (`` `include `CFG ``) are checked when the macro is a string defined on the
+command line or by a `` `define `` seen earlier; otherwise the driver warns that it
+cannot check them. Preprocessor conditions are not evaluated, so an include inside an
+inactive `` `ifdef `` can give an error that Verilator would not.
 
 Defaults follow Verilator: prefix `V<top>` (or `V<first file>` without `--top-module`),
 make directory `obj_dir`, language IEEE 1800-2023, all source files one compilation unit
@@ -777,6 +784,7 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 14 | Asynchronous resets with `ARCV_ARCILATOR_ARGS=--async-resets-as-sync` (opt-in, the driver warns) | `always @(posedge clk or negedge rst_n)`, reset asserted between clock edges | reset applies at once | reset applies at the next clock edge | none | State |
 | 15 | `final()` before the first `eval()`: the final blocks see values that the design's `initial` blocks set (arcilator applies such initial values when the instance is created); later `eval()` and `final()` calls behave as with Verilator | `initial c = 7;`, `final $display(c)`, harness calls `final()` first | `c=0` | `c=7` | `final_first_all` | State |
 | 16 | `--x-initial-edge` (the driver warns) | clock input 1 at the first `eval()`, a register clock initialised to 1 | the initial value counts as an edge: `n=1 m=1` | no edge: `n=0 m=0` | none | State |
+| 17 | A quoted `include whose name comes from a macro the driver cannot evaluate (for example a macro with arguments, or one defined only through another macro), when the two search orders of section 3.1 find different files (the driver warns that it cannot check the include) | `` `include `CFG `` with such a macro, `src/cfg.vh` and `inc/cfg.vh` both present, `-Iinc` | reads `inc/cfg.vh` | reads `src/cfg.vh` | none | Compat (needs the list of resolved includes from the front end) |
 
 The usual lockstep comparison of a core does not meet these (no prints, no divisions by
 zero in the benchmarks). Row 2 (the first `eval()` saw clock edges that Verilator does

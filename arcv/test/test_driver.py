@@ -313,18 +313,71 @@ class FrontEndText(unittest.TestCase):
                         os.environ[k] = v
 
     def test_include_search_order(self):
-        """Verilator takes an include from the -I directories before the
-        including file's directory; the front end the other way round.  A
-        file that exists in both places is reported."""
+        """Verilator takes an include from the -I/+incdir+/-y directories, then
+        the working directory, and the including file's directory only with
+        --relative-includes; the front end looks in the including file's
+        directory first.  A file found differently is reported."""
         d = os.path.join(CASES, "incorder")
         top = os.path.join(d, "src", "top.sv")
-        found = arcv.include_conflicts(parse("-I" + os.path.join(d, "inc"), top))
-        self.assertEqual([(w, n, os.path.relpath(t, d), os.path.relpath(o, d)) for w, n, t, o in found],
+        conflicts, _ = arcv.include_conflicts(parse("-I" + os.path.join(d, "inc"), top))
+        self.assertEqual([(w, n, os.path.relpath(t, d), os.path.relpath(o, d)) for w, n, t, o in conflicts],
                          [(top, "cfg.vh", "inc/cfg.vh", "src/cfg.vh")])
-        self.assertEqual(len(arcv.include_conflicts(parse("--relative-includes", "-I" + os.path.join(d, "inc"),
-                                                          top))), 1)
-        self.assertEqual(arcv.include_conflicts(parse(top)), [])
-        self.assertEqual(arcv.include_conflicts(parse("-I" + os.path.join(d, "src"), top)), [])
+        conflicts, _ = arcv.include_conflicts(parse("--relative-includes", "-I" + os.path.join(d, "inc"), top))
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(arcv.include_conflicts(parse(top)), ([], []))
+        self.assertEqual(arcv.include_conflicts(parse("-I" + os.path.join(d, "src"), top)), ([], []))
+
+    def layout(self, files):
+        d = tempfile.mkdtemp(prefix="arcv-inc-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for name, text in files.items():
+            os.makedirs(os.path.join(d, os.path.dirname(name)), exist_ok=True)
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        old = os.getcwd()
+        os.chdir(d)
+        self.addCleanup(os.chdir, old)
+        return d
+
+    def test_include_working_directory_after_include_dirs(self):
+        inc = '`include "cfg.vh"\nmodule top; endmodule\n'
+        # Top file in the working directory, ./cfg.vh and inc/cfg.vh differ:
+        # Verilator reads inc/cfg.vh, the front end ./cfg.vh.
+        self.layout({"top.sv": inc, "cfg.vh": "1", "inc/cfg.vh": "2"})
+        conflicts, _ = arcv.include_conflicts(parse("-Iinc", "top.sv"))
+        self.assertEqual([(t, o) for _, _, t, o in conflicts], [("inc/cfg.vh", "cfg.vh")])
+        # cfg.vh only in the working directory: both read it.
+        self.layout({"top.sv": inc, "cfg.vh": "1"})
+        self.assertEqual(arcv.include_conflicts(parse("top.sv")), ([], []))
+        # Top in src/ without a cfg.vh there: both read inc/cfg.vh, not ./cfg.vh.
+        self.layout({"src/top.sv": inc, "cfg.vh": "3", "inc/cfg.vh": "2"})
+        self.assertEqual(arcv.include_conflicts(parse("-Iinc", "src/top.sv")), ([], []))
+        # -y directories are include directories for Verilator, not for the front end.
+        self.layout({"src/top.sv": inc, "src/cfg.vh": "1", "lib/cfg.vh": "2"})
+        conflicts, _ = arcv.include_conflicts(parse("-y", "lib", "src/top.sv"))
+        self.assertEqual([(t, o) for _, _, t, o in conflicts], [("lib/cfg.vh", "src/cfg.vh")])
+        # Verilator also tries the name with .v/.sv/+libext+ extensions.
+        self.layout({"src/top.sv": '`include "cfg"\nmodule top; endmodule\n', "src/cfg": "1",
+                     "inc/cfg.v": "2"})
+        conflicts, _ = arcv.include_conflicts(parse("-Iinc", "src/top.sv"))
+        self.assertEqual([(t, o) for _, _, t, o in conflicts], [("inc/cfg.v", "src/cfg")])
+
+    def test_include_named_by_macro(self):
+        files = {"src/cfg.vh": "1", "inc/cfg.vh": "2"}
+        self.layout(dict(files, **{"src/top.sv": '`define CFGFILE "cfg.vh"\n`include `CFGFILE\n'}))
+        conflicts, unresolved = arcv.include_conflicts(parse("-Iinc", "src/top.sv"))
+        self.assertEqual(([(t, o) for _, _, t, o in conflicts], unresolved), ([("inc/cfg.vh", "src/cfg.vh")], []))
+        self.layout(dict(files, **{"src/top.sv": "`include `CFGFILE\n"}))
+        conflicts, _ = arcv.include_conflicts(parse("-Iinc", '+define+CFGFILE="cfg.vh"', "src/top.sv"))
+        self.assertEqual(len(conflicts), 1)
+        conflicts, unresolved = arcv.include_conflicts(parse("-Iinc", "src/top.sv"))
+        self.assertEqual((conflicts, unresolved), ([], [("src/top.sv", "CFGFILE")]))
+
+    def test_include_hard_link_is_not_a_conflict(self):
+        d = self.layout({"src/top.sv": '`include "cfg.vh"\n', "src/cfg.vh": "1"})
+        os.makedirs("inc")
+        os.link("src/cfg.vh", "inc/cfg.vh")
+        self.assertEqual(arcv.include_conflicts(parse("-Iinc", "src/top.sv")), ([], []))
 
     def test_names_for_cxx_and_mlir(self):
         self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
