@@ -31,8 +31,8 @@ endpackage
 // CHECK: moore.instance "gb_0.u" @Leaf() -> () {sim.hier_name = "gb[0].u"}
 // CHECK: moore.instance "gb_1.u" @Leaf() -> () {sim.hier_name = "gb[1].u"}
 // CHECK: moore.instance "genblk2.w" @Leaf() -> (){{$}}
-// CHECK: moore.instance "arr_0" @Leaf() -> () {sim.hier_name = "arr[0]"}
-// CHECK: moore.instance "arr_1" @Leaf() -> () {sim.hier_name = "arr[1]"}
+// CHECK: moore.instance "arr_0" @Leaf() -> () {sim.decl_order = {{[0-9]+}} : i64, sim.hier_name = "arr[0]"}
+// CHECK: moore.instance "arr_1" @Leaf() -> () {sim.decl_order = {{[0-9]+}} : i64, sim.hier_name = "arr[1]"}
 module Top;
   for (genvar g = 0; g < 2; g++) begin : gb Leaf u(); end
   if (1) begin Leaf w(); end

@@ -854,6 +854,10 @@ struct Context {
   LocalUses getLocalUses(const slang::ast::ValueSymbol &var,
                          const slang::ast::Statement &body);
 
+  /// The declaration order of module instances (see `sim.decl_order`).
+  DenseMap<const slang::ast::Symbol *, unsigned> instanceDeclOrder;
+  unsigned nextInstanceDeclOrder = 0;
+
   /// The time scale currently in effect.
   slang::TimeScale timeScale;
 

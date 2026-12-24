@@ -456,6 +456,9 @@ struct InstanceOpConversion : public OpConversionPattern<InstanceOp> {
     // Keep the hierarchical name of the instance (see ImportVerilog).
     if (auto hierName = op->getAttr("sim.hier_name"))
       instOp->setAttr("sim.hier_name", hierName);
+    // Keep the declaration order of the instance (see ImportVerilog).
+    if (auto order = op->getAttr("sim.decl_order"))
+      instOp->setAttr("sim.decl_order", order);
 
     // Replace uses chain and erase the original op.
     op.replaceAllUsesWith(instOp.getResults());

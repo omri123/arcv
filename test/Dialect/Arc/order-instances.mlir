@@ -17,6 +17,23 @@ hw.module @Top() {
   hw.output
 }
 
+// The elements of a descending instance array (`u [1:0]`) are created in the
+// order of their indices; `sim.decl_order` gives their declared order.
+// CHECK-LABEL: hw.module @Array
+// CHECK-NEXT: hw.instance "u_0" @Leaf
+// CHECK-NEXT: hw.instance "u_1" @Leaf
+hw.module @Array() {
+  hw.instance "u_0" @Leaf() -> () {sim.decl_order = 1 : i64}
+  hw.instance "u_1" @Leaf() -> () {sim.decl_order = 0 : i64}
+  hw.output
+}
+
 hw.module @Leaf() {
   hw.output
+}
+
+// Any print or stop in the design enables the reordering.
+func.func @Report() {
+  sim.terminate success, quiet
+  return
 }

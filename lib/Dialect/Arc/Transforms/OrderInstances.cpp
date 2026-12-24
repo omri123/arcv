@@ -14,12 +14,13 @@
 // the IR order among coroutines (and other ops with side effects) that do not
 // depend on each other, so the side effects of one evaluation then come out in
 // Verilator's order. The order only affects side effects: hardware modules are
-// graph regions.
+// graph regions. A design without prints or stops keeps its order.
 //
 //===----------------------------------------------------------------------===//
 
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/Sim/SimOps.h"
 #include "mlir/Pass/Pass.h"
 
 namespace circt {
@@ -39,12 +40,50 @@ struct OrderInstancesPass
 };
 } // namespace
 
+/// Whether an op reports to the outside: a print or the end of the
+/// simulation, whose order the pass is about.
+static bool isObserver(Operation *op) {
+  return isa<sim::PrintFormattedProcOp, sim::PrintFormattedOp,
+             sim::TerminateOp, sim::PauseOp>(op);
+}
+
 void OrderInstancesPass::runOnOperation() {
+  // The order only matters for prints and stops. A design without any (the
+  // processes, coroutines and arcs of the whole design) keeps its order.
+  bool anyObserver = false;
+  getOperation().walk([&](Operation *op) {
+    if (isObserver(op)) {
+      anyObserver = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (!anyObserver)
+    return;
   for (auto module : getOperation().getOps<hw::HWModuleOp>()) {
     SmallVector<hw::InstanceOp> instances(
         module.getBodyBlock()->getOps<hw::InstanceOp>());
-    if (instances.size() < 1)
+    if (instances.empty())
       continue;
+    // The elements of an instance array with a descending range are created
+    // in the order of their indices; ImportVerilog records their declaration
+    // order (`sim.decl_order`). Sort each run of such elements by it.
+    auto declOrder = [](hw::InstanceOp inst) -> std::optional<int64_t> {
+      if (auto attr = inst->getAttrOfType<IntegerAttr>("sim.decl_order"))
+        return attr.getInt();
+      return std::nullopt;
+    };
+    for (size_t i = 0; i < instances.size();) {
+      size_t j = i;
+      while (j < instances.size() && declOrder(instances[j]))
+        ++j;
+      if (j > i + 1)
+        std::stable_sort(instances.begin() + i, instances.begin() + j,
+                         [&](hw::InstanceOp a, hw::InstanceOp b) {
+                           return *declOrder(a) < *declOrder(b);
+                         });
+      i = std::max(j, i + 1);
+    }
     auto *terminator = module.getBodyBlock()->getTerminator();
     for (auto inst : llvm::reverse(instances))
       inst->moveBefore(terminator);
