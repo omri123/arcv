@@ -1,4 +1,4 @@
-// RUN: circt-verilog %s | arcilator --run --jit-entry=top_main | FileCheck --match-full-lines %s
+// RUN: circt-verilog %s --top=top | arcilator --run --jit-entry=top_main | FileCheck --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -24,3 +24,18 @@ endmodule
 // CHECK-NEXT: m k=2 b
 // CHECK-NEXT: m k=1 a
 // CHECK-NEXT: m k=1 b
+
+// RUN: circt-verilog %s --top=arrays | arcilator --run --jit-entry=arrays_main | FileCheck --check-prefix=ARRAYS --match-full-lines %s
+// Instance arrays: in the order of the declared range, then reversed.
+module leaf #(parameter int K = 0);
+  initial #1 $display("leaf %0d", K);
+endmodule
+module arrays;
+  leaf #(1) u [0:1] ();
+  leaf #(2) v [1:0] ();
+endmodule
+
+// ARRAYS:      leaf 2
+// ARRAYS-NEXT: leaf 2
+// ARRAYS-NEXT: leaf 1
+// ARRAYS-NEXT: leaf 1

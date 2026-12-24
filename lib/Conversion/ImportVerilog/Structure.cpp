@@ -968,6 +968,12 @@ struct ModuleVisitor : public BaseVisitor {
     if (auto hierName = context.getInstanceHierName(instNode);
         !hierName.empty() && hierName != instName)
       inst->setAttr("sim.hier_name", builder.getStringAttr(hierName));
+    // The position of an element of an instance array with a descending range
+    // (`u [1:0]`) in declaration order, for arcilator's `arc-order-instances`:
+    // the elements are created in the order of their indices instead.
+    if (auto it = context.instanceDeclOrder.find(&instNode);
+        it != context.instanceDeclOrder.end())
+      inst->setAttr("sim.decl_order", builder.getI64IntegerAttr(it->second));
 
     // An alias belongs to this instance if the body containing its symbol is
     // nested anywhere under the instance in the elaborated tree.
@@ -1452,9 +1458,19 @@ struct ModulePredeclaration {
     }
 
     if (const auto *arrNode = member.as_if<slang::ast::InstanceArraySymbol>()) {
-      for (const auto *element : arrNode->elements)
+      // Slang lists the elements in the order of their indices. Record the
+      // order of the declared range (`u [1:0]`: `u[1]` first), which is the
+      // order Verilator gives their processes (see `sim.decl_order`).
+      unsigned n = arrNode->elements.size();
+      bool descending = arrNode->range.left > arrNode->range.right;
+      unsigned base = context.nextInstanceDeclOrder;
+      context.nextInstanceDeclOrder += n;
+      for (auto [i, element] : llvm::enumerate(arrNode->elements)) {
+        if (descending)
+          context.instanceDeclOrder[element] = base + n - 1 - i;
         if (failed(predeclareModuleInstanceMember(*element, blockNamePrefix)))
           return failure();
+      }
       return success();
     }
 

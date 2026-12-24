@@ -376,6 +376,20 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
   });
   if (!anyHierPath)
     module.walk([](moore::InstanceOp inst) { inst->removeAttr("sim.hier_name"); });
+  // The declaration order of instances is only needed by designs that print
+  // or stop (see arcilator's `arc-order-instances`).
+  bool anyReport = false;
+  module.walk([&](Operation *op) {
+    if (isa<moore::DisplayBIOp, moore::SeverityBIOp, moore::FinishBIOp,
+            moore::StopBIOp>(op) ||
+        op->hasAttr("sim.report")) {
+      anyReport = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (!anyReport)
+    module.walk([](moore::InstanceOp inst) { inst->removeAttr("sim.decl_order"); });
   conversionTimer.stop();
 
   // Run the verifier on the constructed module to ensure it is clean.
