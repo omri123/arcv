@@ -454,9 +454,18 @@ class Tools:
                 with open(os.path.join(llvm_dir, "LLVMConfig.cmake"), encoding="utf-8") as f:
                     m = re.search(r'^set\(LLVM_INCLUDE_DIRS "([^"]*)"\)', f.read(), re.M)
                 if m:
-                    self.llvm_includes = [d for d in m.group(1).split(";") if d]
+                    # An installed LLVM writes the directories relative to its
+                    # prefix (three levels above lib/cmake/llvm).
+                    prefix = os.path.normpath(os.path.join(llvm_dir, "..", "..", ".."))
+                    self.llvm_includes = [d.replace("${LLVM_INSTALL_PREFIX}", prefix)
+                                          for d in m.group(1).split(";") if d]
             except OSError:
                 pass
+            self.llvm_includes = [d for d in self.llvm_includes if os.path.isdir(d)]
+            if not self.llvm_includes:
+                guess = os.path.normpath(os.path.join(llvm_dir, "..", "..", "..", "include"))
+                if os.path.isfile(os.path.join(guess, "llvm", "Support", "raw_ostream.h")):
+                    self.llvm_includes = [guess]
         self._vroot = None
 
     def tool(self, name):

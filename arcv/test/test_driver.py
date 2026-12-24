@@ -289,6 +289,29 @@ class FrontEndText(unittest.TestCase):
         self.assertNotIn("vl_stop(", theirs)
         self.assertIn("std::exit(1);", theirs)
 
+    def test_llvm_headers_of_an_installed_llvm(self):
+        with tempfile.TemporaryDirectory() as d:
+            cmake = os.path.join(d, "llvm", "lib", "cmake", "llvm")
+            os.makedirs(cmake)
+            os.makedirs(os.path.join(d, "llvm", "include", "llvm", "Support"))
+            with open(os.path.join(cmake, "LLVMConfig.cmake"), "w") as f:
+                f.write('set(LLVM_INCLUDE_DIRS "${LLVM_INSTALL_PREFIX}/include")\n')
+            os.makedirs(os.path.join(d, "circt", "bin"))
+            with open(os.path.join(d, "circt", "CMakeCache.txt"), "w") as f:
+                f.write(f"LLVM_DIR:PATH={cmake}\n")
+            env = {k: os.environ.get(k) for k in ("ARCV_CIRCT_ROOT", "ARCV_LLVM_INCLUDE", "ARCV_ARC_LIBDIRS")}
+            os.environ["ARCV_CIRCT_ROOT"] = os.path.join(d, "circt")
+            for k in ("ARCV_LLVM_INCLUDE", "ARCV_ARC_LIBDIRS"):
+                os.environ.pop(k, None)
+            try:
+                self.assertEqual(arcv.Tools().llvm_includes, [os.path.join(d, "llvm", "include")])
+            finally:
+                for k, v in env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
     def test_names_for_cxx_and_mlir(self):
         self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
         self.assertEqual(arcv.mlir_string('x"\n'), '"x\\22\\0A"')
