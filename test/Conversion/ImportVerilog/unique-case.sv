@@ -587,15 +587,17 @@ module UniqueCasePlaceholders(input logic [1:0] x, input logic [3:0] i,
   end
 
   // A variable declared in an item does not exist in front of the statement:
-  // only `inItem` gets a placeholder.
-  // CHECK: moore.procedure always_comb {
+  // only `inItem` gets a placeholder. (`tmp` is static, so it is declared in
+  // the module.)
+  // CHECK: %tmp = moore.variable
+  // CHECK-NEXT: moore.procedure always_comb {
   // CHECK-NEXT: moore.read %x
   // CHECK-NEXT: [[ZERO:%.+]] = moore.constant 0 : l4
   // CHECK-NEXT: moore.blocking_assign %inItem, [[ZERO]] : l4
   // CHECK-NOT: moore.blocking_assign
   // CHECK: moore.casez_eq
   // CHECK: cf.cond_br
-  // CHECK: %tmp = moore.variable
+  // CHECK: moore.blocking_assign %tmp
   always_comb begin
     unique casez (x)
       2'b??: begin

@@ -386,6 +386,16 @@ struct StmtVisitor {
     if (!type)
       return failure();
 
+    // A static variable declared in an `always` procedure of a module (a
+    // block local, static by default, or one declared `static`) exists once:
+    // it keeps its value from one activation of the procedure to the next, and
+    // its initializer runs once, before time zero. Declare it in the module,
+    // next to the procedure, as Verilator does, instead of in the procedure
+    // body, where it would start from its initial value on every activation.
+    // Only constant initializers are moved.
+    if (auto varOp = declareStaticLocal(var, type))
+      return success();
+
     Value initial;
     if (const auto *init = var.getInitializer()) {
       initial = context.convertRvalueExpression(*init, type);
@@ -409,6 +419,46 @@ struct StmtVisitor {
       if (failed(context.registerVirtualInterfaceMembers(var, *vi, loc)))
         return failure();
     return success();
+  }
+
+  /// Declare a static local of an `always` procedure in the module (see
+  /// `visit(VariableDeclStatement)`). Returns null if the variable is not one.
+  moore::VariableOp declareStaticLocal(const slang::ast::VariableSymbol &var,
+                                       Type type) {
+    if (var.lifetime != slang::ast::VariableLifetime::Static ||
+        !builder.getInsertionBlock())
+      return {};
+    auto *parent = builder.getInsertionBlock()->getParentOp();
+    auto procOp = dyn_cast<moore::ProcedureOp>(parent);
+    if (!procOp)
+      procOp = parent->getParentOfType<moore::ProcedureOp>();
+    if (!procOp || !isa<moore::SVModuleOp>(procOp->getParentOp()) ||
+        procOp.getKind() == moore::ProcedureKind::Initial ||
+        procOp.getKind() == moore::ProcedureKind::Final)
+      return {};
+    const auto *init = var.getInitializer();
+    if (init && context.evaluateConstant(*init).bad())
+      return {};
+
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(procOp);
+    Value initial;
+    if (init) {
+      initial = context.convertRvalueExpression(*init, type);
+      if (!initial)
+        return {};
+    } else {
+      auto defaults = context.convertDefaultMemberValues(var.getType(), loc);
+      if (failed(defaults))
+        return {};
+      initial = *defaults;
+    }
+    auto varOp = moore::VariableOp::create(
+        builder, loc, moore::RefType::get(cast<moore::UnpackedType>(type)),
+        builder.getStringAttr(var.name), initial);
+    context.valueSymbols.insertIntoScope(context.valueSymbols.getCurScope(),
+                                         &var, varOp);
+    return varOp;
   }
 
   // Handle if statements.
