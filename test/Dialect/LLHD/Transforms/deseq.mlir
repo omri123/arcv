@@ -64,6 +64,77 @@ hw.module @ClockPosEdgeArrayInit(in %clock: i1, in %d: i8, in %da: !hw.array<2xi
   llhd.drv %arr2, %value2 after %time if %enable2 : !hw.array<2xi8>
 }
 
+// A nested array initializer arrives as `hw.array_create` of constants: the
+// register of the array starts at its bits.
+// CHECK-LABEL: @ClockPosEdgeNestedArrayInit(
+hw.module @ClockPosEdgeNestedArrayInit(in %clock: i1, in %da: !hw.array<2xarray<2xi8>>) {
+  %zeroa = hw.aggregate_constant [[0 : i8, 0 : i8], [0 : i8, 0 : i8]] : !hw.array<2xarray<2xi8>>
+  %row1 = hw.aggregate_constant [3 : i8, 4 : i8] : !hw.array<2xi8>
+  %row0 = hw.aggregate_constant [1 : i8, 2 : i8] : !hw.array<2xi8>
+  %init = hw.array_create %row0, %row1 : !hw.array<2xi8>
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %da clock {{%.+}} preset 16909060 {name = "arr", seq.nonblocking} : !hw.array<2xarray<2xi8>>
+  %value, %enable = llhd.process -> !hw.array<2xarray<2xi8>>, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zeroa, %false : !hw.array<2xarray<2xi8>>, i1)
+  ^bb1(%data: !hw.array<2xarray<2xi8>>, %en: i1):
+    llhd.wait yield (%data, %en : !hw.array<2xarray<2xi8>>, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%da, %true : !hw.array<2xarray<2xi8>>, i1), ^bb1(%zeroa, %false : !hw.array<2xarray<2xi8>>, i1)
+  }
+  %arr = llhd.sig %init : <!hw.array<2xarray<2xi8>>>
+  llhd.drv %arr, %value after %time if %enable : !hw.array<2xarray<2xi8>>
+}
+
+// A register of three levels of arrays gets no preset: the LLVM lowering of a
+// constant of three levels of arrays is not supported.
+// CHECK-LABEL: @ClockPosEdge3DArrayInit(
+hw.module @ClockPosEdge3DArrayInit(in %clock: i1, in %da: !hw.array<2xarray<2xarray<2xi4>>>) {
+  %zeroa = hw.aggregate_constant [[[0 : i4, 0 : i4], [0 : i4, 0 : i4]], [[0 : i4, 0 : i4], [0 : i4, 0 : i4]]] : !hw.array<2xarray<2xarray<2xi4>>>
+  %init = hw.aggregate_constant [[[3 : i4, 3 : i4], [3 : i4, 3 : i4]], [[3 : i4, 3 : i4], [3 : i4, 3 : i4]]] : !hw.array<2xarray<2xarray<2xi4>>>
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %da clock {{%.+}} {name = "q3", seq.nonblocking} : !hw.array<2xarray<2xarray<2xi4>>>
+  %value, %enable = llhd.process -> !hw.array<2xarray<2xarray<2xi4>>>, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zeroa, %false : !hw.array<2xarray<2xarray<2xi4>>>, i1)
+  ^bb1(%data: !hw.array<2xarray<2xarray<2xi4>>>, %en: i1):
+    llhd.wait yield (%data, %en : !hw.array<2xarray<2xarray<2xi4>>>, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%da, %true : !hw.array<2xarray<2xarray<2xi4>>>, i1), ^bb1(%zeroa, %false : !hw.array<2xarray<2xarray<2xi4>>>, i1)
+  }
+  %q3 = llhd.sig %init : <!hw.array<2xarray<2xarray<2xi4>>>>
+  llhd.drv %q3, %value after %time if %enable : !hw.array<2xarray<2xarray<2xi4>>>
+}
+
+// A register of an array of structs gets no preset: the LLVM lowering of a
+// constant array of structs is not supported.
+// CHECK-LABEL: @ClockPosEdgeStructArrayInit(
+hw.module @ClockPosEdgeStructArrayInit(in %clock: i1, in %da: !hw.array<2xstruct<a: i2, b: i1>>) {
+  %zeroa = hw.aggregate_constant [[0 : i2, false], [0 : i2, false]] : !hw.array<2xstruct<a: i2, b: i1>>
+  %init = hw.aggregate_constant [[1 : i2, true], [2 : i2, false]] : !hw.array<2xstruct<a: i2, b: i1>>
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %da clock {{%.+}} {name = "sarr", seq.nonblocking} : !hw.array<2xstruct<a: i2, b: i1>>
+  %value, %enable = llhd.process -> !hw.array<2xstruct<a: i2, b: i1>>, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zeroa, %false : !hw.array<2xstruct<a: i2, b: i1>>, i1)
+  ^bb1(%data: !hw.array<2xstruct<a: i2, b: i1>>, %en: i1):
+    llhd.wait yield (%data, %en : !hw.array<2xstruct<a: i2, b: i1>>, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%da, %true : !hw.array<2xstruct<a: i2, b: i1>>, i1), ^bb1(%zeroa, %false : !hw.array<2xstruct<a: i2, b: i1>>, i1)
+  }
+  %sarr = llhd.sig %init : <!hw.array<2xstruct<a: i2, b: i1>>>
+  llhd.drv %sarr, %value after %time if %enable : !hw.array<2xstruct<a: i2, b: i1>>
+}
+
 // Explicit source initializers become register presets. The signal without an
 // initializer in ClockPosEdge above produces a register without a preset.
 // CHECK-LABEL: @ClockPosEdgeExplicitInit(

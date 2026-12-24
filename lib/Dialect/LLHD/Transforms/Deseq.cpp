@@ -1382,6 +1382,27 @@ Value Deseq::materializeProjection(OpBuilder &builder, Location loc,
   return value;
 }
 
+/// The constant value of `value` as an attribute: a constant-like op, or an
+/// `hw.array_create` / `hw.struct_create` of such values (a nested array
+/// initializer such as `'{'{1, 2}, '{3, 4}}` arrives as `hw.array_create` of
+/// `hw.aggregate_constant`s). Returns null if the value is not constant.
+static Attribute getConstantAttr(Value value) {
+  Attribute attr;
+  if (matchPattern(value, m_Constant(&attr)))
+    return attr;
+  auto *op = value.getDefiningOp();
+  if (!isa_and_nonnull<hw::ArrayCreateOp, hw::StructCreateOp>(op))
+    return {};
+  SmallVector<Attribute> elements;
+  for (auto operand : op->getOperands()) {
+    auto element = getConstantAttr(operand);
+    if (!element)
+      return {};
+    elements.push_back(element);
+  }
+  return ArrayAttr::get(value.getContext(), elements);
+}
+
 /// Find the signal a constant part of which `ref` is (`llhd.sig` itself, or a
 /// `sig.array_get`, `sig.struct_extract` or `sig.extract` with a constant
 /// index of one) and the initial value of that part. Returns the signal, or
@@ -1392,8 +1413,10 @@ static SignalOp getPartInit(Value ref, Attribute &init, bool &known) {
   init = {};
   known = true;
   if (auto sigOp = ref.getDefiningOp<SignalOp>()) {
-    if (sigOp.getInit() && !matchPattern(sigOp.getInit(), m_Constant(&init)))
-      known = false;
+    if (sigOp.getInit()) {
+      init = getConstantAttr(sigOp.getInit());
+      known = bool(init);
+    }
     return sigOp;
   }
   auto getParent = [&](Value input) { return getPartInit(input, init, known); };
@@ -1495,7 +1518,31 @@ static std::optional<APInt> flattenConstant(Attribute attr, Type type) {
 /// before the first write would not see the declaration initializer
 /// (`bit [7:0] m [8] = '{...}; always @(posedge clk) m[i] <= x;`). Constant
 /// drives at time zero are not merged (see `inferRegisterPreset`).
+/// Whether a register type can start at a preset: an integer, a struct of
+/// integers, or one or two levels of arrays of integers. The LLVM lowering of
+/// a constant array of structs, or of three levels of arrays, is not
+/// supported.
+static bool isPresetType(Type type, bool topLevel = true,
+                         unsigned arrayLevels = 0) {
+  if (isa<IntegerType>(type))
+    return true;
+  // At most two levels of arrays (packed levels count): a constant of three
+  // levels fails in the LLVM lowering (a fold of `hw.array_get` on it yields a
+  // two-level `llvm.mlir.constant`).
+  if (auto arrayType = dyn_cast<hw::ArrayType>(type))
+    return arrayLevels < 2 && isPresetType(arrayType.getElementType(),
+                                           /*topLevel=*/false,
+                                           arrayLevels + 1);
+  if (auto structType = dyn_cast<hw::StructType>(type))
+    return topLevel && llvm::all_of(structType.getElements(), [](auto field) {
+             return isa<IntegerType>(field.type);
+           });
+  return false;
+}
+
 static void inferAggregatePreset(seq::FirRegOp regOp, DriveInfo &drive) {
+  if (!isPresetType(regOp.getType()))
+    return;
   Attribute init;
   bool known;
   if (!getPartInit(drive.op.getDriven(), init, known) || !known || !init)
