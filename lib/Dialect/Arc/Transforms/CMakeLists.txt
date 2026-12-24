@@ -21,6 +21,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   LowerCoroutines.cpp
   LowerImmediateAssertions.cpp
   LowerLUT.cpp
+  OrderInstances.cpp
   LowerProcesses.cpp
   LowerState.cpp
   LowerVectorizations.cpp
