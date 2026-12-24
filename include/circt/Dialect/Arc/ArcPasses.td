@@ -540,6 +540,27 @@ def CacheStableValues : Pass<"arc-cache-stable-values", "mlir::ModuleOp"> {
   ];
 }
 
+def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
+  let summary = "Turn priority mux chains keyed on one value into switches";
+  let description = [{
+    Replaces a chain `mux(S == K0, v0, mux(S == K1, v1, ... d))` of at least
+    `min-cases` distinct constants compared with the same integer value `S`
+    (64 bits or fewer) by an `scf.index_switch` on `S`. A condition may be an
+    `or` of such compares. The first matching item wins, so a constant seen
+    again later in the chain is dropped. Masked or range compares end a chain.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::scf::SCFDialect"];
+  let options = [
+    Option<"minCases", "min-cases", "unsigned", "4",
+      "Minimum number of distinct constants for a chain to be converted">
+  ];
+  let statistics = [
+    Statistic<"numChainsConverted", "chains-converted", "Chains converted">,
+    Statistic<"numCasesConverted", "cases-converted", "Switch cases created">,
+  ];
+}
+
 def GroupArrayStates : Pass<"arc-group-array-states", "mlir::ModuleOp"> {
   let summary = "Keep register files written as separate registers in one "
                 "array state";
