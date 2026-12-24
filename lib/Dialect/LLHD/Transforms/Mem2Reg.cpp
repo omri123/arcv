@@ -1176,15 +1176,24 @@ void Promoter::computeLiveOutWait() {
     return v.getParentRegion() == &region;
   };
 
+  // The live-out sets are keyed by pointer, so iterating them directly would
+  // make the order of the captured values, and with it the order of the wait's
+  // destination operands, depend on memory addresses. Collect the values in
+  // the order the waits and the values appear in the region instead.
+  SmallVector<Value> regionValues;
+  for (auto &block : region) {
+    for (auto arg : block.getArguments())
+      regionValues.push_back(arg);
+    for (auto &op : block)
+      for (auto result : op.getResults())
+        regionValues.push_back(result);
+  }
   for (auto waitOp : waitOps) {
     Block *waitBlock = waitOp->getBlock();
     const auto &liveOutValues = liveness->getLiveOut(waitBlock);
-
-    for (Value v : liveOutValues) {
-      if (!isDefinedInRegion(v))
-        continue;
-      liveOutWait.insert(v);
-    }
+    for (Value v : regionValues)
+      if (liveOutValues.contains(v) && isDefinedInRegion(v))
+        liveOutWait.insert(v);
   }
 }
 
