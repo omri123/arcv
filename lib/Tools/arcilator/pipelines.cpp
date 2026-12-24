@@ -65,7 +65,8 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
     opts.convertToHW = true;
     pm.addNestedPass<hw::HWModuleOp>(sim::createSquashSimTriggered(opts));
   }
-  pm.nestAny().addPass(arc::createLowerContextOpsPass());
+  // On the whole design: a failure in a function also stops its callers.
+  pm.addPass(arc::createLowerContextOpsPass());
   pm.addPass(arc::createLowerProcessesPass());
   {
     ConvertToArcsPassOptions opts;

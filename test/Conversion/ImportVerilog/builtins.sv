@@ -208,24 +208,21 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   $display("%f", r);
 
   // IEEE 1800-2017 § 21.2.1.6 "Hierarchical name format"
-  // Inside a subroutine, its name follows the instance's path.
-  // CHECK: [[TMP1:%.+]] = moore.fmt.hier_path
-  // CHECK-NOT: escaped
-  // CHECK: [[SFX:%.+]] = moore.fmt.literal ".DisplayAndSeverityBuiltins"
+  // A subroutine of the compilation unit is named `$unit.f`, without an
+  // instance (as Verilator names it).
+  // CHECK: [[TMP1:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[TMP2:%.+]] = moore.fmt.literal "\0A"
-  // CHECK: [[TMP3:%.+]] = moore.fmt.concat ([[TMP1]], [[SFX]], [[TMP2]])
+  // CHECK: [[TMP3:%.+]] = moore.fmt.concat ([[TMP1]], [[TMP2]])
   // CHECK: moore.builtin.display [[TMP3]]
   $display("%m");
-  // CHECK: [[TMP1:%.+]] = moore.fmt.hier_path escaped
-  // CHECK: [[SFX:%.+]] = moore.fmt.literal ".DisplayAndSeverityBuiltins"
+  // CHECK: [[TMP1:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[TMP2:%.+]] = moore.fmt.literal "\0A"
-  // CHECK: [[TMP3:%.+]] = moore.fmt.concat ([[TMP1]], [[SFX]], [[TMP2]])
+  // CHECK: [[TMP3:%.+]] = moore.fmt.concat ([[TMP1]], [[TMP2]])
   // CHECK: moore.builtin.display [[TMP3]]
   $display("%M");
   // A named block is part of the name.
-  // CHECK: [[TMP1:%.+]] = moore.fmt.hier_path
-  // CHECK: [[SFX:%.+]] = moore.fmt.literal ".DisplayAndSeverityBuiltins.blk"
-  // CHECK: moore.fmt.concat ([[TMP1]], [[SFX]], {{%.+}})
+  // CHECK: [[TMP1:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins.blk"
+  // CHECK: moore.fmt.concat ([[TMP1]], {{%.+}})
   begin : blk $display("%m"); end
 
   // IEEE 1800-2017 § 33.7 "Displaying library binding information"
@@ -242,52 +239,52 @@ function void DisplayAndSeverityBuiltins(int x, real r);
 
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] -Info: builtins.sv:{{[0-9]+}}: "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity info [[L]]
   $info;
   // CHECK: [[M:%.+]] = moore.fmt.int
   // CHECK: moore.fmt.literal "] -Info: builtins.sv:{{[0-9]+}}: "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity info [[L]]
   $info("%d", x);
   // CHECK: [[M:%.+]] = moore.fmt.real
   // CHECK: moore.fmt.literal "] -Info: builtins.sv:{{[0-9]+}}: "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity info [[L]]
   $info("%f", r);
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] %Warning: builtins.sv:{{[0-9]+}}: "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity warning [[L]]
   $warning;
   // CHECK: [[M:%.+]] = moore.fmt.int
   // CHECK: moore.fmt.literal "] %Warning: builtins.sv:{{[0-9]+}}: "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity warning [[L]]
   $warning("%d", x);
   // CHECK: [[M:%.+]] = moore.fmt.real
   // CHECK: moore.fmt.literal "] %Warning: builtins.sv:{{[0-9]+}}: "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity warning [[L]]
   $warning("%f", r);
   // As in Verilator, `$error` stops the simulation like `$fatal`.
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] %Error: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity error [[L]]
   // CHECK: moore.builtin.finish 1
   // CHECK-NOT: moore.unreachable
   $error;
   // CHECK: [[M:%.+]] = moore.fmt.int
   // CHECK: moore.fmt.literal "] %Error: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity error [[L]]
   // CHECK: moore.builtin.finish 1
@@ -295,7 +292,7 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   $error("%d", x);
   // CHECK: [[M:%.+]] = moore.fmt.real
   // CHECK: moore.fmt.literal "] %Error: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity error [[L]]
   // CHECK: moore.builtin.finish 1
@@ -303,8 +300,8 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   $error("%f", r);
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] %Fatal: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity fatal [[L]]
   // CHECK: moore.builtin.finish_message false
   // CHECK: moore.builtin.finish 1
@@ -312,8 +309,8 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   if (0) $fatal;
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] %Fatal: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity fatal [[L]]
   // CHECK-NOT: moore.builtin.finish_message
   // CHECK: moore.builtin.finish 1
@@ -321,8 +318,8 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   if (0) $fatal(0);
   // CHECK: moore.builtin.time
   // CHECK: moore.fmt.literal "] %Fatal: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: [[H:%.+]] = moore.fmt.hier_path
-  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]], {{%.+}})
+  // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
+  // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])
   // CHECK: moore.builtin.severity fatal [[L]]
   // CHECK: moore.builtin.finish_message true
   // CHECK: moore.builtin.finish 1
@@ -330,7 +327,7 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   if (0) $fatal(2);
   // CHECK: [[M:%.+]] = moore.fmt.int
   // CHECK: moore.fmt.literal "] %Fatal: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity fatal [[L]]
   // CHECK: moore.builtin.finish 1
@@ -338,7 +335,7 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   if (0) $fatal(1, "%d", x);
   // CHECK: [[M:%.+]] = moore.fmt.real
   // CHECK: moore.fmt.literal "] %Fatal: builtins.sv:{{[0-9]+}}: Assertion failed in "
-  // CHECK: moore.fmt.hier_path
+  // CHECK: moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[M]])
   // CHECK: moore.builtin.severity fatal [[L]]
   // CHECK: moore.builtin.finish 1

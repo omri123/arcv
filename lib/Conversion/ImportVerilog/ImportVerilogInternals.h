@@ -630,6 +630,18 @@ struct Context {
   slang::ast::Compilation &compilation;
   mlir::ModuleOp intoModuleOp;
   const slang::SourceManager &sourceManager;
+  /// The names of the source buffers as given, by buffer ID (see
+  /// ImportVerilog.cpp); may be null.
+  const DenseMap<uint32_t, std::string> *givenFileNames = nullptr;
+  /// The name of a source buffer as given on the command line, as Verilator
+  /// prints it in its stop line; else slang's name for it.
+  std::string getGivenFileName(slang::BufferID buffer) const {
+    if (givenFileNames)
+      if (auto it = givenFileNames->find(buffer.getId());
+          it != givenFileNames->end())
+        return it->second;
+    return std::string(sourceManager.getRawFileName(buffer));
+  }
 
   /// The builder used to create IR operations.
   OpBuilder builder;
@@ -808,19 +820,36 @@ struct Context {
   /// The time scale currently in effect.
   slang::TimeScale timeScale;
 
-  /// Names of the named blocks and the subroutine enclosing the statement
-  /// being converted, below the module instance. `%m` (and the scope of a
-  /// severity message) is the instance's path followed by these, as in
-  /// `top.u.my_task.my_block`.
-  SmallVector<std::string> hierScopeNames;
-  /// The part of `%m` below the module instance: `.name` for each entry of
-  /// `hierScopeNames`.
-  std::string getHierScopeSuffix() const {
-    std::string suffix;
-    for (auto &name : hierScopeNames)
-      suffix += "." + name;
-    return suffix;
-  }
+  /// The innermost slang scope of the statement being converted (a block, a
+  /// subroutine, or the scope of a procedure), from which `%m` and the scope
+  /// of a severity message are named.
+  const slang::ast::Scope *hierScope = nullptr;
+
+  /// The hierarchical name of a scope as Verilator 5.054 prints it for `%m`.
+  struct HierName {
+    /// The name below the module instance (`.g[0].blk.unnamedblk1.f`), or the
+    /// whole name if `absolute`.
+    std::string text;
+    /// The scope is not inside a module instance (a package subroutine,
+    /// `pk.f`): the instance path is not part of the name.
+    bool absolute = false;
+    /// Every scope on the way could be named as Verilator does. If not,
+    /// `text` leaves out the scopes that could not be named.
+    bool exact = true;
+  };
+  HierName getHierName(const slang::ast::Scope *scope);
+  /// The finest time precision of the design in femtoseconds, the unit of the
+  /// time Verilator prints with a severity message.
+  uint64_t getGlobalPrecisionInFemtoseconds();
+  std::optional<uint64_t> globalPrecisionFs;
+  /// The name of an instance below the module that instantiates it, as
+  /// Verilator prints it (`g[0].u`, `u[1]`), or empty if unknown.
+  std::string getInstanceHierName(const slang::ast::InstanceSymbol &inst);
+  /// Verilator's numbers of the unnamed blocks with declarations of a module
+  /// (`unnamedblkN`, counted in source order over the module).
+  DenseMap<const slang::ast::InstanceBodySymbol *,
+           DenseMap<const slang::ast::Scope *, unsigned>>
+      unnamedBlockNumbers;
 
   /// Variable to track the value of the current function's implicit `this`
   /// reference

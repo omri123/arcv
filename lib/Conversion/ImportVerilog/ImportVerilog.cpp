@@ -203,6 +203,10 @@ struct ImportDriver {
   // Use slang's driver which conveniently packages a lot of the things we
   // need for compilation.
   slang::driver::Driver driver;
+
+  /// The names of the source buffers as given (on the command line), before
+  /// slang makes them relative to the working directory.
+  DenseMap<uint32_t, std::string> givenFileNames;
 };
 } // namespace
 
@@ -235,6 +239,7 @@ LogicalResult ImportDriver::prepareDriver(SourceMgr &sourceMgr) {
       continue; // Slang doesn't like listing the same buffer twice
     auto slangBuffer =
         driver.sourceManager.assignText(name, mlirBuffer->getBuffer());
+    givenFileNames[slangBuffer.id.getId()] = name.str();
     driver.sourceLoader.addBuffer(slangBuffer);
   }
 
@@ -354,8 +359,18 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
                     debug::DebugDialect, sv::SVDialect>();
   auto conversionTimer = ts.nest("Verilog to dialect mapping");
   Context context(options, *compilation, module, driver.sourceManager);
+  context.givenFileNames = &givenFileNames;
   if (failed(context.convertCompilation()))
     return failure();
+  // The hierarchical names of instances are only needed by `%m` and severity
+  // messages; leave the IR of other designs unchanged.
+  bool anyHierPath = false;
+  module.walk([&](moore::FormatHierPathOp) {
+    anyHierPath = true;
+    return WalkResult::interrupt();
+  });
+  if (!anyHierPath)
+    module.walk([](moore::InstanceOp inst) { inst->removeAttr("sim.hier_name"); });
   conversionTimer.stop();
 
   // Run the verifier on the constructed module to ensure it is clean.

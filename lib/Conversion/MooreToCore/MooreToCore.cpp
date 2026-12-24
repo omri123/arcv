@@ -453,6 +453,9 @@ struct InstanceOpConversion : public OpConversionPattern<InstanceOp> {
         /*doNotPrint=*/nullptr);
     if (ArrayAttr svAttrs = sv::getSVAttributes(op))
       sv::setSVAttributes(instOp, svAttrs);
+    // Keep the hierarchical name of the instance (see ImportVerilog).
+    if (auto hierName = op->getAttr("sim.hier_name"))
+      instOp->setAttr("sim.hier_name", hierName);
 
     // Replace uses chain and erase the original op.
     op.replaceAllUsesWith(instOp.getResults());

@@ -24,6 +24,7 @@
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Sim/SimOps.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
@@ -56,21 +57,71 @@ static void lowerTime(llhd::CurrentTimeOp op, IRRewriter &rewriter) {
   rewriter.replaceOpWithNewOp<llhd::IntToTimeOp>(op, time);
 }
 
+/// Create the zero value of a function result, for the early return after a
+/// failure; null if the type has none here.
+static Value createZero(OpBuilder &builder, Location loc, Type type) {
+  if (auto intType = dyn_cast<IntegerType>(type))
+    return hw::ConstantOp::create(builder, loc, intType, 0);
+  return {};
+}
+
+/// Stop the enclosing procedure after a failure (or after a call that ended in
+/// one), at the current insertion point, which must end a block:
+/// - in a process, a `ub.unreachable` marked `arc.failure_stop`, which
+///   `arc-lower-processes` turns into a halt;
+/// - in a final procedure, its end (`llhd.halt`);
+/// - in a function, a return with zero values; its callers check the
+///   termination status after the call and stop as well (see
+///   `stopAfterFailingCalls`).
+/// Returns failure if the procedure cannot be stopped there.
+static LogicalResult createFailureStop(Operation *op, IRRewriter &rewriter) {
+  auto loc = op->getLoc();
+  Operation *parent = op->getParentOp();
+  if (isa<llhd::ProcessOp>(parent)) {
+    // The halt it becomes is only reached after a failure, which ends the
+    // simulation, so it does not change how the process is scheduled (see
+    // `isStaticTrigger` in LowerState).
+    auto stopOp = ub::UnreachableOp::create(rewriter, loc);
+    stopOp->setAttr("arc.failure_stop", rewriter.getUnitAttr());
+    return success();
+  }
+  if (isa<llhd::FinalOp>(parent)) {
+    llhd::HaltOp::create(rewriter, loc, ValueRange{});
+    return success();
+  }
+  if (auto funcOp = dyn_cast<func::FuncOp>(parent)) {
+    SmallVector<Value> zeros;
+    for (auto type : funcOp.getResultTypes()) {
+      auto zero = createZero(rewriter, loc, type);
+      if (!zero)
+        return op->emitOpError()
+               << "with a failure status in a function that returns a "
+               << type << " is not supported";
+      zeros.push_back(zero);
+    }
+    func::ReturnOp::create(rewriter, loc, zeros);
+    return success();
+  }
+  return op->emitOpError()
+         << "with a failure status outside a process, a final procedure or "
+            "a function is not supported";
+}
+
 /// Replace `sim.terminate` with an `arc.terminate` that sets the model's
 /// termination flag. A `$finish` (success) ends the simulation at the end of
 /// the current time step: the model finishes evaluating it, and the driver
 /// stops once the step has completed, as in Verilator. The `verbose` flag is
 /// dropped, since the model has no statistics to print.
 ///
-/// A failure (`$fatal`, and `$stop` below) ends the simulation at once, as
-/// Verilator aborts: the process stops right after the `arc.terminate` (the
-/// block continues into a `ub.unreachable`, which `arc-lower-processes` turns
-/// into a halt), no other process runs anymore (see `LowerState`), and the
-/// final procedures are skipped (see the runtime). If the simulation has
-/// already terminated, e.g. through a `$finish` earlier in the same time step,
-/// the failure is ignored and the process continues, as Verilator's `$stop`
-/// returns once the simulation has finished. Outside a process (a function that
-/// was not inlined) the process cannot be stopped, so a failure is an error.
+/// A failure (`$fatal`, `$error`, and `$stop` below) ends the simulation at
+/// once, as Verilator aborts: it prints Verilator's stop lines, and the
+/// procedure stops right after the `arc.terminate` (see `createFailureStop`):
+/// no other process runs anymore (see `LowerState`), and the final procedures
+/// are skipped (see the runtime, and `skipFinalsAfterFailure` for a failure in
+/// a final procedure). If the simulation has already terminated, e.g. through a
+/// `$finish` earlier in the same time step, the failure is ignored and the
+/// procedure continues, as Verilator's `$stop` returns once the simulation has
+/// finished.
 static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
                                     IRRewriter &rewriter) {
   auto loc = op->getLoc();
@@ -80,10 +131,6 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
     rewriter.eraseOp(op);
     return success();
   }
-  if (!isa<llhd::ProcessOp>(op->getParentOp()))
-    return op->emitOpError()
-           << "with a failure status outside a process (e.g. `$fatal` or "
-              "`$stop` in a function that is not inlined) is not supported";
 
   // The source location comes from the `sim.source` attribute (MooreToCore),
   // else from the op's location.
@@ -99,8 +146,6 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
   auto first = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq,
                                     status, zero);
   auto terminate = TerminateOp::create(rewriter, loc, context, false);
-  rewriter.eraseOp(op);
-
   auto *block = terminate->getBlock();
   auto *rest = rewriter.splitBlock(block, std::next(terminate->getIterator()));
   auto *stop = rewriter.createBlock(rest);
@@ -108,14 +153,88 @@ static LogicalResult lowerTerminate(Operation *op, bool isSuccess,
   auto text = sim::FormatLiteralOp::create(
       rewriter, loc, "%Error: " + place + ": Verilog $stop\nAborting...\n");
   sim::PrintFormattedProcOp::create(rewriter, loc, text);
-  // Mark the stop: the halt it becomes is only reached after a failure, which
-  // ends the simulation, so it does not change how the process is scheduled
-  // (see `isStaticTrigger` in LowerState).
-  auto stopOp = ub::UnreachableOp::create(rewriter, loc);
-  stopOp->setAttr("arc.failure_stop", rewriter.getUnitAttr());
+  if (failed(createFailureStop(op, rewriter)))
+    return failure();
   rewriter.setInsertionPointToEnd(block);
   cf::CondBranchOp::create(rewriter, loc, first, stop, rest);
+  rewriter.eraseOp(op);
   return success();
+}
+
+/// After each call of a function that can end in a failure (directly or
+/// through the functions it calls), check the termination status and stop the
+/// caller too if the simulation failed, as Verilator aborts at once. A call
+/// outside a process, a final procedure or a function (in combinational
+/// logic) needs no check: no process runs after a failure.
+static LogicalResult
+stopAfterFailingCalls(ModuleOp module, DenseSet<Operation *> &failing,
+                      IRRewriter &rewriter) {
+  // Propagate to the callers.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    module.walk([&](func::CallOp callOp) {
+      auto funcOp = callOp->getParentOfType<func::FuncOp>();
+      if (!funcOp || failing.contains(funcOp))
+        return;
+      auto callee = module.lookupSymbol<func::FuncOp>(callOp.getCalleeAttr());
+      if (callee && failing.contains(callee)) {
+        failing.insert(funcOp);
+        changed = true;
+      }
+    });
+  }
+  SmallVector<func::CallOp> calls;
+  module.walk([&](func::CallOp callOp) {
+    auto callee = module.lookupSymbol<func::FuncOp>(callOp.getCalleeAttr());
+    if (!callee || !failing.contains(callee))
+      return;
+    if (isa<llhd::ProcessOp, llhd::FinalOp, func::FuncOp>(
+            callOp->getParentOp()))
+      calls.push_back(callOp);
+  });
+  for (auto callOp : calls) {
+    auto loc = callOp.getLoc();
+    rewriter.setInsertionPointAfter(callOp);
+    auto context = InferredContextOp::create(rewriter, loc);
+    auto status = GetTerminationStatusOp::create(rewriter, loc, context);
+    auto failureStatus =
+        hw::ConstantOp::create(rewriter, loc, rewriter.getI8Type(), 2);
+    auto failed = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq,
+                                       status, failureStatus);
+    auto *block = callOp->getBlock();
+    auto *rest =
+        rewriter.splitBlock(block, std::next(failed->getIterator()));
+    auto *stop = rewriter.createBlock(rest);
+    if (mlir::failed(createFailureStop(callOp, rewriter)))
+      return failure();
+    rewriter.setInsertionPointToEnd(block);
+    cf::CondBranchOp::create(rewriter, loc, failed, stop, rest);
+  }
+  return success();
+}
+
+/// A failure in a final procedure (directly or in a function it calls) ends
+/// the simulation at once, as Verilator aborts: the final procedures that
+/// would run after it are skipped. Each final procedure checks the termination
+/// status when it starts.
+static void skipFinalsAfterFailure(ModuleOp module, IRRewriter &rewriter) {
+  module.walk([&](llhd::FinalOp finalOp) {
+    auto &region = finalOp.getBody();
+    auto *entry = &region.front();
+    auto loc = finalOp.getLoc();
+    auto *check = rewriter.createBlock(&region, region.begin());
+    auto context = InferredContextOp::create(rewriter, loc);
+    auto status = GetTerminationStatusOp::create(rewriter, loc, context);
+    auto failureStatus =
+        hw::ConstantOp::create(rewriter, loc, rewriter.getI8Type(), 2);
+    auto failed = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq,
+                                       status, failureStatus);
+    auto *skip = rewriter.createBlock(&region, std::next(region.begin()));
+    llhd::HaltOp::create(rewriter, loc, ValueRange{});
+    rewriter.setInsertionPointToEnd(check);
+    cf::CondBranchOp::create(rewriter, loc, failed, skip, entry);
+  });
 }
 
 static LogicalResult lower(sim::TerminateOp op, IRRewriter &rewriter) {
@@ -138,9 +257,21 @@ void LowerContextOpsPass::runOnOperation() {
   IRRewriter rewriter(&getContext());
   bool failed = false;
   SmallVector<Operation *> ops;
+  // The functions and final procedures that contain a failure.
+  DenseSet<Operation *> failingFuncs;
+  bool failureInFinal = false;
   getOperation()->walk([&](Operation *op) {
     if (isa<llhd::CurrentTimeOp, sim::TerminateOp, sim::PauseOp>(op))
       ops.push_back(op);
+    bool isFailure = isa<sim::PauseOp>(op);
+    if (auto terminate = dyn_cast<sim::TerminateOp>(op))
+      isFailure = !terminate.getSuccess();
+    if (!isFailure)
+      return;
+    if (auto funcOp = op->getParentOfType<func::FuncOp>())
+      failingFuncs.insert(funcOp);
+    if (op->getParentOfType<llhd::FinalOp>())
+      failureInFinal = true;
   });
   for (auto *op : ops) {
     rewriter.setInsertionPoint(op);
@@ -152,5 +283,20 @@ void LowerContextOpsPass::runOnOperation() {
       failed = true;
   }
   if (failed)
-    signalPassFailure();
+    return signalPassFailure();
+
+  auto module = dyn_cast<ModuleOp>(getOperation());
+  if (!module || failingFuncs.empty() && !failureInFinal)
+    return;
+  if (mlir::failed(stopAfterFailingCalls(module, failingFuncs, rewriter)))
+    return signalPassFailure();
+  // A final procedure can also fail through a function it calls.
+  module.walk([&](func::CallOp callOp) {
+    auto callee = module.lookupSymbol<func::FuncOp>(callOp.getCalleeAttr());
+    if (callee && failingFuncs.contains(callee) &&
+        callOp->getParentOfType<llhd::FinalOp>())
+      failureInFinal = true;
+  });
+  if (failureInFinal)
+    skipFinalsAfterFailure(module, rewriter);
 }

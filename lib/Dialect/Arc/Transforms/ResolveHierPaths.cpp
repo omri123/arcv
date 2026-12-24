@@ -12,6 +12,10 @@
 // above a `sim.fmt.hier_path`, so that every copy prints its own name. The
 // copies are flattened into the top module later anyway.
 //
+// A function that contains a `sim.fmt.hier_path` (`%m` or a severity task in
+// a function that was not inlined) is specialized the same way: each path that
+// calls it gets its own copy.
+//
 // The name starts with the name of the top module, as in Verilator's
 // `--binary` models (`top.u.v`), or with `root` if it is given.
 //
@@ -22,9 +26,11 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Sim/SimOps.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
+#include <map>
 
 namespace circt {
 namespace arc {
@@ -50,13 +56,73 @@ struct ResolveHierPathsPass
   /// (the module itself the first time, a copy afterwards).
   hw::HWModuleOp specialize(hw::HWModuleOp module, const std::string &path);
 
+  /// Whether a function, or a function it calls, contains a
+  /// `sim.fmt.hier_path`.
+  bool funcNeedsPath(func::FuncOp func);
+  /// Make the calls in `op` of functions that need a path call copies of them
+  /// that print `path`.
+  void specializeCalls(Operation *op, const std::string &path);
+
   SymbolTable *symbolTable = nullptr;
+  DenseMap<Operation *, bool> funcNeedsPathCache;
+  /// The copy of a function for a path.
+  std::map<std::pair<Operation *, std::string>, func::FuncOp> funcCopies;
   DenseMap<Operation *, bool> needsPathCache;
   DenseSet<Operation *> used;
   /// Unmodified copies (not in the IR) of the modules specialized so far.
   DenseMap<Operation *, Operation *> pristine;
 };
 } // namespace
+
+bool ResolveHierPathsPass::funcNeedsPath(func::FuncOp func) {
+  if (auto it = funcNeedsPathCache.find(func); it != funcNeedsPathCache.end())
+    return it->second;
+  funcNeedsPathCache[func] = false; // guards against recursion
+  bool result = false;
+  func.walk([&](Operation *op) {
+    if (isa<sim::FormatHierPathOp>(op)) {
+      result = true;
+      return WalkResult::interrupt();
+    }
+    if (auto call = dyn_cast<func::CallOp>(op))
+      if (auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee()))
+        if (funcNeedsPath(callee)) {
+          result = true;
+          return WalkResult::interrupt();
+        }
+    return WalkResult::advance();
+  });
+  funcNeedsPathCache[func] = result;
+  return result;
+}
+
+void ResolveHierPathsPass::specializeCalls(Operation *op,
+                                           const std::string &path) {
+  op->walk([&](func::CallOp call) {
+    auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee());
+    if (!callee || !funcNeedsPath(callee))
+      return;
+    auto key = std::make_pair(callee.getOperation(), path);
+    auto copy = funcCopies[key];
+    if (!copy) {
+      copy = cast<func::FuncOp>(callee->clone());
+      copy.setPrivate();
+      OpBuilder(callee).insert(copy);
+      symbolTable->insert(copy); // renames the copy
+      funcNeedsPathCache[copy] = true;
+      funcCopies[key] = copy;
+      copy.walk([&](sim::FormatHierPathOp hierOp) {
+        OpBuilder builder(hierOp);
+        hierOp.replaceAllUsesWith(
+            sim::FormatLiteralOp::create(builder, hierOp.getLoc(), path)
+                .getResult());
+        hierOp.erase();
+      });
+      specializeCalls(copy, path);
+    }
+    call.setCallee(copy.getSymName());
+  });
+}
 
 bool ResolveHierPathsPass::needsPath(hw::HWModuleOp module) {
   if (auto it = needsPathCache.find(module); it != needsPathCache.end())
@@ -72,6 +138,12 @@ bool ResolveHierPathsPass::needsPath(hw::HWModuleOp module) {
       if (auto child = symbolTable->lookup<hw::HWModuleOp>(
               inst.getReferencedModuleNameAttr()))
         if (needsPath(child)) {
+          result = true;
+          return WalkResult::interrupt();
+        }
+    if (auto call = dyn_cast<func::CallOp>(op))
+      if (auto callee = symbolTable->lookup<func::FuncOp>(call.getCallee()))
+        if (funcNeedsPath(callee)) {
           result = true;
           return WalkResult::interrupt();
         }
@@ -103,13 +175,18 @@ hw::HWModuleOp ResolveHierPathsPass::specialize(hw::HWModuleOp module,
         sim::FormatLiteralOp::create(builder, op.getLoc(), path).getResult());
     op.erase();
   });
+  specializeCalls(module, path);
   module.walk([&](hw::InstanceOp inst) {
     auto child = symbolTable->lookup<hw::HWModuleOp>(
         inst.getReferencedModuleNameAttr());
     if (!child)
       return;
-    auto specialized =
-        specialize(child, path + "." + inst.getInstanceName().str());
+    // The name the instance has in a hierarchical name: the one ImportVerilog
+    // recorded (`g[0].u`), or the instance name.
+    std::string name = inst.getInstanceName().str();
+    if (auto hierName = inst->getAttrOfType<StringAttr>("sim.hier_name"))
+      name = hierName.getValue().str();
+    auto specialized = specialize(child, path + "." + name);
     if (specialized != child)
       inst.setModuleNameAttr(
           FlatSymbolRefAttr::get(specialized.getModuleNameAttr()));

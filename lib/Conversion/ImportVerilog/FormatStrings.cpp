@@ -107,12 +107,19 @@ struct FormatStringParser {
     // %m/%M prints the hierarchical path of the module instance.
     if (specifierLower == 'm') {
       bool useEscapes = std::isupper(specifier);
-      fragments.push_back(
-          moore::FormatHierPathOp::create(builder, loc, useEscapes));
-      // Named blocks and the subroutine around the statement follow the
-      // instance's path.
-      if (auto suffix = context.getHierScopeSuffix(); !suffix.empty())
-        emitLiteral(suffix);
+      // The blocks, generate blocks and subroutine around the statement follow
+      // the instance's path, named as Verilator names them. A scope that
+      // cannot be named that way is an error rather than a different name.
+      auto hierName = context.getHierName(context.hierScope);
+      if (!hierName.exact)
+        return mlir::emitError(loc)
+               << "unsupported `%m`: a scope of the statement cannot be named "
+                  "as Verilator names it";
+      if (!hierName.absolute)
+        fragments.push_back(
+            moore::FormatHierPathOp::create(builder, loc, useEscapes));
+      if (!hierName.text.empty())
+        emitLiteral(hierName.text);
       return success();
     }
 

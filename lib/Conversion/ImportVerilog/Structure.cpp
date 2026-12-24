@@ -962,6 +962,12 @@ struct ModuleVisitor : public BaseVisitor {
         FlatSymbolRefAttr::get(module.getSymNameAttr()), inputValues,
         inputNames, outputNames);
     context.convertAttributes(instNode, inst);
+    // The name Verilator prints for the instance in `%m` (`g[0].u`, `u[1]`);
+    // arcilator's ResolveHierPaths builds hierarchical names from it.
+    // Only recorded where it differs from the instance name.
+    if (auto hierName = context.getInstanceHierName(instNode);
+        !hierName.empty() && hierName != instName)
+      inst->setAttr("sim.hier_name", builder.getStringAttr(hierName));
 
     // An alias belongs to this instance if the body containing its symbol is
     // nested anywhere under the instance in the elaborated tree.
@@ -1140,10 +1146,20 @@ struct ModuleVisitor : public BaseVisitor {
       auto *stmt = procNode.getBody().as_if<slang::ast::TimedStatement>();
       if (procNode.procedureKind == slang::ast::ProceduralBlockKind::Always &&
           stmt &&
-          stmt->timing.kind == slang::ast::TimingControlKind::ImplicitEvent)
+          stmt->timing.kind == slang::ast::TimingControlKind::ImplicitEvent) {
+        auto *prevHierScope = context.hierScope;
+        context.hierScope = procNode.getParentScope();
+        llvm::scope_exit hierScopeGuard(
+            [&] { context.hierScope = prevHierScope; });
         return convertProcedure(moore::ProcedureKind::AlwaysComb, stmt->stmt);
+      }
     }
 
+    // `%m` in the procedure names the scope it is declared in.
+    auto *prevHierScope = context.hierScope;
+    context.hierScope = procNode.getParentScope();
+    llvm::scope_exit hierScopeGuard(
+        [&] { context.hierScope = prevHierScope; });
     return convertProcedure(convertProcedureKind(procNode.procedureKind),
                             procNode.getBody(),
                             isStaticTriggerBlock(procNode));
@@ -2362,11 +2378,9 @@ Context::defineFunction(const slang::ast::SubroutineSymbol &subroutine) {
   llvm::scope_exit timeScaleGuard([&] { timeScale = prevTimeScale; });
 
   // `%m` in the body names the subroutine.
-  auto prevHierScopeNames = std::move(hierScopeNames);
-  hierScopeNames.clear();
-  hierScopeNames.push_back(std::string(subroutine.name));
-  llvm::scope_exit hierScopeGuard(
-      [&] { hierScopeNames = std::move(prevHierScopeNames); });
+  auto *prevHierScope = hierScope;
+  hierScope = &subroutine;
+  llvm::scope_exit hierScopeGuard([&] { hierScope = prevHierScope; });
 
   // DPI-C imported functions are extern declarations with no Verilog body.
   // Leave the func.func without a body region so it survives as an external
@@ -4631,4 +4645,227 @@ Context::convertGlobalVariable(const slang::ast::VariableSymbol &var) {
     globalVariableWorklist.push_back(&var);
 
   return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Hierarchical names
+//===----------------------------------------------------------------------===//
+
+/// The name of a generate block as part of a hierarchical name: `g[3]` for an
+/// iteration of a generate loop, `genblk2` for an unnamed block.
+static std::string
+getGenerateBlockHierName(const slang::ast::GenerateBlockSymbol &block) {
+  if (auto *index = block.getArrayIndex()) {
+    auto &parent = block.getParentScope()->asSymbol();
+    std::string name;
+    if (auto *array = parent.as_if<slang::ast::GenerateBlockArraySymbol>())
+      name = array->getExternalName();
+    return name + "[" + index->toString(10, /*includeBase=*/false) + "]";
+  }
+  return block.getExternalName();
+}
+
+/// Number the unnamed blocks with declarations of a module (including the
+/// implicit blocks of `for` and `foreach` loops that declare their variables)
+/// in source order, as Verilator does for `unnamedblkN`.
+static void numberUnnamedBlocks(
+    const slang::ast::Scope &scope, unsigned &next,
+    DenseMap<const slang::ast::Scope *, unsigned> &numbers) {
+  for (auto &member : scope.members()) {
+    if (auto *block = member.as_if<slang::ast::StatementBlockSymbol>()) {
+      if (block->name.empty())
+        numbers[block] = ++next;
+      numberUnnamedBlocks(*block, next, numbers);
+    } else if (auto *sub = member.as_if<slang::ast::SubroutineSymbol>()) {
+      numberUnnamedBlocks(*sub, next, numbers);
+    }
+  }
+}
+
+Context::HierName Context::getHierName(const slang::ast::Scope *scope) {
+  HierName result;
+  std::string text;
+  auto prepend = [&](llvm::StringRef name) {
+    text = "." + name.str() + text;
+  };
+  while (scope) {
+    auto &sym = scope->asSymbol();
+    switch (sym.kind) {
+    case slang::ast::SymbolKind::StatementBlock: {
+      if (!sym.name.empty()) {
+        prepend(sym.name);
+        break;
+      }
+      // Verilator numbers the unnamed blocks over their module.
+      const slang::ast::InstanceBodySymbol *body = nullptr;
+      for (auto *s = scope; s; s = s->asSymbol().getParentScope())
+        if ((body = s->asSymbol().as_if<slang::ast::InstanceBodySymbol>()))
+          break;
+      // Only blocks directly in the module (not in a generate block) are
+      // numbered this way.
+      auto *direct = scope;
+      while (direct && direct->asSymbol().kind !=
+                           slang::ast::SymbolKind::InstanceBody &&
+             (direct->asSymbol().kind ==
+                  slang::ast::SymbolKind::StatementBlock ||
+              direct->asSymbol().kind == slang::ast::SymbolKind::Subroutine))
+        direct = direct->asSymbol().getParentScope();
+      if (!body || direct != body) {
+        result.exact = false;
+        break;
+      }
+      auto &numbers = unnamedBlockNumbers[body];
+      if (numbers.empty()) {
+        unsigned next = 0;
+        numberUnnamedBlocks(*body, next, numbers);
+      }
+      auto it = numbers.find(scope);
+      if (it == numbers.end()) {
+        result.exact = false;
+        break;
+      }
+      prepend("unnamedblk" + std::to_string(it->second));
+      break;
+    }
+    case slang::ast::SymbolKind::Subroutine:
+      prepend(sym.name);
+      break;
+    case slang::ast::SymbolKind::GenerateBlock:
+      prepend(getGenerateBlockHierName(
+          sym.as<slang::ast::GenerateBlockSymbol>()));
+      break;
+    case slang::ast::SymbolKind::GenerateBlockArray:
+      break; // named by its elements
+    case slang::ast::SymbolKind::InstanceBody: {
+      auto &body = sym.as<slang::ast::InstanceBodySymbol>();
+      // An interface instance is flattened into the module that instantiates
+      // it: it is part of the name below that module's instance.
+      if (body.getDefinition().definitionKind ==
+              slang::ast::DefinitionKind::Interface &&
+          body.parentInstance) {
+        auto name = getInstanceHierName(*body.parentInstance);
+        if (name.empty()) {
+          result.exact = false;
+          result.text = text;
+          return result;
+        }
+        text = "." + name + text;
+        // `getInstanceHierName` already includes the generate blocks between
+        // the interface instance and its module.
+        auto *s = body.parentInstance->getParentScope();
+        while (s && s->asSymbol().kind != slang::ast::SymbolKind::InstanceBody)
+          s = s->asSymbol().getParentScope();
+        scope = s;
+        continue;
+      }
+      result.text = text;
+      return result;
+    }
+    case slang::ast::SymbolKind::Package:
+      result.text = std::string(sym.name) + text;
+      result.absolute = true;
+      return result;
+    case slang::ast::SymbolKind::CompilationUnit:
+      // Declarations outside any module or package: `$unit.f`.
+      result.text = "$unit" + text;
+      result.absolute = true;
+      return result;
+    case slang::ast::SymbolKind::ClassType: {
+      // A class in a package or the compilation unit: `pk.C.method`. Classes
+      // declared elsewhere are not named here.
+      auto *parent = sym.getParentScope();
+      auto parentKind =
+          parent ? parent->asSymbol().kind : slang::ast::SymbolKind::Unknown;
+      if (parentKind != slang::ast::SymbolKind::Package &&
+          parentKind != slang::ast::SymbolKind::CompilationUnit) {
+        result.exact = false;
+        result.text = text;
+        return result;
+      }
+      prepend(sym.name);
+      break;
+    }
+    default:
+      // Classes, the compilation unit, and anything else: not named here.
+      result.exact = false;
+      result.text = text;
+      return result;
+    }
+    scope = sym.getParentScope();
+  }
+  result.exact = false;
+  result.text = text;
+  return result;
+}
+
+std::string
+Context::getInstanceHierName(const slang::ast::InstanceSymbol &inst) {
+  std::string name;
+  if (inst.arrayPath.empty()) {
+    name = std::string(inst.name);
+  } else {
+    name = std::string(inst.getArrayName());
+    slang::SmallVector<slang::ConstantRange, 4> dims;
+    inst.getArrayDimensions(dims);
+    for (auto [dim, index] : llvm::zip(dims, inst.arrayPath))
+      name += "[" + std::to_string(dim.lower() + int32_t(index)) + "]";
+  }
+  // The generate blocks between the instance and its module.
+  for (auto *s = inst.getParentScope(); s;
+       s = s->asSymbol().getParentScope()) {
+    auto &sym = s->asSymbol();
+    if (sym.kind == slang::ast::SymbolKind::InstanceBody)
+      return name;
+    if (sym.kind == slang::ast::SymbolKind::GenerateBlockArray ||
+        sym.kind == slang::ast::SymbolKind::InstanceArray)
+      continue;
+    if (sym.kind != slang::ast::SymbolKind::GenerateBlock)
+      return {};
+    name = getGenerateBlockHierName(sym.as<slang::ast::GenerateBlockSymbol>()) +
+           "." + name;
+  }
+  return {};
+}
+
+/// Visit the instance bodies below `scope` and lower `finest` to the finest
+/// time precision among them.
+static void collectFinestPrecision(const slang::ast::Scope &scope,
+                                   const slang::TimeScale &defaultScale,
+                                   std::optional<slang::TimeScaleValue> &finest,
+                                   DenseSet<const slang::ast::Scope *> &seen) {
+  if (!seen.insert(&scope).second)
+    return;
+  auto ts = scope.getTimeScale().value_or(defaultScale);
+  if (!finest || ts.precision < *finest)
+    finest = ts.precision;
+  for (auto &member : scope.members()) {
+    if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
+      collectFinestPrecision(inst->body, defaultScale, finest, seen);
+    else if (auto *child = member.as_if<slang::ast::GenerateBlockSymbol>()) {
+      if (!child->isUninstantiated)
+        collectFinestPrecision(*child, defaultScale, finest, seen);
+    } else if (member.isScope())
+      collectFinestPrecision(member.as<slang::ast::Scope>(), defaultScale,
+                             finest, seen);
+  }
+}
+
+uint64_t Context::getGlobalPrecisionInFemtoseconds() {
+  if (globalPrecisionFs)
+    return *globalPrecisionFs;
+  std::optional<slang::TimeScaleValue> finest;
+  DenseSet<const slang::ast::Scope *> seen;
+  auto defaultScale =
+      compilation.getDefaultTimeScale().value_or(slang::TimeScale());
+  for (auto *inst : compilation.getRoot().topInstances)
+    collectFinestPrecision(inst->body, defaultScale, finest, seen);
+  uint64_t fs = 1;
+  if (finest) {
+    auto exp = 5 - static_cast<unsigned>(finest->unit);
+    fs = static_cast<uint64_t>(finest->magnitude);
+    while (exp-- > 0)
+      fs *= 1000;
+  }
+  globalPrecisionFs = fs;
+  return fs;
 }

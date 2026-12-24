@@ -283,14 +283,12 @@ struct StmtVisitor {
   // their contents extracted directly, however fork-join blocks require special
   // handling.
   LogicalResult visit(const slang::ast::BlockStatement &stmt) {
-    // A named block is part of the hierarchical name (`%m`) of its contents.
-    bool named = stmt.blockSymbol && !stmt.blockSymbol->name.empty();
-    if (named)
-      context.hierScopeNames.push_back(std::string(stmt.blockSymbol->name));
-    llvm::scope_exit popName([&] {
-      if (named)
-        context.hierScopeNames.pop_back();
-    });
+    // The block is part of the hierarchical name (`%m`) of its contents.
+    auto *prevHierScope = context.hierScope;
+    if (stmt.blockSymbol)
+      context.hierScope = stmt.blockSymbol;
+    llvm::scope_exit restoreHierScope(
+        [&] { context.hierScope = prevHierScope; });
     moore::JoinKind kind;
     switch (stmt.blockKind) {
     case slang::ast::StatementBlockKind::Sequential:
@@ -1413,8 +1411,7 @@ struct StmtVisitor {
     // Verilator reports them: `path:line`.
     auto callStart = expr.sourceRange.start();
     std::string sourcePath =
-        callStart ? std::string(context.sourceManager.getRawFileName(
-                        callStart.buffer()))
+        callStart ? context.getGivenFileName(callStart.buffer())
                   : std::string();
     std::string sourcePlace =
         sourcePath + ":" +
@@ -1939,7 +1936,9 @@ struct StmtVisitor {
     Value femtos = moore::TimeToLogicOp::create(builder, loc, now);
     auto intType = cast<moore::IntType>(femtos.getType());
     uint64_t unitFs = getUnitInFemtoseconds();
-    uint64_t precisionFs = getPrecisionInFemtoseconds();
+    // `$time` (in the unit of the scope, rounded) in units of the finest
+    // precision of the design, as Verilator prints it.
+    uint64_t precisionFs = context.getGlobalPrecisionInFemtoseconds();
     auto half = moore::ConstantOp::create(builder, loc, intType, unitFs / 2);
     auto unit = moore::ConstantOp::create(builder, loc, intType, unitFs);
     auto ratio = moore::ConstantOp::create(
@@ -1967,10 +1966,14 @@ struct StmtVisitor {
       literal(("] -Info: " + place + ": ").str());
       break;
     }
-    fragments.push_back(
-        moore::FormatHierPathOp::create(builder, loc, /*useEscapes=*/false));
-    if (auto suffix = context.getHierScopeSuffix(); !suffix.empty())
-      literal(suffix);
+    // The scope, as for `%m`. A scope that Verilator would name differently
+    // is left out (the line is then only exact if the scope can be named).
+    auto hierName = context.getHierName(context.hierScope);
+    if (!hierName.absolute)
+      fragments.push_back(
+          moore::FormatHierPathOp::create(builder, loc, /*useEscapes=*/false));
+    if (!hierName.text.empty())
+      literal(hierName.text);
     if (message) {
       literal(": ");
       fragments.push_back(message);

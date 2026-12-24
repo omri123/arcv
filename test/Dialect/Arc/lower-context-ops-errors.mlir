@@ -1,17 +1,10 @@
 // RUN: circt-opt %s --arc-lower-context-ops --split-input-file --verify-diagnostics
 
-// A `$fatal` or `$stop` in a function that was not inlined cannot stop the
-// process that calls it.
-func.func private @Fatal() {
-  // expected-error @below {{with a failure status outside a process}}
+// A function that fails returns early with zero values; that needs a zero of
+// each result type.
+func.func private @Fatal() -> !llhd.time {
+  %t = llhd.constant_time <0ns, 0d>
+  // expected-error @below {{with a failure status in a function that returns a '!llhd.time' is not supported}}
   sim.terminate failure, quiet
-  return
-}
-
-// -----
-
-func.func private @Stop() {
-  // expected-error @below {{with a failure status outside a process}}
-  sim.pause quiet
-  return
+  return %t : !llhd.time
 }
