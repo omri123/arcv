@@ -605,6 +605,10 @@ extractConcatToConcatExtract(ExtractOp op, ConcatOp innerCat,
   }
 
   if (reverseConcatArgs.size() == 1) {
+    // In a combinational cycle (`%e = extract %c from 1`, `%c = concat %e, %x`)
+    // the extracted bits can be the extract itself; it cannot replace itself.
+    if (reverseConcatArgs[0] == op.getResult())
+      return failure();
     replaceOpAndCopyNamehint(rewriter, op, reverseConcatArgs[0]);
   } else {
     replaceOpWithNewOpAndCopyNamehint<ConcatOp>(

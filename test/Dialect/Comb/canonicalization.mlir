@@ -2710,3 +2710,15 @@ hw.module @orOfComplementaryAndsNothingInCommon(in %x : i4, out o : i4) {
   %b = comb.and %nx, %nx : i4
   hw.output %o : i4
 }
+
+// An extract of a concat that contains the extract itself (a combinational
+// cycle) must not be replaced by itself.
+// CHECK-LABEL: hw.module @extractOfConcatCycle
+// CHECK-NEXT: %0 = comb.extract %1 from 1 : (i8) -> i7
+// CHECK-NEXT: %1 = comb.concat %0, %x : i7, i1
+// CHECK-NEXT: hw.output %1 : i8
+hw.module @extractOfConcatCycle(in %x : i1, out o : i8) {
+  %0 = comb.extract %1 from 1 : (i8) -> i7
+  %1 = comb.concat %0, %x : i7, i1
+  hw.output %1 : i8
+}
