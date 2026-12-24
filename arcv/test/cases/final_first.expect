@@ -1,0 +1,8 @@
+final before eval
+final c=0
+c=0
+initial c=7
+after eval c=7
+final c=7
+done
+exit=0

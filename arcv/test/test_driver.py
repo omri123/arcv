@@ -312,6 +312,20 @@ class FrontEndText(unittest.TestCase):
                     else:
                         os.environ[k] = v
 
+    def test_include_search_order(self):
+        """Verilator takes an include from the -I directories before the
+        including file's directory; the front end the other way round.  A
+        file that exists in both places is reported."""
+        d = os.path.join(CASES, "incorder")
+        top = os.path.join(d, "src", "top.sv")
+        found = arcv.include_conflicts(parse("-I" + os.path.join(d, "inc"), top))
+        self.assertEqual([(w, n, os.path.relpath(t, d), os.path.relpath(o, d)) for w, n, t, o in found],
+                         [(top, "cfg.vh", "inc/cfg.vh", "src/cfg.vh")])
+        self.assertEqual(len(arcv.include_conflicts(parse("--relative-includes", "-I" + os.path.join(d, "inc"),
+                                                          top))), 1)
+        self.assertEqual(arcv.include_conflicts(parse(top)), [])
+        self.assertEqual(arcv.include_conflicts(parse("-I" + os.path.join(d, "src"), top)), [])
+
     def test_names_for_cxx_and_mlir(self):
         self.assertEqual(arcv.cxx_string('a"b\\c?\n'), '"a\\042b\\134c\\077\\012"')
         self.assertEqual(arcv.mlir_string('x"\n'), '"x\\22\\0A"')
@@ -427,6 +441,7 @@ def vcd_timescale(path):
 OUTPUT = "%0t, and %x and %o after a %-5d, are padded differently"
 ERRORS = "$error and failing assertions do not stop the simulation"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
+FINAL_FIRST = "final() before any eval(): the final block sees values set by initial blocks"
 FATAL = "the message of $fatal has another form than Verilator's ([time] %Fatal: <file>:<line>: ...)"
 
 
@@ -477,6 +492,11 @@ ALL_CASES = [
     # final(): never evaluated; and with time and inputs changed after the last eval().
     Case("final_only", "final_only", "fo", args=["0"]),
     Case("final_late", "final_only", "fo", args=["1"]),
+    # final() before the first eval(), then eval() and final(): runs and
+    # matches from the eval() on; the first final block sees the initial
+    # value of a variable set in an initial block (row 15 of 9.1).
+    Case("final_first", "final_first", "ff", lines=slice(2, None)),
+    Case("final_first_all", "final_first", "ff", xfail=FINAL_FIRST),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().
@@ -706,6 +726,13 @@ class Generation(unittest.TestCase):
                      os.path.join(CASES, "widths.sv"), env=self.env)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("parameters from the command line were not found in the design: NOPE", p.stderr)
+
+    def test_include_order_conflict_is_an_error(self):
+        d = os.path.join(CASES, "incorder")
+        p = run_arcv("--cc", "-I" + os.path.join(d, "inc"), "--Mdir", os.path.join(self.dir, "m"),
+                     os.path.join(d, "src", "top.sv"), env=self.env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('`include "cfg.vh": Verilator reads', p.stderr)
 
     def test_async_reset_option_warns(self):
         env = dict(self.env, ARCV_ARCILATOR_ARGS="--async-resets-as-sync")

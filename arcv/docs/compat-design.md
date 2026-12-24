@@ -150,7 +150,7 @@ hand-written loop. Every option falls in one of four classes:
 
 | Class | Options | Behaviour |
 |---|---|---|
-| Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V` | as Verilator |
+| Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V --relative-includes` | as Verilator (include order: see "Include files" below) |
 | Accepted, no effect and no difference | warning control (`-Wall`, `-Wno-<x>`, `-Wwarn-<x>`, `-Werror-<x>`), Verilator's optimizer switches (`-fno-<name>`/`-f<name>` for the names in Verilator's manual, `-O<letter>`), `--x-assign 0|fast`, `--x-initial 0|fast`, `--language 1800-2023`, `-sv`, and options that tune Verilator internals, its statistics or the shape of trace files (`--debug-check`, `--stats`, `--output-split*`, `--unroll-count`, `--trace-depth`, `--trace-structs`, …; complete list: `arcv --help-compat`) | silently accepted: the simulation is the same with or without them |
 | Accepted with a warning | `--assert`, `--no-assert`, `--x-initial-edge`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
 | Everything else | | `%Error: arcv: unsupported option '<opt>'`, one line per option, exit status 1 |
@@ -166,6 +166,13 @@ that has delays instead of producing a different simulation. Designs without del
 accept all three. The check covers delays only: event controls and `wait` inside a
 procedure (`initial @(posedge clk)`), which Verilator also refuses without `--timing`, are
 accepted in all three modes (arcilator then schedules them or rejects them).
+
+Include files: Verilator looks for a quoted `` `include `` in the working directory, then
+in the `-I`/`+incdir+` directories, and in the including file's directory only with
+`--relative-includes` (last); circt-verilog looks in the including file's directory first.
+The front end has no option for Verilator's order, so the driver checks every quoted
+include of the sources: when the two orders would read different files, it stops with an
+error that names both.
 
 Defaults follow Verilator: prefix `V<top>` (or `V<first file>` without `--top-module`),
 make directory `obj_dir`, language IEEE 1800-2023, all source files one compilation unit
@@ -310,7 +317,9 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
   an `initial` block driven this way give Verilator's result (case `delays`).
 - `final()` stores the context time and the inputs, as `eval()` does, and runs the final
   blocks; for a model that was never evaluated it runs only the final blocks, as
-  Verilator does (case `final_only`).
+  Verilator does, and leaves the model uninitialized, so a later `eval()` runs the
+  initial phase (cases `final_only`, `final_first`; row 15 of 9.1 for what the final
+  blocks see then).
 - `eventsPending()` is false once the simulation has finished (case `finish_events`), so
   harness loops and the generated `--main` stop at `$finish` as Verilator's do.
 
@@ -766,6 +775,8 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 12 | `%X` prints upper-case hex digits | `$display("%X", 8'hcd)` | `cd` | `CD` | none | Types and tasks |
 | 13 | Input bits above a port's width written by the harness (outside Verilator's documented contract: unused bits must be zero) | `top->nib = 18;` for a 4-bit input | the model's own result for the dirty value | another result | none | none (harness contract) |
 | 14 | Asynchronous resets with `ARCV_ARCILATOR_ARGS=--async-resets-as-sync` (opt-in, the driver warns) | `always @(posedge clk or negedge rst_n)`, reset asserted between clock edges | reset applies at once | reset applies at the next clock edge | none | State |
+| 15 | `final()` before the first `eval()`: the final blocks see values that the design's `initial` blocks set (arcilator applies such initial values when the instance is created); later `eval()` and `final()` calls behave as with Verilator | `initial c = 7;`, `final $display(c)`, harness calls `final()` first | `c=0` | `c=7` | `final_first_all` | State |
+| 16 | `--x-initial-edge` (the driver warns) | clock input 1 at the first `eval()`, a register clock initialised to 1 | the initial value counts as an edge: `n=1 m=1` | no edge: `n=0 m=0` | none | State |
 
 The usual lockstep comparison of a core does not meet these (no prints, no divisions by
 zero in the benchmarks). Row 2 (the first `eval()` saw clock edges that Verilator does

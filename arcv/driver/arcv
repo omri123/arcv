@@ -89,7 +89,6 @@ IGNORED_FLAGS = {
     "skip-identical": "", "no-skip-identical": "",
     "MMD": "", "no-MMD": "", "MP": "",
     "decoration": "", "no-decoration": "",
-    "relative-includes": "",
     "trace-underscore": "", "trace-structs": "", "trace-params": "",
     "no-trace-params": "",
     "Wall": "", "Wpedantic": "", "Wno-fatal": "", "Wno-lint": "",
@@ -203,6 +202,7 @@ class Options:
         self.queries = []  # (kind, arg) for --getenv / --get-supported
         self.timing = None  # True: --timing, False: --no-timing, None: not given
         self.no_effect = []  # warnings about accepted options without effect
+        self.relative_includes = False
 
 
 VERILOG_EXT = (".v", ".sv", ".vh", ".svh", ".vp", ".svp", ".vlt", ".verilog")
@@ -353,6 +353,8 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.timing = True
             elif name == "no-timing":
                 opts.timing = False
+            elif name == "relative-includes":
+                opts.relative_includes = True
             elif name == "x-initial-edge":
                 opts.no_effect.append(
                     f"{a}: not implemented; no edge is generated when an initial value is "
@@ -1110,8 +1112,9 @@ void {p}::final() {{
     if (!impl.started) {{
         // Never evaluated: a Verilator model runs only its final blocks then.
         // The Arc runtime finalizes only an initialized instance, so the
-        // model's final function is called directly.
-        impl.started = true;
+        // model's final function is called directly; the instance stays
+        // uninitialized, so that a later eval() still runs the initial phase
+        // (and a later final() the final blocks again), as with Verilator.
         status = impl.call([&] {{
             if ({sym}.finalFn) {sym}.finalFn(state);
             return impl.slot(kArcTermination) & 0xff;
@@ -1581,6 +1584,53 @@ def missing_parameters(opts):
     return [n for n in names if n not in words]
 
 
+def include_conflicts(opts):
+    """Quoted `include files that Verilator and the front end would take from
+    different places.  Verilator looks in the working directory, then in the
+    -I/+incdir+ directories, and in the including file's directory only with
+    --relative-includes, last; the front end looks in the including file's
+    directory first.  Returns [(including file, name, Verilator's file, the
+    front end's file)] for the includes where both find a file and the files
+    differ.  Preprocessor conditions are not evaluated."""
+    strip = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
+    seen, out = set(), []
+
+    def find(name, dirs):
+        for d in dirs:
+            cand = os.path.join(d, name)
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    def scan(path, depth):
+        real = os.path.realpath(path)
+        if real in seen or depth > 32:
+            return
+        seen.add(real)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return
+        # Keep the quoted names of `include lines, drop comments and strings.
+        names = re.findall(r'`include\s*"([^"]+)"', strip.sub(
+            lambda m: m.group(0) if m.group(0).startswith('"') else " ", text))
+        here = os.path.dirname(path)
+        for name in names:
+            if os.path.isabs(name):
+                continue
+            theirs = find(name, ["."] + opts.incdirs + ([here] if opts.relative_includes else []))
+            ours = find(name, [here] + opts.incdirs)
+            if theirs and ours and os.path.realpath(theirs) != os.path.realpath(ours):
+                out.append((path, name, theirs, ours))
+            if theirs or ours:
+                scan(theirs or ours, depth + 1)
+
+    for f in opts.vfiles + opts.libfiles:
+        scan(f, 0)
+    return out
+
+
 def find_error_tasks(files, incdirs):
     """First use of `$error` or of an immediate `assert` in the sources (and
     the files they include), as (file, line), or None.  Comments and strings
@@ -1825,6 +1875,10 @@ def main(argv):
                     opts.vfiles[k] = os.path.join(d, f)
                     break
 
+    for where, name, theirs, ours in include_conflicts(opts):
+        die(f'{where}: `include "{name}": Verilator reads {theirs}, the front end would read '
+            f"{ours} (it searches the including file's directory first); rename one of them or "
+            "change the include directories")
     missing = missing_parameters(opts)
     if missing:
         die("parameters from the command line were not found in the design: " + ", ".join(missing))
