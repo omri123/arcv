@@ -407,6 +407,18 @@ isStaticTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
   return !finder.found;
 }
 
+/// Whether a procedure can suspend anywhere but at its leading event or delay
+/// control (`always @(posedge clk) begin ... @(negedge clk); ... end`).
+static bool
+procedureSuspendsInBody(const slang::ast::ProceduralBlockSymbol &node) {
+  const slang::ast::Statement *body = &node.getBody();
+  if (auto *timed = body->as_if<slang::ast::TimedStatement>())
+    body = &timed->stmt;
+  SuspensionFinder finder;
+  body->visit(finder);
+  return finder.found;
+}
+
 static moore::ProcedureKind
 convertProcedureKind(slang::ast::ProceduralBlockKind kind) {
   switch (kind) {
@@ -1139,6 +1151,14 @@ struct ModuleVisitor : public BaseVisitor {
         syntax &&
         syntax->kind == slang::syntax::SyntaxKind::ConcurrentAssertionMember)
       return context.convertStatement(procNode.getBody());
+
+    // Static locals are declared in the module only if the procedure does
+    // not suspend after its leading event control (see
+    // `declareStaticLocal`).
+    auto prevHoist = context.hoistStaticLocals;
+    context.hoistStaticLocals = !procedureSuspendsInBody(procNode);
+    llvm::scope_exit hoistGuard(
+        [&] { context.hoistStaticLocals = prevHoist; });
 
     // Detect `always @(*) <stmt>` and convert to `always_comb <stmt>` if
     // requested by the user.

@@ -817,6 +817,10 @@ struct Context {
   /// implicit sensitivity list.
   bool isInsideTimingControl = false;
 
+  /// Whether static locals of the procedure being converted may be declared
+  /// in the module (see `declareStaticLocal` in Statements.cpp).
+  bool hoistStaticLocals = false;
+
   /// The time scale currently in effect.
   slang::TimeScale timeScale;
 

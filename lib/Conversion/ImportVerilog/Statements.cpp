@@ -436,8 +436,24 @@ struct StmtVisitor {
         procOp.getKind() == moore::ProcedureKind::Initial ||
         procOp.getKind() == moore::ProcedureKind::Final)
       return {};
+    // A procedure that suspends inside its body (`@(negedge clk)` or `#1`
+    // after the leading event control) keeps its locals: in the module they
+    // would be values the waiting process both drives and reads, which
+    // arcilator does not support, and a local written before such a wait and
+    // read after it already keeps its value.
+    if (!context.hoistStaticLocals)
+      return {};
     const auto *init = var.getInitializer();
     if (init && context.evaluateConstant(*init).bad())
+      return {};
+    // A local of a combinational procedure with an initializer is left in the
+    // procedure and initialized on every activation, as before. Verilator runs
+    // the initializer once, which only differs where the procedure reads a
+    // part of the local that it wrote in an earlier activation but not in this
+    // one (a latch). In the module, a local the procedure writes only in part
+    // (`p.b = x; y = p;`) would be a combinational loop through the signal.
+    if (init && (procOp.getKind() == moore::ProcedureKind::AlwaysComb ||
+                 procOp.getKind() == moore::ProcedureKind::AlwaysLatch))
       return {};
 
     OpBuilder::InsertionGuard guard(builder);

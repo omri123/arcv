@@ -31,3 +31,18 @@ module StaticLocals(input bit clk);
   // CHECK: moore.variable
   initial begin int i = 5; i = i + 1; end
 endmodule
+
+// A procedure that suspends inside its body keeps its locals, and so does a
+// combinational procedure for a local with an initializer.
+// CHECK-LABEL: moore.module @KeptInProcedure
+module KeptInProcedure(input bit clk, input int x, output int y);
+  // CHECK: moore.procedure always
+  // CHECK: %t = moore.variable
+  always @(posedge clk) begin int t; t = x; @(negedge clk); $display("t=%0d", t); end
+  // CHECK: moore.procedure always
+  // CHECK: %u = moore.variable
+  always @(posedge clk) begin int u; u = x; #1; $display("u=%0d", u); end
+  // CHECK: moore.procedure always_comb
+  // CHECK: %k = moore.variable
+  always_comb begin logic [7:0] k = 8'hA0; k[0] = x[0]; y = k; end
+endmodule
