@@ -3,9 +3,12 @@
 
 // A procedure is marked `seq.simple_clock` if each of its event expressions
 // is a simple clock: a variable, its inversion, or a constant bit-select of
-// it, written directly or through nets that are pure aliases or inverters.
-// Verilator folds exactly such nets into an event. Arcilator's LowerState may
-// then start the edge detectors of its registers at the clock's initial value.
+// it, written directly or through nets that are pure aliases or inverters, or
+// logic of such values (`r & en`), through nets of logic that only one event
+// edge kind reads. Verilator folds exactly such nets into an event; it keeps a
+// net of logic that something else reads too as a variable of its own.
+// Arcilator's LowerState may then start the edge detectors of its registers at
+// the clock's initial value.
 
 // CHECK-LABEL: moore.module @SimpleClock
 module SimpleClock;
@@ -43,13 +46,14 @@ module SimpleClock;
   // A never-written variable is a variable.
   // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger}
   always_ff @(posedge r or negedge k) if (!k) a1 <= 0; else a1 <= 4;
-  // Logic of one variable, nets of several variables, a variable and a
-  // constant: not simple.
-  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  // Nets of logic of variables and constants that one event edge kind reads:
+  // simple. `g` is read by a posedge and a negedge: Verilator keeps it as a
+  // variable, not simple.
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge c) a <= 5;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge g) a <= 6;
-  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge h) a <= 7;
   // One term that is not simple makes the procedure not simple.
   // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
@@ -85,9 +89,42 @@ module ChildPorts;
   // Connected to a simple clock at both instances.
   Twice t0(.i(clk), .o(q0));
   Twice t1(.i(~clk), .o(q1));
-  // Connected to logic at one of two instances.
+  // Connected to a variable of a combinational procedure at one of two
+  // instances.
+  bit cz;
+  always_comb cz = x & y;
   Mixed m0(.i(clk), .o(q2));
-  Mixed m1(.i(x & y), .o());
+  Mixed m1(.i(cz), .o());
+  // Connected to logic of registers that only the port reads, and to a net
+  // of logic read by two ports (posedge and negedge). (Logic of variables
+  // that an `initial` block without timing controls assigns is not simple.)
+  bit gx, gy;
+  always_ff @(posedge clk) begin gx <= x; gy <= y; end
+  wire g2 = gx & gy;
+  Gate g0(.i(gx & gy));
+  PosNeg p0(.i(g2));
+  NegPos p1(.i(g2));
+endmodule
+
+// CHECK-LABEL: moore.module private @Gate
+module Gate(input bit i);
+  bit o;
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
+  always_ff @(posedge i) o <= ~o;
+endmodule
+
+// CHECK-LABEL: moore.module private @PosNeg
+module PosNeg(input bit i);
+  bit o;
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  always_ff @(posedge i) o <= ~o;
+endmodule
+
+// CHECK-LABEL: moore.module private @NegPos
+module NegPos(input bit i);
+  bit o;
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  always_ff @(negedge i) o <= ~o;
 endmodule
 
 // CHECK-LABEL: moore.module private @Twice

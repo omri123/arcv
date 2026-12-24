@@ -342,6 +342,16 @@ struct Context {
   std::optional<DenseMap<const slang::ast::InstanceBodySymbol *,
                          SmallVector<const slang::ast::InstanceSymbol *>>>
       instancesByBody;
+  /// The readers of a value in the design: the edge kinds of the event
+  /// expressions that read it (bit 0 any change, bit 1 posedge, bit 2
+  /// negedge) and every other expression reading it. Built on first use by
+  /// `isSimpleClock`.
+  struct NetReaders {
+    unsigned edges = 0;
+    SmallPtrSet<const slang::ast::Expression *, 2> others;
+  };
+  std::optional<DenseMap<const slang::ast::ValueSymbol *, NetReaders>>
+      netReaders;
 
   /// While converting a procedure: whether it has event expressions, and
   /// whether all of them are simple clocks. Null outside procedures.

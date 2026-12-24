@@ -64,7 +64,9 @@ module StaticTrigger;
 
   // An edge event on a concatenation or replication (Verilator never fires
   // one), also inside an expression or under a select, a conditional
-  // operator, a cast, a function call: not marked.
+  // operator, a cast, a function call: not a static trigger. Logic of
+  // variables without a concatenation is a simple clock (see
+  // simple-clock.sv).
   // CHECK: moore.procedure always {
   always @(posedge {a[2], b[0]}) $display("c1");
   // CHECK: moore.procedure always {
@@ -75,9 +77,9 @@ module StaticTrigger;
   always @(posedge (en & {a[0], b[0]})) $display("c4");
   // CHECK: moore.procedure always {
   always @(posedge {a, b}[0]) $display("c8");
-  // CHECK: moore.procedure always {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge (en ? a[0] : b[0])) $display("c5");
-  // CHECK: moore.procedure always {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge bit'(a)) $display("c6");
   // CHECK: moore.procedure always {
   always @(posedge f(a)) $display("c7");
@@ -87,12 +89,13 @@ module StaticTrigger;
   // CHECK: moore.procedure always {
   always @(posedge a[idx]) $display("c10");
 
-  // A change event on a select or an expression: not marked.
+  // A change event on a select or an expression: not a static trigger; a
+  // simple clock if it is logic of variables.
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a[0]) $display("s");
-  // CHECK: moore.procedure always {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a[2:1]) $display("r");
-  // CHECK: moore.procedure always {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a + b) $display("e");
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(b or a[0]) $display("m");

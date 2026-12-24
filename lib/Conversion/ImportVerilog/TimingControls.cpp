@@ -298,7 +298,53 @@ struct SimpleClockChecker {
   /// The instances of each canonical instance body (see `getCanonicalBody`).
   const DenseMap<const slang::ast::InstanceBodySymbol *,
                  SmallVector<const slang::ast::InstanceSymbol *>> &instances;
+  /// The readers of each value in the design (see `Context::netReaders`).
+  const DenseMap<const slang::ast::ValueSymbol *, Context::NetReaders>
+      &readers;
   SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
+  /// Set while checking logic of several values (see `isSimpleLogic`).
+  unsigned inLogic = 0;
+
+  /// Whether an expression only buffers, inverts or selects constant bits of
+  /// a single named value. Verilator inlines a net driven by such an
+  /// expression into the events reading it, whatever reads it.
+  static bool isAliasShaped(const slang::ast::Expression &expr) {
+    if (auto *conv = expr.as_if<slang::ast::ConversionExpression>())
+      return conv->isImplicit() && conv->operand().type->isIntegral() &&
+             expr.type->isIntegral() &&
+             conv->operand().type->getBitWidth() ==
+                 expr.type->getBitWidth() &&
+             isAliasShaped(conv->operand());
+    if (expr.as_if<slang::ast::NamedValueExpression>())
+      return true;
+    if (auto *unary = expr.as_if<slang::ast::UnaryExpression>())
+      return (unary->op == slang::ast::UnaryOperator::BitwiseNot ||
+              unary->op == slang::ast::UnaryOperator::LogicalNot) &&
+             isAliasShaped(unary->operand());
+    if (auto *select = expr.as_if<slang::ast::ElementSelectExpression>())
+      return select->selector().getConstant() &&
+             select->value().as_if<slang::ast::NamedValueExpression>();
+    return false;
+  }
+
+  /// A net (or input port) driven by logic is inlined into the event by
+  /// Verilator only if the event is its only reader: several events of the
+  /// same edge kind count as one; a second edge kind, another net, a port
+  /// connection or a procedure reading it make Verilator keep the net as a
+  /// variable of its own, which starts at zero before the nets settle.
+  bool hasSingleReader(const slang::ast::ValueSymbol &symbol) {
+    auto it = readers.find(&symbol);
+    if (it == readers.end())
+      return false;
+    return llvm::popcount(it->second.edges) + it->second.others.size() == 1;
+  }
+
+  /// Whether the driver of a net (or the actual of an input port) leaves the
+  /// net inlined into the events reading it (see `hasSingleReader`).
+  bool isInlinedDriver(const slang::ast::ValueSymbol &net,
+                       const slang::ast::Expression &driver) {
+    return isAliasShaped(driver) || hasSingleReader(net);
+  }
 
   /// An input port of a module that nothing inside the module drives, whose
   /// value is a simple clock wherever the module is instantiated:
@@ -351,7 +397,8 @@ struct SimpleClockChecker {
       // Each instance is checked on its own: two instances may connect the
       // same net, which the cycle guard must not reject the second time.
       auto saved = visitedNets;
-      bool simple = actual && isSimple(*actual);
+      bool simple = actual && isInlinedDriver(symbol, *actual) &&
+                    isSimple(*actual);
       visitedNets = std::move(saved);
       if (!simple)
         return false;
@@ -385,6 +432,18 @@ struct SimpleClockChecker {
       if (!proc)
         return false;
       using slang::ast::ProceduralBlockKind;
+      // A procedural assignment in an `initial` block is an edge of the event
+      // at time zero. Inside logic, the pipeline may fold a value that an
+      // `initial` block without any timing control assigns into a constant
+      // before LowerState sees it, so the logic does not count as simple then.
+      if (proc->procedureKind == ProceduralBlockKind::Initial && inLogic) {
+        bool timed = false;
+        proc->getBody().visit(slang::ast::makeVisitor(
+            [&](auto &, const slang::ast::TimedStatement &) { timed = true; },
+            [&](auto &, const slang::ast::WaitStatement &) { timed = true; }));
+        if (!timed)
+          return false;
+      }
       if (proc->procedureKind == ProceduralBlockKind::Initial ||
           proc->procedureKind == ProceduralBlockKind::AlwaysFF)
         continue;
@@ -519,17 +578,19 @@ struct SimpleClockChecker {
     // `logic` of a net) is a buffer.
     if (auto *conv = expr.as_if<slang::ast::ConversionExpression>()) {
       auto &from = *conv->operand().type;
-      return conv->isImplicit() && from.isIntegral() &&
-             expr.type->isIntegral() &&
-             from.getBitWidth() == expr.type->getBitWidth() &&
-             isSimple(conv->operand());
+      if (conv->isImplicit() && from.isIntegral() &&
+          expr.type->isIntegral() &&
+          from.getBitWidth() == expr.type->getBitWidth() &&
+          isSimple(conv->operand()))
+        return true;
+      return isSimpleLogic(expr);
     }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
       if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
         if (isSimpleInputPort(*net))
           return true;
         auto *driver = getAliasDriver(*net);
-        return driver && isSimple(*driver);
+        return driver && isInlinedDriver(*net, *driver) && isSimple(*driver);
       }
       return isPlainVariable(named->symbol);
     }
@@ -542,10 +603,102 @@ struct SimpleClockChecker {
     }
     if (auto *select = expr.as_if<slang::ast::ElementSelectExpression>()) {
       auto *named = select->value().as_if<slang::ast::NamedValueExpression>();
-      return named && select->selector().getConstant() &&
+      if (named && select->selector().getConstant() &&
+          select->value().type->isIntegral() &&
+          isPlainVariable(named->symbol))
+        return true;
+      // A constant bit of logic of simple values.
+      return select->selector().getConstant() &&
              select->value().type->isIntegral() &&
-             isPlainVariable(named->symbol);
+             isSimpleLogic(select->value());
     }
+    return isSimpleLogic(expr);
+  }
+
+  /// Logic of simple values: Verilator inlines it into the event (directly,
+  /// or through nets it inlines, see `isInlinedDriver`), so the previous value
+  /// of the event at the first evaluation is the logic of the values' static
+  /// values, like for a simple clock.
+  bool isSimpleLogic(const slang::ast::Expression &expr, unsigned depth = 0) {
+    // Logic may read the same net in several operands: the cycle guard only
+    // follows one path.
+    auto saved = visitedNets;
+    ++inLogic;
+    bool result = isSimpleLogicImpl(expr, depth);
+    --inLogic;
+    visitedNets = std::move(saved);
+    return result;
+  }
+  bool isSimpleLogicImpl(const slang::ast::Expression &expr, unsigned depth) {
+    using slang::ast::BinaryOperator;
+    using slang::ast::UnaryOperator;
+    if (depth > 64 || !expr.type->isIntegral())
+      return false;
+    if (auto *cv = expr.getConstant(); cv && cv->isInteger())
+      return true;
+    if (expr.as_if<slang::ast::IntegerLiteral>() ||
+        expr.as_if<slang::ast::UnbasedUnsizedIntegerLiteral>())
+      return true;
+    // Any conversion between integral types is logic too.
+    if (auto *conv = expr.as_if<slang::ast::ConversionExpression>())
+      return conv->operand().type->isIntegral() &&
+             isSimpleLogic(conv->operand(), depth + 1);
+    if (auto *named = expr.as_if<slang::ast::NamedValueExpression>())
+      if (named->symbol.kind == slang::ast::SymbolKind::Parameter ||
+          named->symbol.kind == slang::ast::SymbolKind::EnumValue)
+        return true;
+    if (expr.as_if<slang::ast::NamedValueExpression>() ||
+        expr.as_if<slang::ast::ElementSelectExpression>())
+      return isSimple(expr);
+    if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
+      switch (unary->op) {
+      case UnaryOperator::BitwiseNot:
+      case UnaryOperator::LogicalNot:
+      case UnaryOperator::BitwiseAnd:
+      case UnaryOperator::BitwiseOr:
+      case UnaryOperator::BitwiseXor:
+      case UnaryOperator::BitwiseNand:
+      case UnaryOperator::BitwiseNor:
+      case UnaryOperator::BitwiseXnor:
+        return isSimpleLogic(unary->operand(), depth + 1);
+      default:
+        return false;
+      }
+    }
+    if (auto *binary = expr.as_if<slang::ast::BinaryExpression>()) {
+      switch (binary->op) {
+      case BinaryOperator::BinaryAnd:
+      case BinaryOperator::BinaryOr:
+      case BinaryOperator::BinaryXor:
+      case BinaryOperator::BinaryXnor:
+      case BinaryOperator::LogicalAnd:
+      case BinaryOperator::LogicalOr:
+      case BinaryOperator::Equality:
+      case BinaryOperator::Inequality:
+      case BinaryOperator::LessThan:
+      case BinaryOperator::LessThanEqual:
+      case BinaryOperator::GreaterThan:
+      case BinaryOperator::GreaterThanEqual:
+      case BinaryOperator::Add:
+      case BinaryOperator::Subtract:
+        return isSimpleLogic(binary->left(), depth + 1) &&
+               isSimpleLogic(binary->right(), depth + 1);
+      default:
+        return false;
+      }
+    }
+    if (auto *cond = expr.as_if<slang::ast::ConditionalExpression>()) {
+      if (cond->conditions.size() != 1 || cond->conditions[0].pattern)
+        return false;
+      return isSimpleLogic(*cond->conditions[0].expr, depth + 1) &&
+             isSimpleLogic(cond->left(), depth + 1) &&
+             isSimpleLogic(cond->right(), depth + 1);
+    }
+    // Not a concatenation or replication: Verilator never fires an edge
+    // event on one (see `isStaticTriggerBlock`).
+    if (auto *range = expr.as_if<slang::ast::RangeSelectExpression>())
+      return range->left().getConstant() && range->right().getConstant() &&
+             isSimpleLogic(range->value(), depth + 1);
     return false;
   }
 };
@@ -564,7 +717,59 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
           visitor.visitDefault(instance);
         }));
   }
-  SimpleClockChecker checker{*analysisManager, *instancesByBody, {}};
+  if (!netReaders) {
+    netReaders.emplace();
+    // The references of every value inside event expressions, by edge kind,
+    // and every other reference (a net or port driver, a procedure, ...).
+    DenseSet<const slang::ast::Expression *> inEvents;
+    DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
+    auto edgeBit = [](slang::ast::EdgeKind edge) -> unsigned {
+      switch (edge) {
+      case slang::ast::EdgeKind::None:
+        return 1;
+      case slang::ast::EdgeKind::PosEdge:
+        return 2;
+      case slang::ast::EdgeKind::NegEdge:
+        return 4;
+      case slang::ast::EdgeKind::BothEdges:
+        return 6;
+      }
+      return 1;
+    };
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::SignalEventControl &ctrl) {
+          unsigned bit = edgeBit(ctrl.edge);
+          ctrl.expr.visit(slang::ast::makeVisitor(
+              [&](auto &, const slang::ast::NamedValueExpression &named) {
+                inEvents.insert(&named);
+                (*netReaders)[&named.symbol].edges |= bit;
+              }));
+          visitor.visitDefault(ctrl);
+        },
+        [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+          // ImportVerilog converts the canonical body of an instance, whose
+          // symbols the events refer to.
+          for (auto *connection : instance.getPortConnections())
+            if (auto *actual = connection->getExpression())
+              actual->visit(visitor);
+          if (visitedBodies.insert(getCanonicalBody(instance)).second)
+            getCanonicalBody(instance)->visit(visitor);
+        },
+        [&](auto &visitor, const slang::ast::AssignmentExpression &assign) {
+          // The value assigned to is not read.
+          if (auto *named =
+                  assign.left().as_if<slang::ast::NamedValueExpression>())
+            inEvents.insert(named);
+          visitor.visitDefault(assign);
+        },
+        [&](auto &visitor, const slang::ast::NamedValueExpression &named) {
+          if (!inEvents.contains(&named))
+            (*netReaders)[&named.symbol].others.insert(&named);
+          visitor.visitDefault(named);
+        }));
+  }
+  SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
+                             {}};
   if (checker.isSimple(expr))
     return true;
   // A term whose value never changes (`negedge rst_n` with `wire rst_n = x &

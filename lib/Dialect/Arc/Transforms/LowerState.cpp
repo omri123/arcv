@@ -196,6 +196,10 @@ struct ModuleLowering {
     bool simple = false;
     /// The source of a simple clock: a signal or a state result.
     Value source;
+    /// The sources of a clock computed by logic from several sources whose
+    /// initial values are their static values (see `getClockInfo`); `simple`
+    /// is set and `source` is null.
+    SmallVector<Value, 2> logicSources;
   };
   DenseMap<Value, ClockInfo> clockInfos;
   /// The sources of simple clocks whose edge detectors start at the clock's
@@ -237,7 +241,10 @@ struct ModuleLowering {
   Value getAllocatedState(OpResult result);
   Value detectPosedge(Value clock, Value initialClock = {});
   ClockInfo getClockInfo(Value clock);
+  ClockInfo getChainClockInfo(Value clock);
+  bool collectLogicSources(Value clock, SmallVectorImpl<Value> &sources);
   LogicalResult decideInitialClocks();
+  bool startsAtInitialClock(Value clock);
   LogicalResult checkNewlyAcceptedCoroutines();
   /// Set by `checkNewlyAcceptedCoroutines`.
   bool hasNewlyAcceptedCoroutine = false;
@@ -537,11 +544,105 @@ Value ModuleLowering::detectPosedge(Value clock, Value initialClock) {
 /// same chain without any inversion, from a signal without initializer or
 /// with a constant zero initializer, a state without initial values, or a
 /// constant zero. Anything else may start nonzero.
+///
+/// A clock that is not a simple clock of one source is still `simple`, with
+/// `logicSources` instead of `source`, if it is computed from signals, state
+/// results marked `arc.static_init` and constants through pure
+/// combinational logic only, possibly inside arcs (a gated clock `r & en`).
+/// Module inputs are not sources of such a clock (see `collectLogicSources`).
+/// ImportVerilog marks its consumers `seq.simple_clock` only if Verilator
+/// inlines that logic into the event, so that its previous value is the logic
+/// of the static values; its initial value here is the same logic of the
+/// sources' initial values.
 ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
   if (auto it = clockInfos.find(clock); it != clockInfos.end())
     return it->second;
+  auto info = getChainClockInfo(clock);
+  if (!info.simple && info.mayStartNonzero) {
+    SmallVector<Value, 2> sources;
+    if (collectLogicSources(clock, sources)) {
+      info.simple = true;
+      info.logicSources = std::move(sources);
+    }
+  }
+  clockInfos[clock] = info;
+  return info;
+}
+
+/// Collect the sources of a clock computed by pure combinational logic (see
+/// `getClockInfo`). Returns false if anything else is reached.
+bool ModuleLowering::collectLogicSources(Value clock,
+                                         SmallVectorImpl<Value> &sources) {
+  SmallVector<std::pair<Value, SmallVector<CallOp, 2>>> worklist;
+  worklist.push_back({clock, {}});
+  DenseSet<Value> seenSources;
+  unsigned steps = 0;
+  while (!worklist.empty()) {
+    if (++steps > 512)
+      return false;
+    auto [value, calls] = worklist.pop_back_val();
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      // A module input: the harness may set it before the first evaluation,
+      // after the initial phase, so logic mixing it with other sources keeps
+      // its detectors starting at zero.
+      if (calls.empty())
+        return false;
+      if (!isa<DefineOp>(arg.getOwner()->getParentOp()))
+        return false;
+      auto callOp = calls.pop_back_val();
+      worklist.push_back({callOp.getInputs()[arg.getArgNumber()], calls});
+      continue;
+    }
+    auto *op = value.getDefiningOp();
+    if (op->hasTrait<OpTrait::ConstantLike>())
+      continue;
+    if (auto callOp = dyn_cast<CallOp>(op)) {
+      auto defineOp =
+          symbolTable.lookup<DefineOp>(callOp.getArcAttr().getAttr());
+      if (!defineOp)
+        return false;
+      auto inner = calls;
+      inner.push_back(callOp);
+      worklist.push_back(
+          {defineOp.getBodyBlock().getTerminator()->getOperand(
+               cast<OpResult>(value).getResultNumber()),
+           inner});
+      continue;
+    }
+    if (isa<comb::CombDialect>(op->getDialect()) ||
+        isa<seq::ToClockOp, seq::FromClockOp, seq::ClockInverterOp>(op)) {
+      for (auto operand : op->getOperands())
+        worklist.push_back({operand, calls});
+      continue;
+    }
+    if (!calls.empty())
+      return false;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      auto signalOp = probeOp.getSignal().getDefiningOp<llhd::SignalOp>();
+      if (!signalOp)
+        return false;
+      if (seenSources.insert(signalOp.getResult()).second)
+        sources.push_back(signalOp.getResult());
+      continue;
+    }
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      auto flags =
+          stateOp->getAttrOfType<DenseBoolArrayAttr>("arc.static_init");
+      unsigned index = cast<OpResult>(value).getResultNumber();
+      if (!flags || flags.size() != (int64_t)stateOp.getNumResults() ||
+          !flags[index])
+        return false;
+      if (seenSources.insert(value).second)
+        sources.push_back(value);
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+ModuleLowering::ClockInfo ModuleLowering::getChainClockInfo(Value clock) {
   ClockInfo info;
-  llvm::scope_exit done([&] { clockInfos[clock] = info; });
 
   bool inverted = false;
   SmallVector<CallOp> calls;
@@ -687,9 +788,19 @@ LogicalResult ModuleLowering::decideInitialClocks() {
       vetoSources(clock);
       return;
     }
-    auto [it, inserted] = sourceOk.try_emplace(info.source, true);
-    if (!marked)
-      it->second = false;
+    if (info.source) {
+      auto [it, inserted] = sourceOk.try_emplace(info.source, true);
+      if (!marked)
+        it->second = false;
+      return;
+    }
+    // A clock computed by logic from several sources: the probes of signals
+    // are keyed by the signal, like the source of a simple clock.
+    for (auto source : info.logicSources) {
+      auto [it, inserted] = sourceOk.try_emplace(source, true);
+      if (!marked)
+        it->second = false;
+    }
   };
   moduleOp.walk([&](Operation *op) {
     if (auto stateOp = dyn_cast<StateOp>(op))
@@ -716,8 +827,7 @@ LogicalResult ModuleLowering::decideInitialClocks() {
   if (!hasNewlyAcceptedCoroutine)
     return success();
   for (auto [op, clock] : consumers) {
-    auto info = getClockInfo(clock);
-    if (info.simple && initialClockSources.contains(info.source))
+    if (startsAtInitialClock(clock))
       continue;
     return op->emitOpError()
            << "is clocked by a clock that may be nonzero before the first "
@@ -2684,9 +2794,20 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
 /// `decideInitialClocks`. Its initial value is then that of the event before
 /// time zero.
 bool OpLowering::startsAtInitialClock(Value clock) {
-  auto info = module.getClockInfo(clock);
-  return info.mayStartNonzero && info.simple &&
-         module.initialClockSources.contains(info.source);
+  return module.startsAtInitialClock(clock);
+}
+
+/// See `OpLowering::startsAtInitialClock`. A clock computed by logic starts at
+/// its initial value if all its sources do.
+bool ModuleLowering::startsAtInitialClock(Value clock) {
+  auto info = getClockInfo(clock);
+  if (!info.mayStartNonzero || !info.simple)
+    return false;
+  if (info.source)
+    return initialClockSources.contains(info.source);
+  return llvm::all_of(info.logicSources, [&](Value source) {
+    return initialClockSources.contains(source);
+  });
 }
 
 /// Lower a clock that is used by `createIfClockOp` later: its New value, and

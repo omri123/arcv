@@ -2235,3 +2235,56 @@ hw.module @StaticTriggerWithFailureStop() {
   arc.coroutine.instance @FatalTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
   arc.coroutine.instance @HaltTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
 }
+
+// A gated clock computed by logic from a state marked `arc.static_init` and a
+// signal, with consumers marked `seq.simple_clock`: its detector starts at
+// the logic of their initial values, and so does the detector of the state's
+// own simple clock.
+// CHECK-LABEL: arc.model @InitialClockGated
+hw.module @InitialClockGated(in %c: i1, in %d: i42) {
+  // CHECK:      arc.initial {
+  // CHECK:        [[DIV:%.+]] = arc.state_read {{%.+}} : <i1>
+  // CHECK:        [[EN:%.+]] = arc.state_read {{%.+}} : <i1>
+  // CHECK:        [[G:%.+]] = comb.and [[DIV]], [[EN]] : i1
+  // CHECK:        [[GC:%.+]] = seq.to_clock [[G]]
+  // CHECK:        [[GI:%.+]] = seq.from_clock [[GC]]
+  // CHECK:        arc.state_write {{%.+}} = [[GI]] : <i1>
+  // CHECK:      }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock initial (%true : i1) latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %en = llhd.sig name "en" %true : <i1>
+  %1 = llhd.prb %en : i1
+  %g = comb.and %div, %1 : i1
+  %gclock = seq.to_clock %g
+  %q = arc.state @IdI42Arc(%d) clock %gclock latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
+  %divclock = seq.to_clock %div
+  %r = arc.state @IdI42Arc(%d) clock %divclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
+// The same gated clock with an unmarked consumer: no detector starts at its
+// initial value, neither the gated clock's nor `div`'s.
+// CHECK-LABEL: arc.model @InitialClockGatedUnmarked
+hw.module @InitialClockGatedUnmarked(in %c: i1, in %d: i42) {
+  // CHECK:      arc.initial {
+  // CHECK-NOT:    comb.and
+  // CHECK:      }
+  %false = hw.constant false
+  %true = hw.constant true
+  %clk = llhd.sig name "clk" %false : <i1>
+  llhd.assign %clk, %c : i1
+  %0 = llhd.prb %clk : i1
+  %clock = seq.to_clock %0
+  %div = arc.state @NotI1Arc(%div) clock %clock initial (%true : i1) latency 1 {names = ["div"], arc.static_init = array<i1: true>, seq.simple_clock} : (i1) -> i1
+  %en = llhd.sig name "en" %true : <i1>
+  %1 = llhd.prb %en : i1
+  %g = comb.and %div, %1 : i1
+  %gclock = seq.to_clock %g
+  %q = arc.state @IdI42Arc(%d) clock %gclock latency 1 {names = ["q"]} : (i42) -> i42
+  %divclock = seq.to_clock %div
+  %r = arc.state @IdI42Arc(%d) clock %divclock latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
