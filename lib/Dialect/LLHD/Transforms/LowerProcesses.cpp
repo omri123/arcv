@@ -9,6 +9,7 @@
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
+#include "circt/Dialect/Sim/SimOps.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Transforms/RegionUtils.h"
@@ -313,8 +314,167 @@ struct LowerProcessesPass
 };
 } // namespace
 
+/// Whether an op only reports to the outside of the design: it prints, stops
+/// or ends the simulation, or is an immediate assertion that arcilator lowers
+/// to a report (`sim.report`, see ImportVerilog), but writes no value that the
+/// design reads.
+static bool isObserver(Operation *op) {
+  if (isa<sim::PrintFormattedProcOp, sim::TerminateOp, sim::PauseOp>(op))
+    return true;
+  auto name = op->getName().getStringRef();
+  return (name == "verif.assert" || name == "verif.assume" ||
+          name == "verif.cover") &&
+         op->hasAttr("sim.report");
+}
+
+/// Whether an op stops the simulation with a failure (`$stop`, `$fatal`, the
+/// stop of `$error`, a failing immediate assertion).
+static bool isFailureStop(Operation *op) {
+  if (isa<sim::PauseOp>(op))
+    return true;
+  if (auto terminate = dyn_cast<sim::TerminateOp>(op))
+    return !terminate.getSuccess();
+  return false;
+}
+
+/// Whether the observer ops of a process only ever report once and then stop
+/// the simulation with a failure: checks such as `if (bad) $stop;`,
+/// `if (bad) begin $display(...); $fatal; end`, `$error(...)` or
+/// `assert (c);`. How often a combinational process runs is a detail of the
+/// simulator's scheduler (Verilator 5.054 runs one each time a process that
+/// writes one of its inputs has run, even if no value changed, and twice per
+/// time step if such a writer is a process with delays), and the output of
+/// such checks does not depend on it: each one runs at the latest in the step
+/// in which its condition first holds, and then ends the simulation. A print
+/// that is followed by a failure stop on every path qualifies; any other print
+/// or a `$finish` does not.
+static bool hasOnlyStoppingObservers(ProcessOp process) {
+  bool any = false;
+  auto result = process.getBody().walk([&](Operation *op) {
+    if (!isObserver(op))
+      return WalkResult::advance();
+    any = true;
+    if (isa<sim::TerminateOp>(op) && !isFailureStop(op))
+      return WalkResult::interrupt();
+    if (!isa<sim::PrintFormattedProcOp>(op))
+      return WalkResult::advance();
+    // Follow the straight-line code after the print to a failure stop.
+    Block *block = op->getBlock();
+    auto it = std::next(op->getIterator());
+    SmallPtrSet<Block *, 8> seen;
+    while (true) {
+      for (; it != block->end(); ++it)
+        if (isFailureStop(&*it))
+          return WalkResult::advance();
+      auto branch = dyn_cast<cf::BranchOp>(block->getTerminator());
+      if (!branch || !seen.insert(block).second)
+        return WalkResult::interrupt();
+      block = branch.getDest();
+      it = block->begin();
+    }
+  });
+  return any && !result.wasInterrupted();
+}
+
+/// Remove the observer ops from a process, and then the ops that only computed
+/// their operands (format strings, `llhd.current_time`).
+static void eraseObservers(ProcessOp process) {
+  SmallVector<Operation *> worklist;
+  process.getBody().walk([&](Operation *op) {
+    if (isObserver(op))
+      worklist.push_back(op);
+  });
+  while (!worklist.empty()) {
+    auto *op = worklist.pop_back_val();
+    if (!op->use_empty())
+      continue;
+    SmallVector<Operation *> defs;
+    for (auto operand : op->getOperands())
+      if (auto *def = operand.getDefiningOp())
+        if (process->isProperAncestor(def))
+          defs.push_back(def);
+    op->erase();
+    for (auto *def : defs) {
+      if (!def->use_empty() || def->getNumRegions() != 0)
+        continue;
+      auto effects = dyn_cast<MemoryEffectOpInterface>(def);
+      if (isMemoryEffectFree(def) ||
+          (effects && effects.onlyHasEffect<MemoryEffects::Read>()))
+        worklist.push_back(def);
+    }
+  }
+}
+
+/// Whether a process runs its body before it first waits, as an
+/// `always_comb`, `always_latch` or `always @*` procedure does (see
+/// MooreToCore): following the branches from the entry block reaches an op
+/// with side effects or a conditional branch before a wait.
+static bool runsBeforeWait(ProcessOp process) {
+  Block *block = &process.getBody().front();
+  SmallPtrSet<Block *, 8> seen;
+  while (seen.insert(block).second) {
+    for (auto &op : block->without_terminator()) {
+      if (isMemoryEffectFree(&op))
+        continue;
+      auto effects = dyn_cast<MemoryEffectOpInterface>(&op);
+      if (!effects || !effects.onlyHasEffect<MemoryEffects::Read>())
+        return true;
+    }
+    auto *terminator = block->getTerminator();
+    if (isa<WaitOp, HaltOp>(terminator))
+      return false;
+    auto branch = dyn_cast<cf::BranchOp>(terminator);
+    if (!branch)
+      return true;
+    block = branch.getDest();
+  }
+  return false;
+}
+
 void LowerProcessesPass::runOnOperation() {
   SmallVector<ProcessOp> processOps(getOperation().getOps<ProcessOp>());
-  for (auto processOp : processOps)
+  for (auto processOp : processOps) {
+    // A combinational process that also checks a condition and stops the
+    // simulation, such as `always_comb begin y = a + b; if (y == 0) $stop;
+    // end` or `always_comb assert (a != b);`, is split in two: a copy without
+    // the checks computes the process results and becomes `llhd.combinational`
+    // if possible; the original keeps the checks, no longer drives anything,
+    // and stays a process that runs whenever one of the values it waits for
+    // changes. If the copy is not combinational, the process is left as it
+    // was.
+    if (hasOnlyStoppingObservers(processOp)) {
+      if (processOp.getNumResults() != 0) {
+        OpBuilder builder(processOp);
+        auto copy = cast<ProcessOp>(builder.clone(*processOp));
+        eraseObservers(copy);
+        Lowering lowering(copy);
+        lowering.lower();
+        if (lowering.processOp) {
+          copy.erase();
+          continue;
+        }
+        // The copy replaced itself with an `llhd.combinational` op; use its
+        // results instead of the original's.
+        auto combOp = cast<CombinationalOp>(processOp->getPrevNode());
+        processOp.replaceAllUsesWith(combOp.getResults());
+        processOp.getBody().walk([&](WaitOp waitOp) {
+          waitOp.getYieldOperandsMutable().clear();
+        });
+        builder.setInsertionPoint(processOp);
+        auto observer = ProcessOp::create(builder, processOp.getLoc(),
+                                          TypeRange{}, processOp->getOperands(),
+                                          processOp->getAttrs());
+        observer.getBody().takeBody(processOp.getBody());
+        processOp.erase();
+        processOp = observer;
+      }
+      // A process without results only checks: it stays a process. Mark it
+      // if it runs before it first waits (see arcilator's LowerState).
+      if (runsBeforeWait(processOp))
+        processOp->setAttr("llhd.comb_check",
+                           UnitAttr::get(processOp.getContext()));
+      continue;
+    }
     Lowering(processOp).lower();
+  }
 }

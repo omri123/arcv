@@ -343,3 +343,99 @@ hw.module @DelayedWaitsAreNotCombinational(in %v0: i1, in %v1: i1, in %v2: i1) {
     llhd.wait delay %0, ^bb1
   }
 }
+
+// A combinational process that also checks a condition and stops the
+// simulation is split: a copy without the check becomes combinational, the
+// original keeps the check, drives nothing and is marked `llhd.comb_check`.
+// CHECK-LABEL: @CombCheck(
+hw.module @CombCheck(in %a: i4, out y: i4) {
+  // CHECK:      [[COMB:%.+]] = llhd.combinational -> i4 {
+  // CHECK:        [[SUM:%.+]] = comb.add %a, %c1_i4
+  // CHECK-NOT:    sim.
+  // CHECK:        llhd.yield [[SUM]] : i4
+  // CHECK:      }
+  // CHECK:      llhd.process attributes {llhd.comb_check} {
+  // CHECK:        comb.icmp eq
+  // CHECK:        sim.proc.print
+  // CHECK-NEXT:   sim.pause quiet
+  // CHECK:        llhd.wait (%a : i4), ^bb1
+  // CHECK:      }
+  // CHECK:      hw.output [[COMB]]
+  %c1_i4 = hw.constant 1 : i4
+  %c8_i4 = hw.constant 8 : i4
+  %0 = llhd.process -> i4 {
+    cf.br ^bb1
+  ^bb1:
+    %1 = comb.add %a, %c1_i4 : i4
+    %2 = comb.icmp eq %1, %c8_i4 : i4
+    cf.cond_br %2, ^bb2, ^bb3
+  ^bb2:
+    %3 = sim.fmt.literal "eight\0A"
+    sim.proc.print %3
+    sim.pause quiet
+    cf.br ^bb3
+  ^bb3:
+    llhd.wait yield (%1 : i4), (%a : i4), ^bb1
+  }
+  hw.output %0 : i4
+}
+
+// A check without results stays a process.
+// CHECK-LABEL: @CombCheckNoResults(
+hw.module @CombCheckNoResults(in %a: i1) {
+  // CHECK-NOT: llhd.combinational
+  // CHECK: llhd.process attributes {llhd.comb_check} {
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    cf.cond_br %a, ^bb2, ^bb3
+  ^bb2:
+    sim.terminate failure, quiet
+    cf.br ^bb3
+  ^bb3:
+    llhd.wait (%a : i1), ^bb1
+  }
+}
+
+// A print that is not followed by a stop, or a `$finish`, keeps the old
+// lowering (these depend on how often the simulator runs the process).
+// CHECK-LABEL: @CombPrint(
+hw.module @CombPrint(in %a: i1) {
+  // CHECK: llhd.combinational {
+  // CHECK: sim.proc.print
+  // CHECK: llhd.combinational {
+  // CHECK: sim.terminate success
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    %0 = sim.fmt.literal "a\0A"
+    sim.proc.print %0
+    llhd.wait (%a : i1), ^bb1
+  }
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    cf.cond_br %a, ^bb2, ^bb3
+  ^bb2:
+    sim.terminate success, quiet
+    cf.br ^bb3
+  ^bb3:
+    llhd.wait (%a : i1), ^bb1
+  }
+}
+
+// A check that waits before it runs (`always @(a)`) is not marked.
+// CHECK-LABEL: @EventCheck(
+hw.module @EventCheck(in %a: i1) {
+  // CHECK: llhd.process {
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%a : i1), ^bb2
+  ^bb2:
+    cf.cond_br %a, ^bb3, ^bb1
+  ^bb3:
+    sim.pause quiet
+    cf.br ^bb1
+  }
+}
