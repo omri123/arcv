@@ -101,6 +101,11 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Compute logic that depends only on clocked states once "
                      "per change of those states"),
       llvm::cl::init(true)};
+  Option<unsigned> switchMinCases{
+      *this, "switch-min-cases",
+      llvm::cl::desc("Turn mux chains on one value with at least this many "
+                     "constants into switches (0 disables)"),
+      llvm::cl::init(4)};
   Option<unsigned> inlineMaxUsers{
       *this, "inline-max-users",
       llvm::cl::desc("Inline arcs with at most this many users if they have "

@@ -146,6 +146,12 @@ static llvm::cl::opt<bool> shouldUpdateArraysInPlace(
     llvm::cl::desc("Update array states element by element"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> switchMinCases(
+    "switch-min-cases",
+    llvm::cl::desc("Turn mux chains on one value with at least this many "
+                   "constants into switches (0 disables)"),
+    llvm::cl::init(4), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldCacheStableValues(
     "cache-stable-values",
     llvm::cl::desc("Compute logic that depends only on clocked states once "
@@ -456,6 +462,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   ArcStateLoweringOptions loweringOpt;
   loweringOpt.shouldInline = shouldInline;
   loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
+  loweringOpt.switchMinCases = switchMinCases;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;
