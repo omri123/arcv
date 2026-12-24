@@ -751,10 +751,13 @@ def model_reports_stop(mlir_path):
     """True when the front end marks its `$stop`/`$fatal` operations with the
     `sim.source` place: arcilator then prints Verilator's `%Error: <file>:<line>:
     Verilog $stop` and `Aborting...` lines itself (and the model class must not
-    print them again)."""
+    print them again).  An immediate assertion without an action block is
+    still a `verif.assert`/`verif.assume` there, with the report arcilator
+    prints (`sim.report`), including the same stop lines."""
     op = re.compile(r"^\s*(sim\.terminate\s+failure|sim\.pause)\b.*\bsim\.source\b")
+    assertion = re.compile(r"^\s*verif\.(assert|assume)\b.*\bsim\.report\b")
     with open(mlir_path, encoding="utf-8", errors="replace") as f:
-        return any(op.match(line) for line in f)
+        return any(op.match(line) or assertion.match(line) for line in f)
 
 
 def type_bits(ty):

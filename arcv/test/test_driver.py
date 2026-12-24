@@ -282,6 +282,15 @@ class FrontEndText(unittest.TestCase):
             with open(path, "w") as f:
                 f.write('    sim.pause quiet loc("x.sv":8:3)\n')
             self.assertFalse(arcv.model_reports_stop(path))
+            # An immediate assertion without an action block: arcilator prints
+            # its report and the stop lines.
+            with open(path, "w") as f:
+                f.write('      verif.assert %5 label "" {sim.report = {place = "t.sv:3", '
+                        'source = "t.sv:3"}} : i1\n')
+            self.assertTrue(arcv.model_reports_stop(path))
+            with open(path, "w") as f:
+                f.write('      verif.assert %5 label "" : i1\n')
+            self.assertFalse(arcv.model_reports_stop(path))
         ports = [arcv.Port("in", "clk", 1)]
         own = arcv.gen_source("Vt", "t", ports, "sym", "", stop_site=("t.sv", 8))
         self.assertIn('vl_stop("t.sv", 8, ', own)
