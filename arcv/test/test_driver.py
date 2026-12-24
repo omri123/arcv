@@ -770,7 +770,10 @@ class Generation(unittest.TestCase):
         with open(os.path.join(mdir, "Vt.cpp")) as f:
             cpp = f.read()
         self.assertIn("if (contextp()->gotFinish()) return false;", cpp)
-        self.assertIn("vl_stop(", cpp)
+        # The model prints Verilator's stop lines itself (`model_reports_stop`):
+        # the driver only exits with status 1 after a failure.
+        self.assertNotIn("vl_stop(", cpp)
+        self.assertIn("std::exit(1);", cpp)
 
     def test_parallel_models_in_one_mdir(self):
         """Two models generated at once into one make directory keep their own
