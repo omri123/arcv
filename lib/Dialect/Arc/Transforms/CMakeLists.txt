@@ -3,6 +3,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   AllocateState.cpp
   ArcCanonicalizer.cpp
   Dedup.cpp
+  GroupArrayStates.cpp
   ExtractModelFunctions.cpp
   FindInitialVectors.cpp
   GenerateDriver.cpp

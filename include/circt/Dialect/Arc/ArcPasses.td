@@ -509,6 +509,23 @@ def RemoveDeadStates : Pass<"arc-remove-dead-states", "mlir::ModuleOp"> {
   ];
 }
 
+def GroupArrayStates : Pass<"arc-group-array-states", "mlir::ModuleOp"> {
+  let summary = "Keep register files written as separate registers in one "
+                "array state";
+  let description = [{
+    Replaces a group of integer states that are only read and written as
+    whole states, and that `hw.array_create`s read in the same order (zeros
+    allowed at fixed positions), by one array state. The `hw.array_create`s
+    become reads of the array state, so their `hw.array_get`s load one element
+    instead of storing every register into a temporary array first.
+  }];
+  let dependentDialects = ["arc::ArcDialect", "hw::HWDialect"];
+  let statistics = [
+    Statistic<"numGroups", "groups", "Array states created">,
+    Statistic<"numStatesGrouped", "states-grouped", "States grouped">,
+  ];
+}
+
 def RemoveI0Types : Pass<"arc-remove-i0-types", "mlir::ModuleOp"> {
   let summary = "Remove i0 types completely";
   let description = [{

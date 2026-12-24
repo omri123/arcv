@@ -96,6 +96,11 @@ struct ArcStateLoweringOptions
     : mlir::PassPipelineOptions<ArcStateLoweringOptions> {
   Option<bool> shouldInline{*this, "inline", llvm::cl::desc("Inline arcs"),
                             llvm::cl::init(true)};
+  Option<bool> shouldGroupArrayStates{
+      *this, "group-array-states",
+      llvm::cl::desc("Keep register files written as separate registers in "
+                     "one array state"),
+      llvm::cl::init(true)};
 };
 void populateArcStateLoweringPipeline(
     mlir::OpPassManager &pm, const ArcStateLoweringOptions &options = {});

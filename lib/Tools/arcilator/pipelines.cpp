@@ -123,6 +123,9 @@ void circt::populateArcStateLoweringPipeline(
   // pm.addPass(arc::createMuxToControlFlow());
   if (options.shouldInline)
     pm.addPass(arc::createInlineArcs());
+  // After inlining, so the register-file read ports are in the model.
+  if (options.shouldGroupArrayStates)
+    pm.addPass(arc::createGroupArrayStates());
 
   pm.addPass(arc::createMergeIfsPass());
   pm.addPass(createCSEPass());

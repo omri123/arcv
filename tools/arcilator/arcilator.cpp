@@ -146,6 +146,12 @@ static llvm::cl::opt<bool> shouldUpdateArraysInPlace(
     llvm::cl::desc("Update array states element by element"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> shouldGroupArrayStates(
+    "group-array-states",
+    llvm::cl::desc("Keep register files written as separate registers in one "
+                   "array state"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldInline("inline", llvm::cl::desc("Inline arcs"),
                                         llvm::cl::init(true),
                                         llvm::cl::cat(mainCategory));
@@ -432,6 +438,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
 
   ArcStateLoweringOptions loweringOpt;
   loweringOpt.shouldInline = shouldInline;
+  loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;
   populateArcStateLoweringPipeline(pm, loweringOpt);
 
   // Allocate states.
