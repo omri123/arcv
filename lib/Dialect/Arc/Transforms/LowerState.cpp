@@ -938,6 +938,11 @@ LogicalResult ModuleLowering::checkNewlyAcceptedCoroutines() {
         !findCoroutine(sensitive, /*throughStates=*/false,
                        [&](Operation *op) { return op == coroutine; }))
       return WalkResult::advance();
+    // A combinational check (`llhd.comb_check`, see LLHD's LowerProcesses)
+    // runs its body at time zero before it first waits, reading the values
+    // then, and drives nothing: it misses no change, and is on no cycle.
+    if (coroutine->hasAttr("llhd.comb_check"))
+      return WalkResult::advance();
     if (!cycling.contains(coroutine) &&
         !findCoroutine(sensitive, /*throughStates=*/true,
                        [&](Operation *) { return true; }))

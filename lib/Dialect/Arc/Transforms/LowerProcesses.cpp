@@ -673,6 +673,10 @@ void ProcessLowering::buildInstance() {
     instanceOp->setAttr("seq.static_trigger", builder.getUnitAttr());
   if (timingCoroutine)
     instanceOp->setAttr("arc.timing_coroutine", builder.getUnitAttr());
+  // Keep the marker of a combinational check (see LLHD's LowerProcesses):
+  // LowerState knows that it runs before it first waits.
+  if (processOp->hasAttr("llhd.comb_check"))
+    instanceOp->setAttr("llhd.comb_check", builder.getUnitAttr());
 
   processOp.replaceAllUsesWith(instanceOp.getResults());
   processOp.erase();
