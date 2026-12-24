@@ -76,6 +76,8 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
   }
   if (options.shouldDedup)
     pm.addPass(arc::createDedup());
+  // Inline instances in Verilator's order of their processes.
+  pm.addPass(arc::createOrderInstances());
   pm.addPass(hw::createFlattenModules());
   pm.addPass(createCSEPass());
   pm.addPass(arc::createArcCanonicalizer());
