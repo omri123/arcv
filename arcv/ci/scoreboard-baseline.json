@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e3a6d1168",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e3a6d1168; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT dd6dc3808",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT dd6dc3808; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -61,7 +61,7 @@
      "tests": 5
     },
     "16": {
-     "arc_build": 3,
+     "arc_build": 9,
      "cv": 19,
      "tests": 23
     },
@@ -147,7 +147,7 @@
     "tests": 257
    },
    "total": {
-    "arc_build": 382,
+    "arc_build": 388,
     "cv": 494,
     "tests": 668
    },
@@ -2455,12 +2455,9 @@
   "sv-tests/chapter-16/16.2--assume-final.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.assume': \"verif.assume\"(%arg2) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2475,12 +2472,9 @@
   "sv-tests/chapter-16/16.2--assume.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.assume': \"verif.assume\"(%arg2) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2488,12 +2482,9 @@
   "sv-tests/chapter-16/16.2--assume0.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.assume': \"verif.assume\"(%arg2) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2501,12 +2492,9 @@
   "sv-tests/chapter-16/16.2--cover-final.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.cover': \"verif.cover\"(%0) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2514,12 +2502,9 @@
   "sv-tests/chapter-16/16.2--cover.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.cover': \"verif.cover\"(%3) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2527,12 +2512,9 @@
   "sv-tests/chapter-16/16.2--cover0.sv": {
    "category": "should-pass",
    "chapter": "16",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.cover': \"verif.cover\"(%0) <{label = \"\"}> : (i1) -> ()"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
