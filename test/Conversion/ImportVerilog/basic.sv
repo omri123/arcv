@@ -2666,6 +2666,18 @@ module ImmediateAssert(input clk);
   always_comb begin
     cover final (a);
   end
+
+  // The statement of a cover is not run (as in Verilator without
+  // `--coverage`): the cover is kept without it.
+  // CHECK: moore.procedure always_comb
+    // CHECK: [[READ_A2:%.+]] = moore.read [[A]] : ref<i1>
+    // CHECK: moore.cover immediate [[READ_A2]] {sim.report = {{.*}}} : i1
+    // CHECK-NOT: moore.blocking_assign
+    // CHECK: moore.return
+  bit hit;
+  always_comb begin
+    cover (a) hit = 1;
+  end
 endmodule
 
 // CHECK-LABEL: moore.module @ImmediateAssertiWithActionBlock() 
