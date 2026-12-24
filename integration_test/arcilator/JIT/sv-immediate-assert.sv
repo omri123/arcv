@@ -67,3 +67,16 @@ endmodule
 // GEN:      [1000] %Error: sv-immediate-assert.sv:{{[0-9]+}}: Assertion failed in genfail.gb[1].u: 'assert' failed.
 // GEN-NEXT: %Error: {{.*}}sv-immediate-assert.sv:{{[0-9]+}}: Verilog $stop
 // GEN-NEXT: Aborting...
+// RUN: circt-verilog %s --top=coverstmt | arcilator --run --jit-entry=coverstmt_main | FileCheck --check-prefix=COVER --match-full-lines %s
+// The statement of a cover is not run (Verilator runs it only with
+// `--coverage`).
+module coverstmt;
+  int x = 0;
+  initial begin
+    #1 cover (x == 0) $display("not printed");
+    $display("after cover");
+  end
+endmodule
+
+// COVER-NOT: not printed
+// COVER:     after cover
