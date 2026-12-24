@@ -45,6 +45,13 @@ module Top;
     // CHECK: moore.fmt.hier_path
     // CHECK-NEXT: moore.fmt.literal ".nb.unnamedblk2"
     begin : nb begin int k; $display("%m"); end end
+    // A `repeat` loop is a scope of its own, numbered separately.
+    // CHECK: moore.fmt.hier_path
+    // CHECK-NEXT: moore.fmt.literal ".unnamedblk1_1"
+    repeat (1) $display("%m");
+    // CHECK: moore.fmt.hier_path
+    // CHECK-NEXT: moore.fmt.literal ".unnamedblk1_2.unnamedblk3"
+    repeat (1) for (int j = 0; j < 1; j++) $display("%m");
     Pkg::pf();
   end
 endmodule

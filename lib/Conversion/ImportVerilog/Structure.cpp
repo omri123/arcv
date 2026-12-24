@@ -4690,6 +4690,15 @@ Context::HierName Context::getHierName(const slang::ast::Scope *scope) {
   };
   while (scope) {
     auto &sym = scope->asSymbol();
+    // The `repeat` loops in this scope around the statement (innermost last).
+    for (auto &[repeatScope, name] : llvm::reverse(repeatScopes)) {
+      if (repeatScope != scope)
+        continue;
+      if (name.empty())
+        result.exact = false;
+      else
+        prepend(name);
+    }
     switch (sym.kind) {
     case slang::ast::SymbolKind::StatementBlock: {
       if (!sym.name.empty()) {
@@ -4868,4 +4877,61 @@ uint64_t Context::getGlobalPrecisionInFemtoseconds() {
   }
   globalPrecisionFs = fs;
   return fs;
+}
+
+namespace {
+/// Numbers the `repeat` loops of a module in source order, by syntax: the
+/// iterations of a generate loop share their statements' syntax.
+struct RepeatNumberer
+    : public slang::ast::ASTVisitor<RepeatNumberer,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  DenseMap<const void *, unsigned> &numbers;
+  unsigned next = 0;
+  explicit RepeatNumberer(DenseMap<const void *, unsigned> &numbers)
+      : numbers(numbers) {}
+  void handle(const slang::ast::RepeatLoopStatement &stmt) {
+    const void *key = stmt.syntax ? (const void *)stmt.syntax
+                                  : (const void *)&stmt;
+    if (!numbers.count(key))
+      numbers[key] = ++next;
+    visitDefault(stmt);
+  }
+  // Instances are numbered by their own module.
+  void handle(const slang::ast::InstanceSymbol &) {}
+  void handle(const slang::ast::GenerateBlockSymbol &block) {
+    if (!block.isUninstantiated)
+      visitDefault(block);
+  }
+};
+} // namespace
+
+std::string
+Context::getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt) {
+  // The module the loop is in; a loop in a generate loop with several
+  // iterations is not named (Verilator's numbering there is not checked).
+  const slang::ast::InstanceBodySymbol *body = nullptr;
+  for (auto *s = hierScope; s; s = s->asSymbol().getParentScope()) {
+    auto &sym = s->asSymbol();
+    if (auto *array = sym.as_if<slang::ast::GenerateBlockArraySymbol>())
+      if (array->entries.size() > 1)
+        return {};
+    if ((body = sym.as_if<slang::ast::InstanceBodySymbol>()))
+      break;
+  }
+  if (!body ||
+      body->getDefinition().definitionKind ==
+          slang::ast::DefinitionKind::Interface)
+    return {};
+  auto &numbers = repeatNumbers[body];
+  if (numbers.empty()) {
+    RepeatNumberer numberer(numbers);
+    body->visit(numberer);
+  }
+  const void *key =
+      stmt.syntax ? (const void *)stmt.syntax : (const void *)&stmt;
+  auto it = numbers.find(key);
+  if (it == numbers.end())
+    return {};
+  return "unnamedblk1_" + std::to_string(it->second);
 }

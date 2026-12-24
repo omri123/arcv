@@ -139,6 +139,7 @@ module names;
   initial begin
     #3 for (int i = 0; i < 1; i++) $display("%m");
     names_pkg::pf();
+    repeat (1) begin repeat (1) $warning("in repeat"); end
   end
 endmodule
 
@@ -147,3 +148,4 @@ endmodule
 // NAMES-DAG:  names.arr[1]
 // NAMES:      names.unnamedblk1
 // NAMES-NEXT: names_pkg.pf
+// NAMES-NEXT: [3000] %Warning: sv-severity.sv:{{[0-9]+}}: names.unnamedblk1_1.unnamedblk1_2: in repeat

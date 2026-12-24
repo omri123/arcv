@@ -897,6 +897,12 @@ struct StmtVisitor {
     context.loopStack.push_back({&stepBlock, &exitBlock});
     llvm::scope_exit done([&] { context.loopStack.pop_back(); });
 
+    // Verilator gives a `repeat` loop a scope of its own (`unnamedblk1_N`,
+    // see `Context::getRepeatScopeName`), part of `%m` inside it.
+    context.repeatScopes.push_back(
+        {context.hierScope, context.getRepeatScopeName(stmt)});
+    llvm::scope_exit popRepeat([&] { context.repeatScopes.pop_back(); });
+
     // Generate the loop condition check.
     builder.setInsertionPointToEnd(&checkBlock);
     auto cond = builder.createOrFold<moore::BoolCastOp>(loc, currentCount);

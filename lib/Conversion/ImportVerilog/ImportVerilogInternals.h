@@ -838,6 +838,16 @@ struct Context {
     bool exact = true;
   };
   HierName getHierName(const slang::ast::Scope *scope);
+  /// The `repeat` loops around the statement being converted: the slang scope
+  /// each is in, and its Verilator name (empty if it cannot be named).
+  SmallVector<std::pair<const slang::ast::Scope *, std::string>> repeatScopes;
+  /// Verilator's name of the scope of a `repeat` loop, `unnamedblk1_N`: the
+  /// loops of a module are numbered in source order; empty if it cannot be
+  /// named (a loop in a generate loop with several iterations).
+  std::string getRepeatScopeName(const slang::ast::RepeatLoopStatement &stmt);
+  DenseMap<const slang::ast::InstanceBodySymbol *,
+           DenseMap<const void *, unsigned>>
+      repeatNumbers;
   /// The finest time precision of the design in femtoseconds, the unit of the
   /// time Verilator prints with a severity message.
   uint64_t getGlobalPrecisionInFemtoseconds();
