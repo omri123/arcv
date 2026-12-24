@@ -380,7 +380,6 @@ def vcd_timescale(path):
 # Reasons for expected failures: differences from Verilator that are not in the
 # driver.  Each is described, with its case, in compat-design.md section 9.
 OUTPUT = "%0t, and %x and %o after a %-5d, are padded differently"
-FIRST_EVAL = "the first eval() sees clock edges that Verilator does not"
 ERRORS = "$error and failing assertions do not stop the simulation"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
 FATAL = "the message of $fatal has another form than Verilator's ([time] %Fatal: <file>:<line>: ...)"
@@ -408,11 +407,11 @@ ALL_CASES = [
     # Ports of 1 to 200 bits, signed, offset and big-endian ranges.
     Case("widths", "widths", "w"),
     # Two clocks, divided clock, clock as data, latch, resets, initial values.
-    Case("clocks", "clocks", "c", args=["0"], xfail=FIRST_EVAL),
+    Case("clocks", "clocks", "c", args=["0"]),
     Case("clocks_steady", "clocks", "c", args=["0"], lines=slice(6, None)),
-    Case("clocks_high", "clocks", "c", args=["1"], xfail=FIRST_EVAL),
-    Case("first_eval_low", "first_eval", "n", xfail=FIRST_EVAL),
-    Case("first_eval_high", "first_eval", "n", args=["1"], xfail=FIRST_EVAL),
+    Case("clocks_high", "clocks", "c", args=["1"]),
+    Case("first_eval_low", "first_eval", "n"),
+    Case("first_eval_high", "first_eval", "n", args=["1"]),
     Case("display_edge", "display_edge", "p"),
     Case("formats", "formats", "f", xfail=OUTPUT),
     Case("errors", "errors", "e", xfail=ERRORS),

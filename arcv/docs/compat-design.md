@@ -1,7 +1,7 @@
 # arcv compatibility track: design note (phase-0 spike)
 
 Status: spike, written 2026-12-22, brought up to date 2026-12-24 on this fork's `arcv`
-at `feb7650af` (with `$finish`, `$stop` and `$fatal` support in arcilator); reference
+at `e50efe750` (with `$finish`, `$stop` and `$fatal` support in arcilator); reference
 Verilator 5.054.
 
 **Decision (2026-12-23): for phase 1 the generated model uses the installed Verilator
@@ -202,6 +202,10 @@ top). The driver therefore runs `opt -passes=internalize` keeping only the descr
 and renames the descriptor to `V<prefix>__arcModel` with `objcopy`. The final driver
 should ask arcilator for a symbol prefix instead.
 
+The same `opt`/`llc` step is where code generation options for the model belong. One is
+known to pay: compiling the model without LLVM's SLP vectorizer was measured 5–11% faster
+on the cores (speed track, 2026-12-24); the driver does not set it yet.
+
 ### 3.3 Make interface
 
 `V<top>.mk` sets the variables that the runtime's `verilated.mk` reads (`VERILATOR_ROOT`,
@@ -316,9 +320,9 @@ runtime:
 Inputs before `initial`. As with Verilator, input values the application sets before
 the first `eval()` are visible to `initial` blocks: the first `eval()` stores the inputs
 in the model state before it runs the model's initial function (ports that alias the
-state are there already). Case `initial_inputs`. A clock input that is 1 at the first
-`eval()` still gives a rising edge (row 2 of 9.1); removing that needs arcilator to read
-such inputs in its initial phase.
+state are there already). Case `initial_inputs`. arcilator (from `e50efe750`) reads
+undriven top-level clock inputs in its initial phase, so a clock that is 1 at the first
+`eval()` gives no edge, as with Verilator (cases `clocks_high`, `first_eval_high`).
 
 Model output and application output. The Arc runtime prints `$display` text through
 LLVM's buffered standard output stream, not through C stdio, so on a pipe or file the
@@ -334,8 +338,7 @@ cycle there is one write per `eval()` instead of stdio's batching.
 by one unit; then `final()` and the runtime's `statsPrintSummary()`.
 
 Differences from Verilator in this area that the driver cannot remove (each with its
-case in section 9): the first `eval()` sees clock edges that Verilator does not;
-`$error` and failing assertions do not stop the run; the message of `$fatal` has
+case in section 9): `$error` and failing assertions do not stop the run; the message of `$fatal` has
 another form.
 
 ### 4.5 Tracing
@@ -708,7 +711,7 @@ Ordered so that each stage is measurable on the scoreboard or on a core.
 |---|---|---|
 | C1 Scoreboard in CI | The shim runner and classifier as a nightly job over the whole suite; results table published with the other scoreboards; per-class trend. | Nightly table exists; the baseline of section 6 is reproduced on the full suite. |
 | C2 Runtime adapter | Split the generated code into model logic and one runtime adapter; CI build against the pinned and the latest Verilator release. Self-contained `V<top>__ALL.a` (static Arc runtime inside). | A harness that links only `__ALL.a` and `verilated.cpp` builds; version mismatch is a clear error. |
-| C3 Model semantics | First-`eval()` edge behaviour; `$error`/assertions that stop, `$fatal`'s message, the `$stop` position with several statements (`$finish`, `$stop`, `$fatal` themselves are done); `--x-initial`/`--x-assign` (zero and `unique` with `+verilator+rand+reset`); `--assert`/`--no-assert`; several models and several instances in one context; `eval_step`/`eval_end_step`. Needs small arcilator entry points (clock seeding, symbol prefix, typed state description). | Differential tests against Verilator for each; Snitch, Ibex, Rocket harnesses identical with tracing on. |
+| C3 Model semantics | `$error`/assertions that stop, `$fatal`'s message, the `$stop` position with several statements (`$finish`, `$stop`, `$fatal` themselves are done); `--x-initial`/`--x-assign` (zero and `unique` with `+verilator+rand+reset`); `--assert`/`--no-assert`; several models and several instances in one context; `eval_step`/`eval_end_step`. Needs small arcilator entry points (clock seeding, symbol prefix, typed state description). | Differential tests against Verilator for each; Snitch, Ibex, Rocket harnesses identical with tracing on. |
 | C4 Ports and hierarchy | Unpacked array, struct and `inout` ports; real port ranges; `rootp` with `__DOT__` members for public signals; a public marking that works with the front end (`--public-flat-rw`, pragmas); array layout compatible with `VlUnpacked`. | The memory-in-harness variants of Snitch and Ibex (which read `rootp->…tbmem`) build unchanged; CVA6's and ZipCPU's root accesses compile. |
 | C5 Tracing parity | Aggregates with their real bit layout, memories per element, activity-based dumping, `--trace-fst`, trace depth and structure options, `$dumpfile`/`$dumpvars` in the design. | VCD from Snitch, Ibex, Rocket has the same signal set and values as Verilator's for all design signals; tracing overhead measured against Verilator's. |
 | C6 DPI | Import and export glue, scopes (`svSetScope`, `svGetScopeFromName`), open arrays, context functions. Depends on DPI calls in processes being accepted by arcilator. | Ibex simple-system and the rocket-chip DTM/`plusarg` DPI code link and run. |
@@ -765,7 +768,6 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | # | Difference | Smallest example | Verilator | arcv | Case | Owner |
 |---|---|---|---|---|---|---|
 | 1 | `$error` and a failing immediate assertion do not stop the simulation, and `--no-assert` does not disable assertions | `always @(posedge clk) assert (d != 8'd3) else $error("d is three");` | prints `%Error: …: Assertion failed in …`, then `Verilog $stop`, exit status 1 | prints `Error: d is three`, continues, exit status 0. **A self-checking test that fails under Verilator can pass here.** The driver warns when it builds such a design (`%Warning: arcv: <file>:<line>: $error and failing assertions print a message but do not stop the simulation …`, for the first `$error` or `assert` in the sources) | `errors` | Processes / Types and tasks |
-| 2 | The first `eval()` sees clock edges. Verilator takes the clock value at the first `eval()` as the previous value; arcilator's previous value starts at 0, also for the inverted clock (`seq.clock_inv`) of a `negedge` register, so a clock that starts low gives a falling edge | (a) `always_ff @(negedge clk) qn <= d;` with `clk=0; d=0x11; eval();` (b) `always_ff @(posedge clk) qp <= d;` with `clk=1; d=0x11; eval();` | (a) `qn=0x00` (b) `qp=0x00` | (a) `qn=0x11`: a falling edge at the usual start with the clock low; (b) `qp=0x11` | `first_eval_low`, `first_eval_high`, `clocks`, `clocks_high` | State (needs an arcilator entry point that seeds the previous clock values) |
 | 3 | Operations whose result is X in the standard give other two-state values | `a / 0`; `arr[idx]` with `idx` out of range; `a[13]` of an 8-bit `a` | 0; 0; 1 in the case's first such vector | the dividend; another element's value; 0 | `xvalues` | Types and tasks |
 | 4 | `--x-assign 1`, `--x-assign unique`, and `--x-initial unique` with `+verilator+rand+reset` have no effect | `assign y = sel ? a : 'x;` | all ones, or random | 0; the driver prints a warning for these option values | none (the default, `--x-assign fast`, is in `xvalues`) | Types and tasks |
 | 5 | Formatting: `%0t` is zero-padded to 20 digits; after a `%-5d` in the same format string Verilator prints the following `%x` and `%o` without leading zeros, arcv pads them to the value's width | `$display("t=%0t", $time)`; `$display("[%-5d] [%x] [%o]", q, cyc, q)` with a 32-bit `cyc` = 4 and an 8-bit `q` = 28 | `t=0`; `[28   ] [4] [34]` | `t=00000000000000000000`; `[28   ] [00000004] [034]` | `formats` | Types and tasks |
@@ -775,9 +777,12 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 8 | Static variables in functions are folded as constants | `function integer f; static integer i = 0; return ++i; endfunction`, called twice | `1`, `2` | `1`, `1` | none (`test_regress` `t_display_impure`) | Types and tasks (known, recorded as unowned) |
 | 9 | `$printtimescale` without the module name | `$printtimescale;` in module `t` | `Time scale of t is 1ps / 1ps` | `Time scale is 1ps / 1ps` | none (`test_regress` `t_timescale_default`) | Types and tasks |
 
-The usual lockstep comparison of a core does not meet 1, 3, 5, 6, 8 and 9 (no prints,
-no divisions by zero in the benchmarks) and meets 2 only if the first `eval()` is
-compared.
+The usual lockstep comparison of a core does not meet these (no prints, no divisions by
+zero in the benchmarks). Row 2 (the first `eval()` saw clock edges that Verilator does
+not, cases `clocks`, `clocks_high`, `first_eval_low`, `first_eval_high`) is fixed on
+`e50efe750`, where arcilator decides the start value of each edge detector per clock
+source; for a clock that is 1 at the first `eval()` this relies on the driver's contract
+that inputs are stored before the initial procedures run (section 4.4).
 
 Fixed since the spike, no longer in this table: model output not interleaved with the
 application's (each model call now flushes, section 4.4); `$finish` without
