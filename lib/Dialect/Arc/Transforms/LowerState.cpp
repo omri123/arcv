@@ -100,7 +100,8 @@ struct OpLowering {
   LogicalResult
   lowerStateful(Value clock, Value enable, Value reset, bool syncReset,
                 ValueRange inputs, ResultRange results,
-                llvm::function_ref<ValueRange(ValueRange)> createMapping);
+                llvm::function_ref<ValueRange(ValueRange)> createMapping,
+                bool asyncReset = false);
   LogicalResult lower(MemoryOp op);
   LogicalResult lower(TapOp op);
   LogicalResult lower(InstanceOp op);
@@ -114,6 +115,7 @@ struct OpLowering {
   LogicalResult lower(sim::ClockedTerminateOp op);
 
   scf::IfOp createIfClockOp(Value clock);
+  void writeZero(Value state, Location loc);
   Value lowerClock(Value clock);
   bool startsAtInitialClock(Value clock);
 
@@ -825,8 +827,14 @@ LogicalResult ModuleLowering::decideInitialClocks() {
     }
   };
   moduleOp.walk([&](Operation *op) {
-    if (auto stateOp = dyn_cast<StateOp>(op))
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
       check(op, stateOp.getClock(), op->hasAttr("seq.simple_clock"));
+      // The assertion edge of an asynchronous reset is detected like a clock
+      // edge (see `lowerStateful`); ImportVerilog marks the state only if the
+      // reset event is a simple clock too.
+      if (stateOp.getReset() && op->hasAttr("arc.async_reset_edge"))
+        check(op, stateOp.getReset(), op->hasAttr("seq.simple_clock"));
+    }
     else if (auto writeOp = dyn_cast<MemoryWritePortOp>(op))
       check(op, writeOp.getClock(), false);
     else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
@@ -1865,15 +1873,24 @@ LogicalResult OpLowering::lower(StateOp op) {
   // so neither phase is right in general; keep reading it in the Old phase as
   // before. Resets of states not known to come from nonblocking assignments
   // (see `isNonblockingClock`) do the same.
+  //
+  // An asynchronous reset (`arc.async_reset_edge`, see StripSV) is also applied
+  // on the reset's assertion edge, outside clock edges (see `lowerStateful`).
+  // At a clock edge its level is read like the state's inputs, as a simulator
+  // reads it in the triggered process: a reset released by a nonblocking
+  // assignment at the same edge is still active.
   bool syncReset =
       op->hasAttr("seq.nonblocking") && !op->hasAttr("arc.async_reset");
-  return lowerStateful(op.getClock(), op.getEnable(), op.getReset(), syncReset,
-                       op.getInputs(), op.getResults(), [&](ValueRange inputs) {
-                         return CallOp::create(module.builder, op.getLoc(),
-                                               op.getResultTypes(), op.getArc(),
-                                               inputs)
-                             .getResults();
-                       });
+  bool asyncReset = op->hasAttr("arc.async_reset_edge");
+  return lowerStateful(
+      op.getClock(), op.getEnable(), op.getReset(), syncReset, op.getInputs(),
+      op.getResults(),
+      [&](ValueRange inputs) {
+        return CallOp::create(module.builder, op.getLoc(), op.getResultTypes(),
+                              op.getArc(), inputs)
+            .getResults();
+      },
+      asyncReset);
 }
 
 /// Lower a DPI call to a corresponding storage allocation and write of the
@@ -1921,10 +1938,22 @@ LogicalResult OpLowering::lower(sim::DPICallOp op) {
 /// state's new value to it. This function uses the `Old` phase to get the
 /// values at the state input before the current update, and then uses them to
 /// compute the `New` value.
+/// Write zero to a state's storage (a reset).
+void OpLowering::writeZero(Value state, Location loc) {
+  auto type = cast<StateType>(state.getType()).getType();
+  Value value = ConstantOp::create(
+      module.builder, loc, module.builder.getIntegerType(hw::getBitWidth(type)),
+      0);
+  if (value.getType() != type)
+    value = BitcastOp::create(module.builder, loc, type, value);
+  StateWriteOp::create(module.builder, loc, state, value);
+}
+
 LogicalResult OpLowering::lowerStateful(
     Value clock, Value enable, Value reset, bool syncReset, ValueRange inputs,
     ResultRange results,
-    llvm::function_ref<ValueRange(ValueRange)> createMapping) {
+    llvm::function_ref<ValueRange(ValueRange)> createMapping,
+    bool asyncReset) {
   // Ensure all operands are lowered before we lower the op itself. State ops
   // are special in that they require the "old" value of their inputs and
   // enable, in order to compute the updated "new" value. The clock needs to be
@@ -1942,6 +1971,8 @@ LogicalResult OpLowering::lowerStateful(
       lowerStateInput(enable, clockRank, mixedValues);
     if (reset)
       lowerStateInput(reset, resetRank, mixedValues);
+    if (reset && asyncReset)
+      lowerClock(reset);
     for (auto input : inputs)
       lowerStateInput(input, clockRank, mixedValues);
     return success();
@@ -1985,16 +2016,8 @@ LogicalResult OpLowering::lowerStateful(
     module.builder.setInsertionPoint(ifResetOp.thenYield());
 
     // Generate the zero value writes.
-    for (auto state : states) {
-      auto type = cast<StateType>(state.getType()).getType();
-      Value value = ConstantOp::create(
-          module.builder, loweredReset.getLoc(),
-          module.builder.getIntegerType(hw::getBitWidth(type)), 0);
-      if (value.getType() != type)
-        value = BitcastOp::create(module.builder, loweredReset.getLoc(), type,
-                                  value);
-      StateWriteOp::create(module.builder, loweredReset.getLoc(), state, value);
-    }
+    for (auto state : states)
+      writeZero(state, loweredReset.getLoc());
     module.builder.setInsertionPoint(ifResetOp.elseYield());
   }
 
@@ -2029,6 +2052,21 @@ LogicalResult OpLowering::lowerStateful(
   auto loweredResults = createMapping(loweredInputs);
   for (auto [state, value] : llvm::zip(states, loweredResults))
     StateWriteOp::create(module.builder, value.getLoc(), state, value);
+
+  // An asynchronous reset also resets the state on its assertion edge, which
+  // is detected like a clock edge on the active-high reset (with the same
+  // initial value of its detector, see `decideInitialClocks`). The write comes
+  // after the clock edge's, so a reset asserted in the same evaluation as a
+  // clock edge wins.
+  if (reset && asyncReset) {
+    module.builder.setInsertionPointAfter(ifClockOp);
+    auto ifResetOp = createIfClockOp(reset);
+    if (!ifResetOp)
+      return failure();
+    module.builder.setInsertionPoint(ifResetOp.thenYield());
+    for (auto state : states)
+      writeZero(state, reset.getLoc());
+  }
 
   // Since we just wrote the new state value to storage, insert read ops just
   // before the if op that keep the old value around for any later ops that

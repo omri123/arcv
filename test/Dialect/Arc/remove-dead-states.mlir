@@ -52,3 +52,18 @@ hw.module @Roots(in %clk: !seq.clock, in %x: i8) {
   %obs = arc.state @Inc(%obs, %one) clock %clk latency 1 {names = ["observed"]} : (i8, i8) -> i8
   hw.output
 }
+
+// A state with an asynchronous reset that reaches an output stays, with the
+// logic of its reset; one that only feeds itself is removed like any other.
+// CHECK-LABEL: hw.module @AsyncResetStates
+// CHECK:       [[RST:%.+]] = comb.xor %rst_n, %true
+// CHECK-NEXT:  [[LIVE:%.+]] = arc.state @Inc([[LIVE]], {{%.+}}) clock %clk reset [[RST]] latency 1 {arc.async_reset_edge}
+// CHECK-NEXT:  hw.output [[LIVE]]
+hw.module @AsyncResetStates(in %clk: !seq.clock, in %rst_n: i1, out o: i8) {
+  %one = hw.constant 1 : i8
+  %true = hw.constant true
+  %rst = comb.xor %rst_n, %true : i1
+  %dead = arc.state @Inc(%dead, %one) clock %clk reset %rst latency 1 {arc.async_reset_edge} : (i8, i8) -> i8
+  %live = arc.state @Inc(%live, %one) clock %clk reset %rst latency 1 {arc.async_reset_edge} : (i8, i8) -> i8
+  hw.output %live : i8
+}

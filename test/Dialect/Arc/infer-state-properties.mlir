@@ -321,3 +321,30 @@ hw.module @testResetSharedWithCall(in %clock: !seq.clock, in %rst: i1, in %a: i1
   %y = arc.call @ANDBasedResetSharedWithCall(%b, %c) : (i1, i1) -> i1
   hw.output %x, %y : i1, i1
 }
+
+// A state with an asynchronous reset (`arc.async_reset_edge`) keeps its reset
+// as it is: a reset inferred from the arc's logic is synchronous and is not
+// merged into it, and the arc it uses is left unchanged. No enable is
+// inferred for it either.
+arc.define @ANDBasedResetAsync(%arg0: i1, %arg1: i1, %arg2: i1) -> i1 {
+  %true = hw.constant true
+  %0 = comb.xor %arg0, %true : i1
+  %1 = comb.or %arg1, %arg2 : i1
+  %2 = comb.and %0, %1 : i1
+  arc.output %2 : i1
+}
+arc.define @enableAsync(%arg0: i1, %arg1: i1, %arg2: i1, %arg3: i1) -> i1 {
+  %0 = comb.or %arg1, %arg2 : i1
+  %1 = comb.mux %arg0, %0, %arg3 : i1
+  arc.output %1 : i1
+}
+
+// CHECK-LABEL: arc.define @ANDBasedResetAsync
+// CHECK: comb.and
+// CHECK-LABEL: hw.module @asyncResetStates
+hw.module @asyncResetStates(in %arg0: i1, in %arg1: i1, in %arg2: i1, in %rst: i1, in %clock: !seq.clock) {
+  // CHECK: arc.state @ANDBasedResetAsync(%arg0, %arg1, %arg2) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i1, i1, i1) -> i1
+  %0 = arc.state @ANDBasedResetAsync(%arg0, %arg1, %arg2) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i1, i1, i1) -> i1
+  // CHECK: arc.state @enableAsync(%arg0, %arg1, %arg2, {{%.+}}) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i1, i1, i1, i1) -> i1
+  %1 = arc.state @enableAsync(%arg0, %arg1, %arg2, %1) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i1, i1, i1, i1) -> i1
+}

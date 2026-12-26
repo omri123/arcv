@@ -336,6 +336,10 @@ static void transferRegisterMarkers(StateOp stateOp,
                     llvm::any_of(regs, [](auto reg) {
                       return reg->hasAttr("arc.async_reset");
                     });
+  // Registers are only merged into one state if they agree on an asynchronous
+  // reset (see `absorbRegs`).
+  bool asyncResetEdge = llvm::any_of(
+      regs, [](auto reg) { return reg->hasAttr("arc.async_reset_edge"); });
   auto *context = stateOp.getContext();
   if (nonblocking)
     stateOp->setAttr("seq.nonblocking", UnitAttr::get(context));
@@ -343,6 +347,8 @@ static void transferRegisterMarkers(StateOp stateOp,
     stateOp->removeAttr("seq.nonblocking");
   if (asyncReset)
     stateOp->setAttr("arc.async_reset", UnitAttr::get(context));
+  if (asyncResetEdge)
+    stateOp->setAttr("arc.async_reset_edge", UnitAttr::get(context));
   if (simpleClock)
     stateOp->setAttr("seq.simple_clock", UnitAttr::get(context));
   else
@@ -399,8 +405,15 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
         break;
       }
       auto regOp = dyn_cast<seq::CompRegOp>(result.use_begin()->getOwner());
+      // Registers with an asynchronous reset are only absorbed together with
+      // registers with the same asynchronous reset.
+      bool asyncEdge = regOp && regOp->hasAttr("arc.async_reset_edge");
       if (!regOp || regOp.getInput() != result ||
-          (clock && clock != regOp.getClk())) {
+          (clock && clock != regOp.getClk()) ||
+          (!absorbedRegs.empty() &&
+           (absorbedRegs.front()->hasAttr("arc.async_reset_edge") !=
+                asyncEdge ||
+            (asyncEdge && reset != regOp.getReset())))) {
         isTrivial = false;
         break;
       }
@@ -502,14 +515,18 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
   // Group the remaining registers by their clock, their reset and the operation
   // they use as input. This will allow us to generally collapse registers
   // derived from the same arc into one shuffling arc.
-  MapVector<std::tuple<Value, Value, Operation *>, SmallVector<seq::CompRegOp>>
+  // Registers with an asynchronous reset (`arc.async_reset_edge`) are not
+  // grouped with registers whose reset is synchronous.
+  MapVector<std::tuple<Value, Value, Operation *, unsigned>,
+            SmallVector<seq::CompRegOp>>
       regsByInput;
   for (auto *op : arcBreakers)
     if (auto regOp = dyn_cast_or_null<seq::CompRegOp>(op)) {
       if (failed(checkResetValue(regOp)))
         return failure();
       regsByInput[{regOp.getClk(), regOp.getReset(),
-                   regOp.getInput().getDefiningOp()}]
+                   regOp.getInput().getDefiningOp(),
+                   unsigned(regOp->hasAttr("arc.async_reset_edge"))}]
           .push_back(regOp);
     }
 

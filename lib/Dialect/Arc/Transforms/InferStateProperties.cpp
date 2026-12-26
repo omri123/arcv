@@ -432,8 +432,13 @@ void InferStatePropertiesPass::runOnStateOp(
     // the arc::StateOps are updated to compensate. Any other user (e.g., an
     // arc::CallOp sharing the arc after deduplication) would silently compute a
     // different function, so leave such arcs untouched.
+    // A state with an asynchronous reset (`arc.async_reset_edge`) applies its
+    // reset on the reset's edge as well; a reset inferred from the arc's
+    // logic is synchronous and must not be merged into it. Leave arcs that
+    // such a state uses untouched.
     if (!seen && !llvm::all_of(symbolUsers.getUsers(arc), [](Operation *user) {
-          return isa<arc::StateOp>(user);
+          return isa<arc::StateOp>(user) &&
+                 !user->hasAttr("arc.async_reset_edge");
         })) {
       resetConditionMap[arc] = visitedNoChange;
       seen = true;
@@ -467,7 +472,9 @@ void InferStatePropertiesPass::runOnStateOp(
     }
   }
 
-  if (detectEnables) {
+  // An enable inferred for a state with an asynchronous reset would be
+  // correct (the reset bypasses the enable), but keep such states as they are.
+  if (detectEnables && !stateOp->hasAttr("arc.async_reset_edge")) {
     // Check for enable patterns.
     SmallVector<EnableInfo> enableInfos;
     int numEnables = 0;

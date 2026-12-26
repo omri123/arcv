@@ -599,6 +599,10 @@ CompRegCanonicalizer::matchAndRewrite(seq::CompRegOp op,
   if (!op.getReset())
     return failure();
 
+  // An asynchronous reset (see StripSV) is not part of the data path.
+  if (op->hasAttr("arc.async_reset_edge"))
+    return failure();
+
   // Because Arcilator supports constant zero reset values, skip them.
   APInt constant;
   if (mlir::matchPattern(op.getResetValue(), mlir::m_ConstantInt(&constant)))

@@ -38,7 +38,12 @@ LogicalResult StateOp::fold(FoldAdaptor adaptor,
         !hasExplicitInitials ||
         llvm::all_of(adaptor.getInitials(),
                      [&](Attribute attr) { return !!attr; });
-    if (isAlways(adaptor.getEnable(), false) && allInitialsConstant) {
+    // A state with an asynchronous reset (`arc.async_reset_edge`) is reset on
+    // the reset's edges even if it is never enabled.
+    bool asyncReset =
+        getReset() && getOperation()->hasAttr("arc.async_reset_edge");
+    if (isAlways(adaptor.getEnable(), false) && allInitialsConstant &&
+        !asyncReset) {
       // Fold to the explicit or implicit initial value if
       // the state is never enabled and the initial values
       // are compile-time constants.

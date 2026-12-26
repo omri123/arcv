@@ -485,6 +485,24 @@ hw.module @RegisterMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, in %rst:
   hw.output %0, %3, %5, %6 : i4, i4, i4, i4
 }
 
+// Registers with an asynchronous reset (`arc.async_reset_edge`) are not merged
+// with registers whose reset is synchronous, even on the same clock, reset and
+// input; the state keeps the marker.
+// CHECK-LABEL: hw.module @AsyncResetEdgeMarkers
+hw.module @AsyncResetEdgeMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, in %rst: i1, out x: i4, out y: i4, out z: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %0 = comb.and %a, %b : i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i4) -> i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock %clock reset %rst latency 1 : (i4) -> i4
+  %1 = seq.compreg %0, %clock reset %rst, %c0_i4 {arc.async_reset_edge} : i4
+  %2 = seq.compreg %0, %clock reset %rst, %c0_i4 : i4
+  // A register with an asynchronous reset fed by its own arc.
+  // CHECK-DAG: arc.state {{@.+}}(%a, %b) clock %clock reset %rst latency 1 {arc.async_reset_edge} : (i4, i4) -> i4
+  %3 = comb.or %a, %b : i4
+  %4 = seq.compreg %3, %clock reset %rst, %c0_i4 {arc.async_reset_edge} : i4
+  hw.output %1, %2, %4 : i4, i4, i4
+}
+
 // A state is marked `seq.simple_clock` only if all registers it absorbs are.
 // CHECK-LABEL: hw.module @SimpleClockMarkers
 hw.module @SimpleClockMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x: i4, out y: i4) {

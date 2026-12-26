@@ -154,6 +154,16 @@ hw.module @NoHoistCompRegZeroResetValue(in %clock: !seq.clock, in %input: i32, i
   hw.output %reg : i32
 }
 
+// An asynchronous reset (`arc.async_reset_edge`) is not hoisted into the data
+// path: that would make it synchronous.
+// CHECK-LABEL: hw.module @NoHoistCompRegAsyncReset
+hw.module @NoHoistCompRegAsyncReset(in %clock: !seq.clock, in %input: i32, in %reset: i1, in %resetValue: i32, out out: i32) {
+  // CHECK-NOT: comb.mux
+  // CHECK: seq.compreg %input, %clock reset %reset, %resetValue {arc.async_reset_edge} : i32
+  %reg = seq.compreg %input, %clock reset %reset, %resetValue {arc.async_reset_edge} : i32
+  hw.output %reg : i32
+}
+
 //===----------------------------------------------------------------------===//
 // RemoveUnusedArcArguments
 //===----------------------------------------------------------------------===//

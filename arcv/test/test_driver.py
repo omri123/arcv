@@ -565,6 +565,8 @@ ALL_CASES = [
     Case("clocks", "clocks", "c", args=["0"]),
     Case("clocks_steady", "clocks", "c", args=["0"], lines=slice(6, None)),
     Case("clocks_high", "clocks", "c", args=["1"]),
+    # Asynchronous resets written by the harness between evaluations.
+    Case("async_reset", "async_reset", "ar"),
     Case("first_eval_low", "first_eval", "n"),
     Case("first_eval_high", "first_eval", "n", args=["1"]),
     Case("display_edge", "display_edge", "p"),

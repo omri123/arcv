@@ -1,0 +1,10 @@
+start                        q=00 p=00
+edge                         q=11 p=12
+assert without edge          q=00 p=00
+release without edge         q=00 p=00
+edge                         q=22 p=23
+assert with edge             q=00 p=00
+edge while held              q=00 p=00
+release with edge            q=55 p=56
+edge                         q=66 p=67
+exit=0

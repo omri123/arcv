@@ -13,6 +13,7 @@
 #include "circt/Dialect/Seq/SeqOps.h"
 #include "circt/Dialect/Verif/VerifOps.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/Support/Debug.h"
 #include <variant>
@@ -154,8 +155,21 @@ void StripSVPass::runOnOperation() {
       if (auto reg = dyn_cast<seq::FirRegOp>(&op)) {
         OpBuilder builder(reg);
 
-        if (reg.getIsAsync() && !asyncResetsAsSync) {
-          reg.emitOpError("only synchronous resets are currently supported");
+        // An asynchronous reset to zero is simulated as such (marked
+        // `arc.async_reset_edge` below, see LowerState): the register is reset
+        // on the reset's assertion edge and at clock edges while the reset is
+        // active. `arc.state` can only reset to zero, and a non-zero reset value
+        // would be folded into the data path by the canonicalizer, which is a
+        // synchronous reset; such registers are still rejected.
+        APInt resetConstant;
+        bool zeroAsyncReset =
+            reg.getIsAsync() &&
+            mlir::matchPattern(reg.getResetValue(),
+                               mlir::m_ConstantInt(&resetConstant)) &&
+            resetConstant.isZero();
+        if (reg.getIsAsync() && !asyncResetsAsSync && !zeroAsyncReset) {
+          reg.emitOpError("only asynchronous resets to zero and synchronous "
+                          "resets are currently supported");
           return signalPassFailure();
         }
 
@@ -214,8 +228,11 @@ void StripSVPass::runOnOperation() {
         if (reg->hasAttr("seq.simple_clock"))
           compReg.getDefiningOp()->setAttr("seq.simple_clock",
                                            builder.getUnitAttr());
-        if (reg.getIsAsync())
+        if (reg.getIsAsync() && asyncResetsAsSync)
           compReg.getDefiningOp()->setAttr("arc.async_reset",
+                                           builder.getUnitAttr());
+        else if (reg.getIsAsync())
+          compReg.getDefiningOp()->setAttr("arc.async_reset_edge",
                                            builder.getUnitAttr());
         reg.replaceAllUsesWith(compReg);
         opsToDelete.push_back(reg);
