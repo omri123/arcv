@@ -135,6 +135,13 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(arcv.missing_parameters(parse("-GW=8", "-GNOPE=3", f)), ["NOPE"])
             self.assertEqual(arcv.missing_parameters(parse("-GNOPE=3", "-y", d, f)), [])
 
+    def test_coverage_warns(self):
+        o = parse("--coverage", "--coverage-max-width", "64", "-coverage-toggle", "t.v")
+        self.assertEqual(o.unsupported, [])
+        self.assertEqual(o.vfiles, ["t.v"])
+        self.assertEqual(len(o.no_effect), 3)
+        self.assertIn("coverage is not collected", o.no_effect[0])
+
     def test_timing_option(self):
         self.assertIsNone(parse("t.v").timing)
         self.assertTrue(parse("--no-timing", "--timing").timing)

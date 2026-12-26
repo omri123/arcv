@@ -127,7 +127,7 @@ Verilator 5.054.
 |---|---|---|
 | `make_hello_c` | runs; the run prints the same as Verilator's (`Hello World!`, `- top.v:12: Verilog $finish`) | the build prints no `V e r i l a t i o n   R e p o r t` lines |
 | `make_hello_binary` | runs; same output, including the runtime's `S i m u l a t i o n   R e p o r t` lines (wall and CPU times differ run to run) | same |
-| `make_tracing_c` | fails | driver: `--coverage` unsupported; without it the front end rejects `$dumpfile` |
+| `make_tracing_c` | fails | `--coverage` is accepted with a warning; then, in order (each found by removing the previous one from a copy): the front end rejects `$dumpfile`/`$dumpvars` (`unsupported system call`); arcilator rejects `$test$plusargs` (`failed to legalize operation 'sim.plusargs.test'`), the concurrent `cover property` (`'verif.clocked_cover'`) and the immediate `assert` in `always_ff` (`'verif.assert'`) |
 | `make_protect_lib`, `cmake_*`, `*_sc`, `json_py` | not attempted | protected libraries, the CMake package, SystemC and JSON output are out of scope of the spike |
 
 ### 2.4 Summary
@@ -152,7 +152,7 @@ hand-written loop. Every option falls in one of four classes:
 |---|---|---|
 | Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V --assert --no-assert --relative-includes` | as Verilator (include order: see "Include files" below) |
 | Accepted, no effect and no difference | warning control (`-Wall`, `-Wno-<x>`, `-Wwarn-<x>`, `-Werror-<x>`), Verilator's optimizer switches (`-fno-<name>`/`-f<name>` for the names in Verilator's manual, `-O<letter>`), `--x-assign 0|fast`, `--x-initial 0|fast`, `--language 1800-2023`, `-sv`, and options that tune Verilator internals, its statistics or the shape of trace files (`--debug-check`, `--stats`, `--output-split*`, `--unroll-count`, `--trace-depth`, `--trace-structs`, …; complete list: `arcv --help-compat`) | silently accepted: the simulation is the same with or without them |
-| Accepted with a warning | `--x-initial-edge`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
+| Accepted with a warning | `--x-initial-edge`, `--coverage` and `--coverage-*` (no coverage points, `VM_COVERAGE=0`, no `coverage.dat`), `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
 | Everything else | | `%Error: arcv: unsupported option '<opt>'`, one line per option, exit status 1 |
 
 The optimizer switches are checked against the list of names in Verilator's manual, not
@@ -375,6 +375,15 @@ model call therefore flushes C stdio before and the model's stream after (a help
 `V<top>__arcvio.o`, compiled by `arcv` against the LLVM headers of the CIRCT build, does
 the second). Both are free when nothing was printed; with a harness that prints every
 cycle there is one write per `eval()` instead of stdio's batching.
+
+`%m` and the model's instance name. In Verilator, `%m` names the instance from the top
+of the model, which is the name passed to the model's constructor (`TOP` by default), e.g.
+`TOP.e`. An arcilator that resolves `%m` at compile time (as fork PR 31 proposes) can only
+know the path below the top module. Proposed contract: arcilator emits the path relative to
+the top and a reference to a per-instance prefix, a C string that the runtime supplies
+(for example a pointer slot in the model state or an `arcRuntime…` call). The model class
+sets it from its `name()` at construction. The driver side is one line in the constructor
+once the interface exists. Not implemented.
 
 `--main` / `--binary` generate a program that behaves like Verilator's: evaluate until
 `gotFinish()`; with `--timing` stop when no event is pending and otherwise advance to
@@ -862,7 +871,64 @@ differ in which signals they contain:
 - Lint mode reports the front end's diagnostics, not Verilator's warnings; tests that
   expect Verilator's messages are out of reach by construction.
 
-### 9.4 Found on the way, outside the driver
+### 9.4 What the front end and arcilator need for the next harnesses
+
+Checked on `11a114720`.
+
+**`make_tracing_c`** (after `--coverage`, which the driver now accepts with a warning):
+
+1. `$dumpfile(name)` / `$dumpvars(levels, scope…)` in the design: the front end rejects them
+   (`unsupported system call`). Needed: ImportVerilog keeps them as operations with their
+   arguments, in process order (for example `sim.dumpfile`, `sim.dumpvars`), arcilator
+   lowers them to calls of a runtime hook, and the model class implements the hook the way
+   Verilator's runtime does (`traceEverOn` must be set; open a `VerilatedVcdC` on the file,
+   register the model with the given depth, dump at every `eval()` until `$dumpoff`/`final`).
+   Only the last step is the driver's.
+2. `$test$plusargs` / `$value$plusargs`: arcilator rejects `sim.plusargs.test`
+   (`failed to legalize`). Needed: a lowering to a runtime call with the format string; the
+   model class answers it from `contextp()->commandArgsPlusMatch()`, as Verilator does.
+3. Concurrent `cover property`: `verif.clocked_cover` is not legalized. Coverage is not
+   collected (section 3.1), so arcilator could drop cover statements; that is a back-end
+   decision.
+The immediate `assert` in its `always_ff`, a fourth blocker before, compiles since the
+assertion work of PRs 31/35/36.
+
+With these three constructs removed from a copy, the example builds through `arcv` with
+its own flags (including `--coverage`). It prints the same as Verilator on the same
+copy, except the `%0t` padding of row 5 of 9.1, and it writes no `coverage.dat`.
+
+**Rocket `small-master`.** The harness gives the Verilator path the SystemVerilog that firtool
+exports, so through `arcv` Rocket goes SystemVerilog → circt-verilog → arcilator, whereas the
+harness's own arcilator path goes FIRRTL → `firtool --ir-hw` → arcilator. Two differences:
+
+- Asynchronous resets: `'seq.firreg' op only synchronous resets are currently supported`
+  (`always @(posedge clock or posedge reset)` in the exported code). The harness's arcilator
+  path passes `--async-resets-as-sync`; through `arcv` the same option is
+  `ARCV_ARCILATOR_ARGS=--async-resets-as-sync`, as for Ibex. That removes this error.
+- Then `'arc.coroutine.instance' op is on a combinational loop: the process reads a value it
+  drives and waits for a change of a value` at the first `TLMonitor` `always @(posedge
+  clock)`. firtool's exporter puts a monitor's immediate assertions (2,198 in the design) and its register
+  updates into one `always` block. circt-verilog keeps such a block as an `llhd.process`, since
+  the assertions are side effects, and arcilator cannot schedule it. In the `--ir-hw` path the
+  assertions are `sv.assert` operations next to `seq.firreg` registers, and arcilator removes
+  them. Reduced: `always @(posedge clock) begin if (a & ~reset) assert(b); q <= q + 1; end`
+  gives the same error on `11a114720`. Since PRs 31/35/36 the same assertion compiles in an
+  `always` block of its own, and with `$fatal` instead of `assert` the mixed block compiles
+  as well (`feb7650af` splits clocked processes into registers and an observer for prints and
+  `$finish`), so what is missing is that split for immediate assertions. The `TLMonitor` module alone (with the
+  harness's `verilator-stubs.sv`) compiles once its `assert` statements are removed from the
+  source. Removing only the `verif.assert` operations from circt-verilog's output does not
+  help: the process has already been kept. Two ways out: the same register/observer split for
+  processes whose side effects are immediate assertions (front end, Processes track), or
+  leaving the assertions out before the process is formed. The second is what Verilator's
+  `--no-assert` means, and the harness passes `--no-assert`: since the driver maps it to
+  `circt-verilog --drop-assertions` (fork PR 50), `TLMonitor` compiles through `arcv`. The
+  build then stops at the next blocker, in arcilator:
+  `rocket.sv:34388:5: error: 'arc.call' op is on a combinational loop`, in
+  `TLDebugModuleOuter` (remarks "computing new phase here / computing old phase here" on the
+  DMI registers).
+
+### 9.5 Found on the way, outside the driver
 
 - circt-verilog exits with status 1 and no message for an include directory that does
   not exist (the driver drops such directories).

@@ -135,6 +135,10 @@ def is_optimizer_switch(name):
     return body in OPTIMIZER_SWITCHES or body.startswith("dfg-peephole-")
 
 
+# Coverage options: accepted with a warning (no coverage points are collected).
+COVERAGE_FLAGS = frozenset("""coverage coverage-line coverage-toggle coverage-user coverage-expr
+coverage-underscore""".split())
+
 # Options that are accepted but whose Verilator behaviour is NOT provided.
 # Each use prints a warning, because the simulation can differ from Verilator's.
 LANGUAGES_OK = ("1800-2023", "1800-2023+ams")
@@ -161,6 +165,7 @@ Accepted and ignored (no effect, and no difference in the simulation):
 
 Accepted with a warning (Verilator's behaviour is not provided):
   --x-assign 1|unique  --x-initial unique  --x-initial-edge
+  --coverage  --coverage-line|toggle|user|expr|underscore  --coverage-max-width <n>
   --language <other>  --threads <n> with n > 1
 
 Rejected when the design has delays: --no-timing, and neither --timing nor
@@ -365,6 +370,12 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.no_effect.append(
                     f"{a}: not implemented; no edge is generated when an initial value is "
                     "assigned, so processes Verilator triggers at time zero do not run")
+            elif name in COVERAGE_FLAGS or name == "coverage-max-width":
+                if name == "coverage-max-width":
+                    value(a)
+                opts.no_effect.append(
+                    f"{a}: coverage is not collected; the model is built with VM_COVERAGE=0 and "
+                    "writes no coverage.dat (the simulation itself is unaffected)")
             elif name in ("assert", "no-assert"):
                 # Verilator 5.054: assertions are on by default; --no-assert
                 # leaves out assert/assume/cover statements and their action
