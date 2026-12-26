@@ -63,6 +63,12 @@ struct ImportVerilogOptions {
   /// disjoint items as independent conditionals instead of a priority chain.
   bool lowerUniqueCaseInParallel = true;
 
+  /// Leave out assertion statements: immediate and concurrent `assert`,
+  /// `assume` and `cover` with their action blocks, as if assertions were
+  /// disabled for the whole simulation (Verilator's `--no-assert`). Severity
+  /// tasks outside assertion statements are kept.
+  bool dropAssertions = false;
+
   //===--------------------------------------------------------------------===//
   // Include paths
   //===--------------------------------------------------------------------===//

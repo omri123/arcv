@@ -150,6 +150,12 @@ struct CLOptions {
                "disjoint items without a priority chain"),
       cl::init(true), cl::cat(cat)};
 
+  cl::opt<bool> dropAssertions{
+      "drop-assertions",
+      cl::desc("Leave out immediate and concurrent assertion statements "
+               "(assert, assume, cover) and their action blocks"),
+      cl::init(false), cl::cat(cat)};
+
   cl::opt<bool> detectMemories{
       "detect-memories",
       cl::desc("Detect memories and lower them to `seq.firmem`"),
@@ -369,6 +375,7 @@ static LogicalResult executeWithSources(MLIRContext *context,
   options.debugInfo = opts.debugInfo;
   options.lowerAlwaysAtStarAsComb = opts.lowerAlwaysAtStarAsComb;
   options.lowerUniqueCaseInParallel = opts.lowerUniqueCaseInParallel;
+  options.dropAssertions = opts.dropAssertions;
 
   options.includeDirs = opts.includeDirs;
   options.includeSystemDirs = opts.includeSystemDirs;

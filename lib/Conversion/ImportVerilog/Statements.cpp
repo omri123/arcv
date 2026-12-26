@@ -1167,6 +1167,10 @@ struct StmtVisitor {
 
   // Handle immediate assertion statements.
   LogicalResult visit(const slang::ast::ImmediateAssertionStatement &stmt) {
+    // With assertions disabled the statement does nothing: neither the
+    // condition nor an action block is evaluated.
+    if (context.options.dropAssertions)
+      return success();
     auto cond = context.convertRvalueExpression(stmt.cond);
     cond = context.convertToBool(cond);
     if (!cond)
@@ -1247,6 +1251,8 @@ struct StmtVisitor {
 
   // Handle concurrent assertion statements.
   LogicalResult visit(const slang::ast::ConcurrentAssertionStatement &stmt) {
+    if (context.options.dropAssertions)
+      return success();
     auto loc = context.convertLocation(stmt.sourceRange);
 
     // Check for a `disable iff` expression:

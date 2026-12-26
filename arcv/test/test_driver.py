@@ -97,13 +97,22 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((o.unsupported, o.no_effect, o.vfiles), ([], [], ["t.v"]))
 
     def test_no_effect_warns(self):
-        o = parse("--assert", "--no-assert", "--x-assign", "unique", "--x-assign", "1",
+        o = parse("--x-assign", "unique", "--x-assign", "1",
                   "--x-initial", "unique", "--language", "1364-2005", "--default-language", "1800-2017")
         self.assertEqual(o.unsupported, [])
-        self.assertEqual(len(o.no_effect), 7)
-        p = run_arcv("--lint-only", "--no-assert", "--x-assign", "unique", os.path.join(CASES, "widths.sv"))
-        self.assertIn("%Warning: arcv: --no-assert:", p.stderr)
+        self.assertEqual(len(o.no_effect), 5)
+        p = run_arcv("--lint-only", "--x-assign", "unique", os.path.join(CASES, "widths.sv"))
         self.assertIn("%Warning: arcv: --x-assign unique:", p.stderr)
+
+    def test_no_assert_drops_assertions(self):
+        """--no-assert: assertion statements are left out (front end
+        --drop-assertions), as with Verilator; --assert is the default."""
+        for argv, expect in ((["t.v"], False), (["--no-assert", "t.v"], True),
+                             (["--no-assert", "--assert", "t.v"], False)):
+            o = parse(*argv)
+            o.fallback_timescale = (-12, -12)
+            self.assertEqual("--drop-assertions" in arcv.front_end_args(o), expect, argv)
+            self.assertEqual(o.no_effect, [])
 
     def test_x_initial_edge_warns(self):
         o = parse("--x-initial-edge", "t.v")
@@ -254,20 +263,6 @@ class FrontEndText(unittest.TestCase):
             '    sim.proc.print %arcv_finish_message_0'])
         self.assertIn('    %arcv_finish_message_1 = sim.fmt.literal "- :0: Verilog $finish\\0A"', out)
         self.assertEqual(sum("sim.proc.print" in line for line in out), 2)
-
-    def test_error_tasks_are_found(self):
-        with tempfile.TemporaryDirectory() as d:
-            def put(name, text):
-                with open(os.path.join(d, name), "w") as f:
-                    f.write(text)
-                return os.path.join(d, name)
-            put("inc.vh", "\n\nalways @(posedge c) assert (x);\n")
-            quiet = put("q.sv", '// $error\n/* assert */ module q; initial $display("$error assert"); endmodule\n')
-            loud = put("l.sv", 'module l;\n`include "inc.vh"\nendmodule\n')
-            self.assertIsNone(arcv.find_error_tasks([quiet], []))
-            self.assertEqual(arcv.find_error_tasks([quiet, loud], []), (os.path.join(d, "inc.vh"), 3))
-            self.assertEqual(arcv.find_error_tasks([os.path.join(CASES, "errors.sv")], []),
-                             (os.path.join(CASES, "errors.sv"), 4))
 
     def test_stop_reported_by_model(self):
         """A front end that records the place of $stop/$fatal (`sim.source`)
@@ -532,10 +527,10 @@ def vcd_timescale(path):
 # Reasons for expected failures: differences from Verilator that are not in the
 # driver.  Each is described, with its case, in compat-design.md section 9.
 OUTPUT = "%0t, and %x and %o after a %-5d, are padded differently"
-ERRORS = "$error and failing assertions do not stop the simulation"
+ERRORS = "%m names the top module without the model's instance name (e instead of TOP.e)"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
 FINAL_FIRST = "final() before any eval(): the final block sees values set by initial blocks"
-FATAL = "the message of $fatal has another form than Verilator's ([time] %Fatal: <file>:<line>: ...)"
+FATAL = "%m names the top module without the model's instance name (s instead of TOP.s)"
 
 
 class Case:
@@ -593,6 +588,8 @@ ALL_CASES = [
     # slang rule checks Verilator does not enforce, relaxed by the driver.
     Case("slang_ref_arg", "slang_ref_arg", "ra"),
     Case("slang_port_type", "slang_port_type", "pt"),
+    # --no-assert leaves out assertion statements, as Verilator does.
+    Case("noassert", "noassert", "na", flags=["--no-assert"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().

@@ -143,7 +143,7 @@ HELP_COMPAT = """\
 arcv follows the command line of Verilator {ver}.
 
 Implemented:
-  --cc  --exe  --build  --binary  --main  --lint-only  -E
+  --cc  --exe  --build  --binary  --main  --lint-only  -E  --assert  --no-assert
   --top-module <t> | --top <t>   --prefix <p>   --Mdir <dir>   -o <exe>
   -I<dir>  +incdir+<dir>  -y <dir>  +libext+<ext>  -v <file>
   -D<m>[=<v>]  +define+<m>[=<v>]  -U<m>  -G<p>=<v>   -f <file> | -F <file>
@@ -160,7 +160,7 @@ Accepted and ignored (no effect, and no difference in the simulation):
   +librescan  +notimingchecks
 
 Accepted with a warning (Verilator's behaviour is not provided):
-  --assert  --no-assert  --x-assign 1|unique  --x-initial unique  --x-initial-edge
+  --x-assign 1|unique  --x-initial unique  --x-initial-edge
   --language <other>  --threads <n> with n > 1
 
 Rejected when the design has delays: --no-timing, and neither --timing nor
@@ -202,6 +202,7 @@ class Options:
         self.queries = []  # (kind, arg) for --getenv / --get-supported
         self.timing = None  # True: --timing, False: --no-timing, None: not given
         self.no_effect = []  # warnings about accepted options without effect
+        self.assertions = True  # --assert (default) / --no-assert
         self.relative_includes = False
         self.searchdirs = []  # -I, +incdir+ and -y directories in command-line order
 
@@ -365,9 +366,10 @@ def parse_args(argv, opts, basedir=None, depth=0):
                     f"{a}: not implemented; no edge is generated when an initial value is "
                     "assigned, so processes Verilator triggers at time zero do not run")
             elif name in ("assert", "no-assert"):
-                opts.no_effect.append(
-                    f"{a}: assertion control is not implemented; assertions and $error "
-                    "behave as the back end compiles them, whatever this option says")
+                # Verilator 5.054: assertions are on by default; --no-assert
+                # leaves out assert/assume/cover statements and their action
+                # blocks (standalone severity tasks stay).
+                opts.assertions = name == "assert"
             elif name == "x-assign":
                 v = value(a)
                 if v not in ("0", "fast", "1", "unique"):
@@ -1702,47 +1704,6 @@ def include_conflicts(opts):
     return conflicts, unresolved
 
 
-def find_error_tasks(files, incdirs):
-    """First use of `$error` or of an immediate `assert` in the sources (and
-    the files they include), as (file, line), or None.  Comments and strings
-    are skipped; preprocessor conditions are not evaluated."""
-    seen = set()
-    token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\$error\b|\bassert\b|`include\s*"([^"]+)"',
-                       re.S)
-
-    def scan(path, depth):
-        real = os.path.realpath(path)
-        if real in seen or depth > 32:
-            return None
-        seen.add(real)
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            return None
-        for m in token.finditer(text):
-            tok = m.group(0)
-            if tok[0] in '/"':
-                continue
-            if tok.startswith("`include"):
-                for d in [os.path.dirname(path)] + incdirs:
-                    cand = os.path.join(d, m.group(1))
-                    if os.path.isfile(cand):
-                        found = scan(cand, depth + 1)
-                        if found:
-                            return found
-                        break
-                continue
-            return path, text.count("\n", 0, m.start()) + 1
-        return None
-
-    for f in files:
-        found = scan(f, 0)
-        if found:
-            return found
-    return None
-
-
 def scan_timescales(files, incdirs, defines):
     """Find the time scale of every module in the sources.
 
@@ -1917,6 +1878,9 @@ def front_end_args(opts):
     # designs were checked to simulate as with Verilator (compat-design.md
     # section 3.1, "Front-end rules").
     args += [f"-Wno-{rule}" for rule in RELAXED_SLANG_RULES]
+    # --no-assert: assertion statements are left out, as Verilator does.
+    if not opts.assertions:
+        args.append("--drop-assertions")
     # Verilator's default language is IEEE 1800-2023.
     args.append("--Xslang=--std=1800-2023")
     # Time scale of modules that have none of their own (see design_timescale).
@@ -1973,12 +1937,6 @@ def main(argv):
     if missing:
         die("parameters from the command line were not found in the design: " + ", ".join(missing))
     tunit, tprec, opts.fallback_timescale = design_timescale(opts)
-    if opts.mode == "cc":
-        where = find_error_tasks(opts.vfiles + opts.libfiles, opts.incdirs)
-        if where:
-            warn(f"{where[0]}:{where[1]}: $error and failing assertions print a message but do "
-                 "not stop the simulation (Verilator stops as for $stop); a test that fails "
-                 "under Verilator can pass here")
 
     tools = Tools()
     cv = tools.tool("circt-verilog")
