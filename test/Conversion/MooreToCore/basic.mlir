@@ -561,6 +561,10 @@ moore.module @Top(in %arg0 : !moore.l1, in %arg1 : !moore.l1, out out0 : !moore.
   // CHECK-NEXT: %[[V3:.*]] = hw.instance "inst_1" @SubModule_0(a: %[[V2]]: i1, b: %[[V1]]: i1) -> (c: i1)
   %inst_1.c = moore.instance "inst_1" @SubModule_0(a: %inst_0.c : !moore.l1, b: %arg1 : !moore.l1) -> (c: !moore.l1)
 
+  // The hierarchical name of an instance with ports is kept (see ImportVerilog).
+  // CHECK-NEXT: hw.instance "g_0.u" @SubModule_0(a: %[[V0]]: i1, b: %[[V1]]: i1) -> (c: i1) {sim.hier_name = "g[0].u"}
+  %inst_2.c = moore.instance "g_0.u" @SubModule_0(a: %arg0 : !moore.l1, b: %arg1 : !moore.l1) -> (c: !moore.l1) {sim.hier_name = "g[0].u"}
+
   // CHECK-NEXT: hw.output %[[V3]] : i1
   moore.output %inst_1.c : !moore.l1
 }
