@@ -1878,6 +1878,16 @@ def exponent_text(e):
     die(f"time scale 1e{e} s is out of range")
 
 
+# slang errors (by -W name) that Verilator accepts, turned off for the front
+# end.  Only rules for which a design that hits the rule was checked to give
+# Verilator's output through arcv are here; see compat-design.md section 3.1
+# for the rules that stay errors and why.
+RELAXED_SLANG_RULES = (
+    "ref-arg-automatic",  # 'ref' arguments of static subroutines
+    "implicit-port-type-mismatch",  # .name connections of another width/signedness
+)
+
+
 def front_end_args(opts):
     args = []
     # Verilator tolerates search directories that do not exist; circt-verilog
@@ -1903,6 +1913,10 @@ def front_end_args(opts):
     # Verilator reads all sources as one compilation unit: macros and
     # `timescale carry over from one file to the next.
     args.append("--single-unit")
+    # slang rule checks that Verilator does not enforce and whose relaxed
+    # designs were checked to simulate as with Verilator (compat-design.md
+    # section 3.1, "Front-end rules").
+    args += [f"-Wno-{rule}" for rule in RELAXED_SLANG_RULES]
     # Verilator's default language is IEEE 1800-2023.
     args.append("--Xslang=--std=1800-2023")
     # Time scale of modules that have none of their own (see design_timescale).

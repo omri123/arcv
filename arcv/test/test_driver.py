@@ -198,6 +198,17 @@ class CommandLine(unittest.TestCase):
 class FrontEndText(unittest.TestCase):
     """Rewrites of the front end's input and output that need no tools."""
 
+    def test_relaxed_slang_rules(self):
+        o = parse("t.v")
+        o.fallback_timescale = (-12, -12)
+        args = arcv.front_end_args(o)
+        self.assertIn("-Wno-ref-arg-automatic", args)
+        self.assertIn("-Wno-implicit-port-type-mismatch", args)
+        # Rules whose relaxed designs simulate differently stay errors.
+        for rule in ("mixed-var-assigns", "multiple-always-assigns", "multiple-cont-assigns",
+                     "bad-procedural-force", "range-select-reversed", "index-oob"):
+            self.assertNotIn("-Wno-" + rule, args)
+
     def test_define_without_value_is_empty(self):
         o = parse("+define+A+B=2", "-DC", "t.v")
         o.fallback_timescale = (-12, -12)
@@ -579,6 +590,9 @@ ALL_CASES = [
     # value of a variable set in an initial block (row 15 of 9.1).
     Case("final_first", "final_first", "ff", lines=slice(2, None)),
     Case("final_first_all", "final_first", "ff", xfail=FINAL_FIRST),
+    # slang rule checks Verilator does not enforce, relaxed by the driver.
+    Case("slang_ref_arg", "slang_ref_arg", "ra"),
+    Case("slang_port_type", "slang_port_type", "pt"),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().

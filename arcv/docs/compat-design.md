@@ -167,6 +167,22 @@ accept all three. The check covers delays only: event controls and `wait` inside
 procedure (`initial @(posedge clk)`), which Verilator also refuses without `--timing`, are
 accepted in all three modes (arcilator then schedules them or rejects them).
 
+Front-end rules. slang reports some rule violations as errors that Verilator accepts
+(diagnostics with a `-W` name). The driver turns off a rule only after checking, on a
+design that hits it, that Verilator accepts the design and that `arcv` then gives
+Verilator's output:
+
+| slang rule | Relaxed | Checked on | Result |
+|---|---|---|---|
+| `-Wref-arg-automatic` (`ref` argument of a static subroutine) | yes | case `slang_ref_arg` (static `$unit` function with a `ref` argument on a variable and an array element) | same output as Verilator |
+| `-Wimplicit-port-type-mismatch` (`.name` connection to a port of another width or signedness) | yes | case `slang_port_type` (narrower, wider, signed and unsigned in both directions, inputs and outputs) | same output as Verilator |
+| `-Wmixed-var-assigns` (continuous and procedural assignments to one variable) | no | a variable on an output port that is also set in an `initial` block | different values (Verilator `c2=85` first, arcv `c2=2`) |
+| `-Wmultiple-always-assigns` (variable driven by two `always_comb`) | no | two `always_comb` blocks writing one variable | different values (`m=4` with Verilator, `m=0` with arcv when only the second block sets it) |
+| `-Wmultiple-cont-assigns` (two continuous assignments) | no | two `assign` to one variable | different values (Verilator takes the second, `v=2`; arcv the first, `v=1`) |
+| `-Wrange-select-reversed` | no | `w[0:3]` of a `[7:0]` wire | circt-verilog crashes |
+| `-Wbad-procedural-force` | no | (the front end rejects `force` on such targets anyway) | not checked |
+| `-Windex-oob` | no | constant out-of-range element read | same output, but X-valued reads differ elsewhere (9.1 row 3); kept as an error |
+
 Include files: Verilator 5.054 (`V3Options::filePath`) takes an absolute name as it is;
 otherwise it looks in the `-I`, `+incdir+` and `-y` directories in command-line order,
 then in the working directory and the make directory, and in the including file's
