@@ -2081,7 +2081,15 @@ struct DeseqPass : public llhd::impl::DeseqPassBase<DeseqPass> {
 /// Whether an op only reports to the outside of the design: it prints or ends
 /// the simulation, but writes no value that the design reads.
 static bool isObserver(Operation *op) {
-  return isa<sim::PrintFormattedProcOp, sim::TerminateOp, sim::PauseOp>(op);
+  if (isa<sim::PrintFormattedProcOp, sim::TerminateOp, sim::PauseOp>(op))
+    return true;
+  // An immediate assertion that arcilator turns into a report (ImportVerilog
+  // marks it with `sim.report`) prints and stops the simulation when it fails,
+  // like `$error`.
+  auto name = op->getName().getStringRef();
+  return (name == "verif.assert" || name == "verif.assume" ||
+          name == "verif.cover") &&
+         op->hasAttr("sim.report");
 }
 
 /// Whether a process could be desequentialized if it had no observer ops: it

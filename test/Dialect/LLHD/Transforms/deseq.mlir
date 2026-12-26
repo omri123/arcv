@@ -1765,3 +1765,59 @@ hw.module @SplitObserversOtherEffect(in %clock: i1, in %d: i42) {
   %3 = llhd.sig : <i42>
   llhd.drv %3, %1 after %0 if %2 : i42
 }
+
+// An immediate assertion that reports (`sim.report`, see ImportVerilog) is an
+// observer like a print: the process is split, the register comes from the
+// copy, and the original keeps the assertion.
+// CHECK-LABEL: @SplitReportingAssertion(
+hw.module @SplitReportingAssertion(in %clock: i1, in %d: i42, in %b: i1) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: llhd.process {
+  // CHECK:   verif.assert %b {sim.report = {place = "t.sv:3"}} : i1
+  // CHECK: }
+  // CHECK: [[REG:%.+]] = seq.firreg
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1
+    cf.cond_br %7, ^bb3, ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3:
+    verif.assert %b {sim.report = {place = "t.sv:3"}} : i1
+    cf.br ^bb1(%d, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  // CHECK: llhd.assign {{%.+}}, [[REG]] :
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
+// An assertion without a report (a formal flow) is not an observer.
+// CHECK-LABEL: @NoSplitPlainAssertion(
+hw.module @NoSplitPlainAssertion(in %clock: i1, in %d: i42, in %b: i1) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK-NOT: seq.firreg
+  // CHECK: llhd.process -> i42, i1 {
+  // CHECK:   verif.assert %b : i1
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1
+    cf.cond_br %7, ^bb3, ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3:
+    verif.assert %b : i1
+    cf.br ^bb1(%d, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
