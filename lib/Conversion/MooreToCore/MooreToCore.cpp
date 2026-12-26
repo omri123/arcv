@@ -2503,10 +2503,13 @@ struct HWInstanceOpConversion : public OpConversionPattern<hw::InstanceOp> {
         op.getParametersAttr(), op.getInnerSymAttr(), op.getDoNotPrintAttr());
     if (svAttrs)
       sv::setSVAttributes(newInst, svAttrs);
-    // Keep the hierarchical name of the instance (see ImportVerilog): an
-    // instance with ports is converted twice, here after `InstanceOp`.
+    // Keep the hierarchical name and the declaration order of the instance
+    // (see ImportVerilog): an instance with ports is converted twice, here
+    // after `InstanceOp`.
     if (auto hierName = op->getAttr("sim.hier_name"))
       newInst->setAttr("sim.hier_name", hierName);
+    if (auto order = op->getAttr("sim.decl_order"))
+      newInst->setAttr("sim.decl_order", order);
 
     return success();
   }
