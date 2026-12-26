@@ -1,4 +1,5 @@
 // RUN: circt-opt %s --arc-mux-chains-to-switch | FileCheck %s
+// RUN: circt-opt %s --arc-mux-chains-to-switch=sets=false | FileCheck %s --check-prefix=NOSETS
 
 // CHECK-LABEL: hw.module @Chain
 hw.module @Chain(in %s: i3, in %a: i8, in %b: i8, in %c: i8, in %d: i8, in %e: i8, out o: i8, out p: i8, out q: i8) {
@@ -252,4 +253,63 @@ hw.module @ArrayMux(in %s: i2, in %a: !hw.array<2xi8>, in %b: !hw.array<2xi8>, o
   %m1 = comb.mux %c1, %a, %m2 : !hw.array<2xi8>
   %m0 = comb.mux %c0, %b, %m1 : !hw.array<2xi8>
   hw.output %m0 : !hw.array<2xi8>
+}
+
+// Set membership: the compares of an `or` on one selector become one switch
+// yielding true for those constants; other operands stay.
+// CHECK-LABEL: hw.module @Inside
+// CHECK-DAG: [[T:%.+]] = hw.constant true
+// CHECK-DAG: [[F:%.+]] = hw.constant false
+// CHECK: [[SW:%.+]] = scf.index_switch {{%.+}} -> i1
+// CHECK-NEXT: case 3 {
+// CHECK-NEXT:   scf.yield [[T]]
+// CHECK: case 9 {
+// CHECK: case 12 {
+// CHECK: case 15 {
+// CHECK: default {
+// CHECK-NEXT:   scf.yield [[F]]
+// CHECK: [[O:%.+]] = comb.or %g, [[SW]] : i1
+// CHECK: hw.output [[O]]
+hw.module @Inside(in %s: i4, in %g: i1, out o: i1) {
+  %k3 = hw.constant 3 : i4
+  %k9 = hw.constant 9 : i4
+  %k12 = hw.constant 12 : i4
+  %k15 = hw.constant 15 : i4
+  %c3 = comb.icmp eq %s, %k3 : i4
+  %c9 = comb.icmp ceq %s, %k9 : i4
+  %c12 = comb.icmp eq %k12, %s : i4
+  %c15 = comb.icmp eq %s, %k15 : i4
+  %o = comb.or %c3, %g, %c9, %c12, %c3, %c15 : i1
+  hw.output %o : i1
+}
+
+// Two selectors in one `or`, each with four constants, a repeated value, and a
+// range compare (`inside [a:b]`) that stays.
+// CHECK-LABEL: hw.module @TwoSets
+// CHECK-COUNT-2: scf.index_switch
+// CHECK: [[O:%.+]] = comb.or {{%.+}}, {{%.+}}, {{%.+}} : i1
+// CHECK: hw.output [[O]]
+// NOSETS-LABEL: hw.module @TwoSets
+// NOSETS-NOT: scf.index_switch
+hw.module @TwoSets(in %s: i4, in %t: i8, out o: i1) {
+  %k1 = hw.constant 1 : i4
+  %k2 = hw.constant 2 : i4
+  %k4 = hw.constant 4 : i4
+  %k8 = hw.constant 8 : i4
+  %j1 = hw.constant 10 : i8
+  %j2 = hw.constant 20 : i8
+  %j3 = hw.constant 30 : i8
+  %j4 = hw.constant 40 : i8
+  %lim = hw.constant 100 : i8
+  %a1 = comb.icmp eq %s, %k1 : i4
+  %a2 = comb.icmp eq %s, %k2 : i4
+  %a4 = comb.icmp eq %s, %k4 : i4
+  %a8 = comb.icmp eq %s, %k8 : i4
+  %b1 = comb.icmp eq %t, %j1 : i8
+  %b2 = comb.icmp eq %t, %j2 : i8
+  %b3 = comb.icmp eq %t, %j3 : i8
+  %b4 = comb.icmp eq %t, %j4 : i8
+  %r = comb.icmp ugt %t, %lim : i8
+  %o = comb.or %a1, %b1, %a2, %r, %b2, %a4, %b3, %a1, %a8, %b4 : i1
+  hw.output %o : i1
 }

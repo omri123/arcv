@@ -548,16 +548,45 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
     (64 bits or fewer) by an `scf.index_switch` on `S`. A condition may be an
     `or` of such compares. The first matching item wins, so a constant seen
     again later in the chain is dropped. Masked or range compares end a chain.
+
+    With `sets`, the operands `S == K1, ..., S == Kn` (n >= `min-cases`) of an
+    `i1` `or` are replaced by one switch on `S` yielding true for those
+    constants and false otherwise.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::scf::SCFDialect"];
   let options = [
     Option<"minCases", "min-cases", "unsigned", "4",
-      "Minimum number of distinct constants for a chain to be converted">
+      "Minimum number of distinct constants for a chain to be converted">,
+    Option<"convertSets", "sets", "bool", "true",
+      "Also turn `or`s of compares of one value with constants into switches">
   ];
   let statistics = [
     Statistic<"numChainsConverted", "chains-converted", "Chains converted">,
     Statistic<"numCasesConverted", "cases-converted", "Switch cases created">,
+    Statistic<"numSetsConverted", "sets-converted",
+              "Set membership tests converted">,
+  ];
+}
+
+def SinkCompares : Pass<"arc-sink-compares", "mlir::ModuleOp"> {
+  let summary = "Move compares with constants into the arcs that use them";
+  let description = [{
+    Finds `i1` arc arguments that receive, at every call site, a compare of a
+    value with the same constant and predicate, and groups them by the
+    compared value at every call site. For a group of at least `min-compares`
+    arguments, the arc takes the compared value instead and computes the
+    compares itself, so that a mux chain on them inside the arc can become a
+    switch. Compares in the caller left without users are erased.
+  }];
+  let dependentDialects = ["comb::CombDialect", "hw::HWDialect"];
+  let options = [
+    Option<"minCompares", "min-compares", "unsigned", "4",
+      "Minimum number of compares on one value for them to be moved">
+  ];
+  let statistics = [
+    Statistic<"numGroupsSunk", "groups-sunk", "Compared values passed instead">,
+    Statistic<"numComparesSunk", "compares-sunk", "Compares moved into arcs">,
   ];
 }
 

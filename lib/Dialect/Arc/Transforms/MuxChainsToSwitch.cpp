@@ -44,6 +44,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 
 #define DEBUG_TYPE "arc-mux-chains-to-switch"
 
@@ -64,6 +65,7 @@ struct MuxChainsToSwitchPass
   using MuxChainsToSwitchBase::MuxChainsToSwitchBase;
   void runOnOperation() override;
   void runOnBlock(Block &block);
+  void convertSetMembership(Block &block);
 };
 } // namespace
 
@@ -369,5 +371,89 @@ void MuxChainsToSwitchPass::runOnBlock(Block &block) {
     }
     ++numChainsConverted;
     numCasesConverted += best.cases.size();
+  }
+  if (convertSets)
+    convertSetMembership(block);
+}
+
+/// Replace the operands `S == K1, ..., S == Kn` of an `i1` `or` (the
+/// lowering of `S inside {K1, ..., Kn}` or of a list of case items) by one
+/// switch on S that yields true for those constants and false otherwise.
+void MuxChainsToSwitchPass::convertSetMembership(Block &block) {
+  SmallVector<comb::OrOp> ors;
+  for (Operation &op : block)
+    if (auto orOp = dyn_cast<comb::OrOp>(op))
+      if (orOp.getType().isInteger(1))
+        ors.push_back(orOp);
+  for (comb::OrOp orOp : ors) {
+    // One selector at a time: converting a group changes the operand list.
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      // Group the equality operands by selector.
+      llvm::MapVector<Value, SmallVector<unsigned>> bySelector;
+      for (auto [i, input] : llvm::enumerate(orOp.getInputs())) {
+        Value sel;
+        APInt key;
+        if (!matchEq(input, sel, key))
+          continue;
+        auto type = dyn_cast<IntegerType>(sel.getType());
+        if (!type || type.getWidth() > 64)
+          continue;
+        bySelector[sel].push_back(i);
+      }
+      for (auto &[sel, indices] : bySelector) {
+        llvm::SetVector<uint64_t> keys;
+        for (unsigned i : indices) {
+          Value s;
+          APInt key;
+          matchEq(orOp.getInputs()[i], s, key);
+          keys.insert(key.getZExtValue());
+        }
+        if (keys.size() < minCases)
+          continue;
+        OpBuilder builder(orOp);
+        Location loc = orOp.getLoc();
+        Value trueVal = hw::ConstantOp::create(builder, loc, APInt(1, 1));
+        Value falseVal = hw::ConstantOp::create(builder, loc, APInt(1, 0));
+        Value index = arith::IndexCastUIOp::create(builder, loc,
+                                                   builder.getIndexType(), sel);
+        SmallVector<int64_t> values;
+        for (uint64_t key : keys)
+          values.push_back(static_cast<int64_t>(key));
+        auto switchOp = scf::IndexSwitchOp::create(
+            builder, loc, TypeRange{builder.getI1Type()}, index, values,
+            values.size());
+        auto fill = [&](Region &region, Value value) {
+          OpBuilder::InsertionGuard g(builder);
+          Block *b = builder.createBlock(&region);
+          builder.setInsertionPointToEnd(b);
+          scf::YieldOp::create(builder, loc, value);
+        };
+        for (Region &region : switchOp.getCaseRegions())
+          fill(region, trueVal);
+        fill(switchOp.getDefaultRegion(), falseVal);
+
+        // New operand list: the switch in place of the grouped compares.
+        SmallVector<Value> inputs;
+        llvm::SetVector<Operation *> dropped;
+        DenseSet<unsigned> grouped(indices.begin(), indices.end());
+        for (auto [i, input] : llvm::enumerate(orOp.getInputs())) {
+          if (grouped.contains(i))
+            dropped.insert(input.getDefiningOp());
+          else
+            inputs.push_back(input);
+        }
+        inputs.push_back(switchOp.getResult(0));
+        orOp.getInputsMutable().assign(inputs);
+        for (Operation *op : dropped)
+          if (op && op->use_empty())
+            op->erase();
+        ++numSetsConverted;
+        numCasesConverted += keys.size();
+        changed = true;
+        break; // the operand indices of other groups changed: regroup
+      }
+    }
   }
 }
