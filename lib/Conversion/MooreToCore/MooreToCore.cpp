@@ -559,6 +559,9 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
         // Mark the process as an `initial` procedure: arcilator treats it as
         // a timing coroutine, like Verilator (see its LowerProcesses).
         newOp->setAttr("llhd.initial", rewriter.getUnitAttr());
+        // Keep the mark of a design that can finish (see ImportVerilog).
+        if (op->hasAttr("llhd.design_finishes"))
+          newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());
       } else
         newOp = llhd::FinalOp::create(rewriter, loc);
       auto &body = newOp->getRegion(0);
@@ -582,6 +585,9 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
     // LowerState compares its events against their values before time zero.
     if (op->hasAttr("seq.static_trigger"))
       newOp->setAttr("seq.static_trigger", rewriter.getUnitAttr());
+    // Keep the mark of a design that can finish (see ImportVerilog).
+    if (op->hasAttr("llhd.design_finishes"))
+      newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());
 
     // We need to add an empty entry block because it is not allowed in MLIR to
     // branch back to the entry block. Instead we put the logic in the second
@@ -4608,6 +4614,24 @@ void MooreToCorePass::runOnOperation() {
 
   IRRewriter rewriter(module);
   (void)mlir::eraseUnreachableBlocks(rewriter, module->getRegions());
+
+  // In a design that can execute a `$finish`, a failure no longer stops the
+  // simulation after it; LLHD's LowerProcesses needs to know that for the
+  // checks of combinational procedures. Mark the processes of such a design
+  // (`llhd.design_finishes`, see `ProcedureOpConversion`); LowerProcesses
+  // removes the mark again.
+  bool designFinishes = false;
+  module.walk([&](FinishBIOp op) {
+    if (op.getExitCode() == 0) {
+      designFinishes = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  if (designFinishes)
+    module.walk([&](ProcedureOp op) {
+      op->setAttr("llhd.design_finishes", UnitAttr::get(&context));
+    });
 
   TypeConverter typeConverter;
   populateTypeConversion(typeConverter);

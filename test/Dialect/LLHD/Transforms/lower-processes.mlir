@@ -439,3 +439,38 @@ hw.module @EventCheck(in %a: i1) {
     cf.br ^bb1
   }
 }
+
+// In a design that can execute a `$finish` (`llhd.design_finishes`, from
+// ImportVerilog), a failure no longer stops the simulation after it, so a check
+// that prints keeps the old lowering; a check that only stops is still split.
+// The mark is removed.
+// CHECK-LABEL: @CombCheckAfterFinish(
+hw.module @CombCheckAfterFinish(in %a: i1) {
+  // CHECK: llhd.combinational {
+  // CHECK: sim.proc.print
+  // CHECK: llhd.process attributes {llhd.comb_check} {
+  // CHECK-NEXT: cf.br
+  // CHECK-NOT: llhd.design_finishes
+  llhd.process attributes {llhd.design_finishes} {
+    cf.br ^bb1
+  ^bb1:
+    cf.cond_br %a, ^bb2, ^bb3
+  ^bb2:
+    %0 = sim.fmt.literal "bad\0A"
+    sim.proc.print %0
+    sim.pause quiet
+    cf.br ^bb3
+  ^bb3:
+    llhd.wait (%a : i1), ^bb1
+  }
+  llhd.process attributes {llhd.design_finishes} {
+    cf.br ^bb1
+  ^bb1:
+    cf.cond_br %a, ^bb2, ^bb3
+  ^bb2:
+    sim.pause quiet
+    cf.br ^bb3
+  ^bb3:
+    llhd.wait (%a : i1), ^bb1
+  }
+}

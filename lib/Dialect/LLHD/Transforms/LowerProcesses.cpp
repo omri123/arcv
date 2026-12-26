@@ -348,7 +348,14 @@ static bool isFailureStop(Operation *op) {
 /// in which its condition first holds, and then ends the simulation. A print
 /// that is followed by a failure stop on every path qualifies; any other print
 /// or a `$finish` does not.
-static bool hasOnlyStoppingObservers(ProcessOp process) {
+///
+/// After a `$finish`, a failure no longer stops the simulation (Verilator's
+/// `$stop` returns once the simulation has finished), so a check that prints
+/// would print as often as the scheduler runs the procedure. In a design that
+/// contains a `$finish` (`designFinishes`, from the `llhd.design_finishes`
+/// mark of ImportVerilog), only checks that stop without printing (`$stop`)
+/// qualify.
+static bool hasOnlyStoppingObservers(ProcessOp process, bool designFinishes) {
   bool any = false;
   auto result = process.getBody().walk([&](Operation *op) {
     if (!isObserver(op))
@@ -356,6 +363,8 @@ static bool hasOnlyStoppingObservers(ProcessOp process) {
     any = true;
     if (isa<sim::TerminateOp>(op) && !isFailureStop(op))
       return WalkResult::interrupt();
+    if (designFinishes && !isFailureStop(op))
+      return WalkResult::interrupt(); // a print or a reporting assertion
     if (!isa<sim::PrintFormattedProcOp>(op))
       return WalkResult::advance();
     // Follow the straight-line code after the print to a failure stop.
@@ -434,6 +443,10 @@ static bool runsBeforeWait(ProcessOp process) {
 void LowerProcessesPass::runOnOperation() {
   SmallVector<ProcessOp> processOps(getOperation().getOps<ProcessOp>());
   for (auto processOp : processOps) {
+    // ImportVerilog marks the processes of a design that can execute a
+    // `$finish` (`llhd.design_finishes`); the mark is consumed here.
+    bool finishes = processOp->hasAttr("llhd.design_finishes");
+    processOp->removeAttr("llhd.design_finishes");
     // A combinational process that also checks a condition and stops the
     // simulation, such as `always_comb begin y = a + b; if (y == 0) $stop;
     // end` or `always_comb assert (a != b);`, is split in two: a copy without
@@ -442,7 +455,7 @@ void LowerProcessesPass::runOnOperation() {
     // and stays a process that runs whenever one of the values it waits for
     // changes. If the copy is not combinational, the process is left as it
     // was.
-    if (hasOnlyStoppingObservers(processOp)) {
+    if (hasOnlyStoppingObservers(processOp, finishes)) {
       if (processOp.getNumResults() != 0) {
         OpBuilder builder(processOp);
         auto copy = cast<ProcessOp>(builder.clone(*processOp));
