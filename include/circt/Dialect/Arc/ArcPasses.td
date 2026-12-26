@@ -548,16 +548,24 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
     (64 bits or fewer) by an `scf.index_switch` on `S`. A condition may be an
     `or` of such compares. The first matching item wins, so a constant seen
     again later in the chain is dropped. Masked or range compares end a chain.
+
+    With `sets`, the operands `S == K1, ..., S == Kn` (n >= `min-cases`) of an
+    `i1` `or` are replaced by one switch on `S` yielding true for those
+    constants and false otherwise.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::scf::SCFDialect"];
   let options = [
     Option<"minCases", "min-cases", "unsigned", "4",
-      "Minimum number of distinct constants for a chain to be converted">
+      "Minimum number of distinct constants for a chain to be converted">,
+    Option<"convertSets", "sets", "bool", "true",
+      "Also turn `or`s of compares of one value with constants into switches">
   ];
   let statistics = [
     Statistic<"numChainsConverted", "chains-converted", "Chains converted">,
     Statistic<"numCasesConverted", "cases-converted", "Switch cases created">,
+    Statistic<"numSetsConverted", "sets-converted",
+              "Set membership tests converted">,
   ];
 }
 

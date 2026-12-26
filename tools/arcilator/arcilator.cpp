@@ -152,6 +152,11 @@ static llvm::cl::opt<unsigned> switchMinCases(
                    "constants into switches (0 disables)"),
     llvm::cl::init(4), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> switchSets(
+    "switch-sets",
+    llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldCacheStableValues(
     "cache-stable-values",
     llvm::cl::desc("Compute logic that depends only on clocked states once "
@@ -463,6 +468,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.shouldInline = shouldInline;
   loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
   loweringOpt.switchMinCases = switchMinCases;
+  loweringOpt.switchSets = switchSets;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;

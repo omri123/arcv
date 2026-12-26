@@ -1,6 +1,7 @@
 // RUN: arcilator %s --until-after=state-lowering --emit-mlir | FileCheck %s
 // RUN: arcilator %s --until-after=state-lowering --emit-mlir --switch-min-cases=0 | FileCheck %s --check-prefix=OFF
 // RUN: arcilator %s | FileCheck %s --check-prefix=LLVM
+// RUN: arcilator %s --switch-sets=0 | FileCheck %s --check-prefix=LLVM
 
 // A priority chain on one selector becomes a switch, which reaches LLVM as a
 // `switch` instruction.

@@ -106,6 +106,11 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Turn mux chains on one value with at least this many "
                      "constants into switches (0 disables)"),
       llvm::cl::init(4)};
+  Option<bool> switchSets{
+      *this, "switch-sets",
+      llvm::cl::desc(
+          "Also turn `or`s of compares with constants into switches"),
+      llvm::cl::init(true)};
   Option<unsigned> inlineMaxUsers{
       *this, "inline-max-users",
       llvm::cl::desc("Inline arcs with at most this many users if they have "
