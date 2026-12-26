@@ -1176,14 +1176,20 @@ struct StmtVisitor {
     if (!cond)
       return failure();
 
-    // Handle assertion statements that don't have an action block. The
-    // statement of a `cover` is handled the same way: Verilator 5.054 (the
-    // reference) runs it only with `--coverage`, which the reference build does
-    // not use, so `cover (c) stmt;` does not run `stmt`.
+    // The statement of a `cover`: Verilator 5.054 (the reference) runs it only
+    // with `--coverage`, which the reference build does not use, so
+    // `cover (c) stmt;` does not run `stmt`. Nothing is emitted for it (the
+    // condition is still evaluated, as before): a `moore.cover` would not be
+    // lowered everywhere the former `if` was (final procedures, functions,
+    // clocked processes that Deseq splits).
     bool noAction =
         stmt.ifTrue && stmt.ifTrue->as_if<slang::ast::EmptyStatement>();
-    if (noAction ||
-        stmt.assertionKind == slang::ast::AssertionKind::CoverProperty) {
+    if (!noAction &&
+        stmt.assertionKind == slang::ast::AssertionKind::CoverProperty)
+      return success();
+
+    // Handle assertion statements that don't have an action block.
+    if (noAction) {
       auto defer = moore::DeferAssert::Immediate;
       if (stmt.isFinal)
         defer = moore::DeferAssert::Final;

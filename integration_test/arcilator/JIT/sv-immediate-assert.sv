@@ -80,3 +80,36 @@ endmodule
 
 // COVER-NOT: not printed
 // COVER:     after cover
+
+// RUN: circt-verilog %s --top=coverfinal | arcilator --run --jit-entry=coverfinal_main | FileCheck --check-prefix=CFINAL --match-full-lines %s
+// RUN: circt-verilog %s --top=coverclocked | arcilator --run --jit-entry=coverclocked_main | FileCheck --check-prefix=CCLOCKED --match-full-lines %s
+// RUN: circt-verilog %s --top=coverfunc | arcilator --run --jit-entry=coverfunc_main | FileCheck --check-prefix=CFUNC --match-full-lines %s
+// A cover statement in a final procedure, in a clocked process that reads its
+// own state, and in a function that is not inlined compiles and does not run.
+module coverfinal;
+  int v = 2;
+  initial #1 v = 3;
+  final begin cover (v == 3) $display("not printed"); $display("final v=%0d", v); end
+endmodule
+// CFINAL-NOT: not printed
+// CFINAL: final v=3
+
+module coverclocked;
+  bit clk = 0;
+  int c = 0;
+  initial repeat (3) begin #5 clk = 1; #5 clk = 0; end
+  always @(posedge clk) begin c <= c + 1; cover (c == 1) $display("not printed"); end
+  final $display("final c=%0d", c);
+endmodule
+// CCLOCKED-NOT: not printed
+// CCLOCKED: final c=3
+
+module coverfunc;
+  function automatic int r(int n);
+    cover (n == 1) $display("not printed");
+    return n == 0 ? 0 : r(n - 1) + 1;
+  endfunction
+  initial $display("r=%0d", r(3));
+endmodule
+// CFUNC-NOT: not printed
+// CFUNC: r=3
