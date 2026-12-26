@@ -28,9 +28,10 @@ module StaticTrigger;
     y = a + b;
     $display("y=%0d", y);
   end
-  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  // `clk` is written by an `always` with delays only (below): a simple clock.
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
   always @(posedge clk) if (en) $display("tick");
-  // CHECK: moore.procedure always_ff attributes {seq.static_trigger}
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger}
   always_ff @(posedge clk) b <= a;
   // CHECK: moore.procedure always attributes {seq.static_trigger}
   always @(e) $display("e");
@@ -56,7 +57,7 @@ module StaticTrigger;
   // Edge events on a select or an expression.
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
   always @(posedge a[1]) $display("p");
-  // CHECK: moore.procedure always attributes {seq.static_trigger}
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
   always @(posedge (clk & en)) $display("q");
 
   // CHECK: moore.procedure always attributes {seq.static_trigger}

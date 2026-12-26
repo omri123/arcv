@@ -560,8 +560,13 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
     return it->second;
   auto info = getChainClockInfo(clock);
   if (!info.simple && info.mayStartNonzero) {
+    // Logic of constants only (a constant clock or reset, say a port tied to
+    // a variable that is never written) is decided by its own consumers: the
+    // clock itself stands for its source.
     SmallVector<Value, 2> sources;
     if (collectLogicSources(clock, sources)) {
+      if (sources.empty())
+        sources.push_back(clock);
       info.simple = true;
       info.logicSources = std::move(sources);
     }

@@ -341,9 +341,10 @@ struct SimpleClockChecker {
 
   /// A net (or input port) driven by logic is inlined into the event by
   /// Verilator only if the event is its only reader: several events of the
-  /// same edge kind count as one; a second edge kind, another net, a port
-  /// connection or a procedure reading it make Verilator keep the net as a
-  /// variable of its own, which starts at zero before the nets settle.
+  /// same edge kind count as one; a second edge kind, another net or a port
+  /// connection reading it make Verilator keep the net as a variable of its
+  /// own, which starts at zero before the nets settle. A read in the body of
+  /// a procedure whose event reads the net does not count.
   bool hasSingleReader(const slang::ast::ValueSymbol &symbol) {
     auto it = readers.find(&symbol);
     if (it == readers.end())
@@ -470,6 +471,12 @@ struct SimpleClockChecker {
         continue;
       if (proc->procedureKind != ProceduralBlockKind::Always)
         return false;
+      // An `always` block whose only timing controls are delays
+      // (`always #5 clk = ~clk;`) is a testbench process like an `initial`
+      // loop: the variable's static value is its initializer, and its writes
+      // are events at their times.
+      if (hasOnlyDelays(proc->getBody()))
+        continue;
       // An `always` block that waits for edges only is sequential.
       auto *timed = proc->getBody().as_if<slang::ast::TimedStatement>();
       if (!timed)
@@ -487,6 +494,24 @@ struct SimpleClockChecker {
       }
     }
     return true;
+  }
+
+  /// Whether a statement has timing controls and all of them are delays (no
+  /// event controls, no `wait`).
+  static bool hasOnlyDelays(const slang::ast::Statement &stmt) {
+    bool delays = false, other = false;
+    stmt.visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::TimedStatement &timed) {
+          if (timed.timing.as_if<slang::ast::DelayControl>())
+            delays = true;
+          else
+            other = true;
+          visitor.visitDefault(timed);
+        },
+        [&](auto &, const slang::ast::WaitStatement &) { other = true; },
+        [&](auto &, const slang::ast::WaitForkStatement &) { other = true; },
+        [&](auto &, const slang::ast::WaitOrderStatement &) { other = true; }));
+    return delays && !other;
   }
 
   /// A net with a single continuous driver and no delay: its driver.
@@ -790,6 +815,7 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
     // and every other reference (a net or port driver, a procedure, ...).
     DenseSet<const slang::ast::Expression *> inEvents;
     DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
+    SmallPtrSet<const slang::ast::ValueSymbol *, 4> procedureEventValues;
     auto edgeBit = [](slang::ast::EdgeKind edge) -> unsigned {
       switch (edge) {
       case slang::ast::EdgeKind::None:
@@ -813,6 +839,32 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
               }));
           visitor.visitDefault(ctrl);
         },
+        [&](auto &visitor, const slang::ast::ProceduralBlockSymbol &proc) {
+          // A procedure that reads a net in its body as well as in its event
+          // (an asynchronous reset tested by the `if` in the body) does not
+          // make Verilator keep the net as a variable; a read in another
+          // procedure (a `$display`, an assertion) does.
+          SmallPtrSet<const slang::ast::ValueSymbol *, 4> eventValues;
+          auto addEvent = [&](const slang::ast::TimingControl &ctrl) {
+            if (auto *signal = ctrl.as_if<slang::ast::SignalEventControl>())
+              signal->expr.visit(slang::ast::makeVisitor(
+                  [&](auto &, const slang::ast::NamedValueExpression &named) {
+                    eventValues.insert(&named.symbol);
+                  }));
+          };
+          if (auto *timed =
+                  proc.getBody().as_if<slang::ast::TimedStatement>()) {
+            if (auto *list =
+                    timed->timing.as_if<slang::ast::EventListControl>())
+              for (auto *event : list->events)
+                addEvent(*event);
+            else
+              addEvent(timed->timing);
+          }
+          auto saved = std::exchange(procedureEventValues, eventValues);
+          visitor.visitDefault(proc);
+          procedureEventValues = std::move(saved);
+        },
         [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
           // ImportVerilog converts the canonical body of an instance, whose
           // symbols the events refer to.
@@ -830,22 +882,39 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
           visitor.visitDefault(assign);
         },
         [&](auto &visitor, const slang::ast::NamedValueExpression &named) {
-          if (!inEvents.contains(&named))
+          if (!inEvents.contains(&named) &&
+              !procedureEventValues.contains(&named.symbol))
             (*netReaders)[&named.symbol].others.insert(&named);
           visitor.visitDefault(named);
         }));
   }
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
-  if (checker.isSimple(expr))
-    return true;
   // A term whose value never changes (`negedge rst_n` with `wire rst_n = x &
   // y` and `bit x = 1, y = 1`) has no edge after time zero. At time zero
   // Verilator either folds it (no event) or keeps a net of it as a variable
   // that starts at zero before the nets settle, which is an event only for a
   // rising or any change to a nonzero value: count it as simple otherwise.
-  checker.visitedNets.clear();
-  auto value = checker.getFixedValue(expr);
+  // This decides for nets and logic of such variables even if they would be
+  // simple logic otherwise; a variable itself (never written, `bit k = 1`) is
+  // a simple clock with its static value.
+  auto *stripped = &expr;
+  while (auto *conv = stripped->as_if<slang::ast::ConversionExpression>())
+    stripped = &conv->operand();
+  auto *named = stripped->as_if<slang::ast::NamedValueExpression>();
+  bool variable =
+      named && named->symbol.kind == slang::ast::SymbolKind::Variable;
+  std::optional<slang::SVInt> value;
+  if (!variable) {
+    value = checker.getFixedValue(expr);
+    checker.visitedNets.clear();
+  }
+  if (!value || value->hasUnknown()) {
+    if (checker.isSimple(expr))
+      return true;
+    checker.visitedNets.clear();
+    value = checker.getFixedValue(expr);
+  }
   if (!value || value->hasUnknown())
     return false;
   if (edge == slang::ast::EdgeKind::NegEdge)

@@ -246,3 +246,39 @@ module MemberPortA(input bit c);
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge c) n <= n + 1;
 endmodule
+
+// A variable written by an `always` block whose only timing controls are
+// delays (a testbench clock) is a simple clock; one written by an `always`
+// block with an event control that is not an edge, or without timing, is not.
+// CHECK-LABEL: moore.module @DelayAlwaysClocks
+module DelayAlwaysClocks;
+  bit c1 = 1, c2, c3;
+  always #5 c1 = ~c1;
+  always begin #3 c2 = 1; #3 c2 = 0; end
+  always @(c1) c3 = ~c3;
+  int a, b, c;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge c1) a <= a + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge c2) b <= b + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge c3) c <= c + 1;
+endmodule
+
+// A net of logic that an event and a procedure body read (an asynchronous
+// reset and the `if` that tests it) is inlined by Verilator: simple. A term
+// that never changes follows the rule for fixed terms even if it is logic of
+// variables: `posedge` of a fixed 1 is not simple.
+// CHECK-LABEL: moore.module @ResetNets
+module ResetNets;
+  bit clk, a = 1, b = 1, x = 1, y = 1;
+  initial #5 clk = 1;
+  always_ff @(posedge clk) begin a <= ~a; b <= b; end
+  wire rst = a & b;
+  wire one = x & y;
+  int q, p;
+  // CHECK: moore.procedure always_ff attributes {seq.simple_clock, seq.static_trigger} {
+  always_ff @(posedge clk or posedge rst) if (rst) q <= 0; else q <= q + 1;
+  // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
+  always_ff @(posedge clk or posedge one) if (one) p <= 0; else p <= p + 1;
+endmodule
