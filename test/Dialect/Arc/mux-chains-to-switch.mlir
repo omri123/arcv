@@ -153,3 +153,103 @@ hw.module @MixedGuards(in %s: i4, in %g: i1, in %h: i1, in %a: i8, in %b: i8, ou
   %m0 = comb.mux %c0, %b, %m1 : i8
   hw.output %m0 : i8
 }
+
+// 64-bit selector: keys are zero-extended, so a key with the top bit set is a
+// negative case value of the 64-bit index; LLVM compares the same bits.
+// Selectors wider than 64 bits are not converted.
+// CHECK-LABEL: hw.module @Wide
+// CHECK: arith.index_castui %s : i64 to index
+// CHECK: case 0 {
+// CHECK: case -1 {
+// CHECK: case -9223372036854775808 {
+// CHECK: case 5 {
+// CHECK: comb.icmp eq %t
+// CHECK-NOT: scf.index_switch
+// CHECK: hw.output
+hw.module @Wide(in %s: i64, in %t: i65, in %a: i8, in %b: i8, out o: i8, out p: i8) {
+  %k0 = hw.constant 0 : i64
+  %km1 = hw.constant -1 : i64
+  %kmin = hw.constant 0x8000000000000000 : i64
+  %k5 = hw.constant 5 : i64
+  %c0 = comb.icmp eq %s, %k0 : i64
+  %c1 = comb.icmp eq %s, %km1 : i64
+  %c2 = comb.icmp eq %s, %kmin : i64
+  %c3 = comb.icmp eq %s, %k5 : i64
+  %m3 = comb.mux %c3, %a, %b : i8
+  %m2 = comb.mux %c2, %b, %m3 : i8
+  %m1 = comb.mux %c1, %a, %m2 : i8
+  %m0 = comb.mux %c0, %b, %m1 : i8
+  %j0 = hw.constant 0 : i65
+  %j1 = hw.constant 1 : i65
+  %j2 = hw.constant 2 : i65
+  %j3 = hw.constant 3 : i65
+  %d0 = comb.icmp eq %t, %j0 : i65
+  %d1 = comb.icmp eq %t, %j1 : i65
+  %d2 = comb.icmp eq %t, %j2 : i65
+  %d3 = comb.icmp eq %t, %j3 : i65
+  %n3 = comb.mux %d3, %a, %b : i8
+  %n2 = comb.mux %d2, %b, %n3 : i8
+  %n1 = comb.mux %d1, %a, %n2 : i8
+  %n0 = comb.mux %d0, %b, %n1 : i8
+  hw.output %m0, %n0 : i8, i8
+}
+
+// Values the chain uses that have other users stay: a compare read by an
+// output, an arm that is also an output. A key repeated inside one `or` and a
+// link that can never be taken (`S == 1 && S != 1`) add no case.
+// CHECK-LABEL: hw.module @OtherUsers
+// CHECK: [[E1:%.+]] = comb.icmp eq %s, %c1_i4
+// CHECK: [[ARM:%.+]] = comb.add %a, %b
+// CHECK: scf.index_switch
+// CHECK-NEXT: case 0 {
+// CHECK-NEXT:   scf.yield %a
+// CHECK: case 1 {
+// CHECK-NEXT:   scf.yield [[ARM]]
+// CHECK: case 2 {
+// CHECK-NEXT:   scf.yield %b
+// CHECK: case 3 {
+// CHECK-NEXT:   scf.yield %a
+// CHECK: default {
+// CHECK-NEXT:   scf.yield %b
+// CHECK-NOT: case
+// CHECK: hw.output {{%.+}}, [[E1]], [[ARM]]
+hw.module @OtherUsers(in %s: i4, in %a: i8, in %b: i8, out o: i8, out p: i1, out q: i8) {
+  %true = hw.constant true
+  %k0 = hw.constant 0 : i4
+  %k1 = hw.constant 1 : i4
+  %k2 = hw.constant 2 : i4
+  %k3 = hw.constant 3 : i4
+  %e0 = comb.icmp eq %s, %k0 : i4
+  %e1 = comb.icmp eq %s, %k1 : i4
+  %n1 = comb.icmp ne %s, %k1 : i4
+  %e2 = comb.icmp eq %s, %k2 : i4
+  %e3 = comb.icmp eq %s, %k3 : i4
+  %arm = comb.add %a, %b : i8
+  %c11 = comb.or %e1, %e1 : i1
+  %never = comb.and %e1, %n1 : i1
+  %m4 = comb.mux %e3, %a, %b : i8
+  %m3 = comb.mux %e2, %b, %m4 : i8
+  %m2 = comb.mux %never, %a, %m3 : i8
+  %m1 = comb.mux %c11, %arm, %m2 : i8
+  %m0 = comb.mux %e0, %a, %m1 : i8
+  hw.output %m0, %e1, %arm : i8, i1, i8
+}
+
+// Muxes of non-integer type are not touched.
+// CHECK-LABEL: hw.module @ArrayMux
+// CHECK-NOT: scf.index_switch
+hw.module @ArrayMux(in %s: i2, in %a: !hw.array<2xi8>, in %b: !hw.array<2xi8>, out o: !hw.array<2xi8>) {
+  %k0 = hw.constant 0 : i2
+  %k1 = hw.constant 1 : i2
+  %k2 = hw.constant 2 : i2
+  %k3 = hw.constant 3 : i2
+  %c0 = comb.icmp eq %s, %k0 : i2
+  %c1 = comb.icmp eq %s, %k1 : i2
+  %c2 = comb.icmp eq %s, %k2 : i2
+  %c3 = comb.icmp eq %s, %k3 : i2
+  %m3 = comb.mux %c3, %a, %b : !hw.array<2xi8>
+  %m2 = comb.mux %c2, %b, %m3 : !hw.array<2xi8>
+  %m1 = comb.mux %c1, %a, %m2 : !hw.array<2xi8>
+  %m0 = comb.mux %c0, %b, %m1 : !hw.array<2xi8>
+  hw.output %m0 : !hw.array<2xi8>
+}
