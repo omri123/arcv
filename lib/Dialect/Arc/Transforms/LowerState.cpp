@@ -3236,12 +3236,12 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   auto ref = op.getSignal();
 
   // A signal that only one state element assigns reads as that state, in
-  // every phase but the initial one (where the signal's own initial value
-  // applies, below). Reading the signal's storage instead would make the
-  // state depend on itself through the signal ("combinational loop").
-  if (phase != Phase::Initial)
-    if (auto stateResult = getAssigningState(op))
-      return lowerValue(stateResult, phase);
+  // every phase: initially it holds the state's initial value (a clock edge
+  // detector on it starts there). Reading the signal's storage instead would
+  // make the state depend on itself through the signal ("combinational
+  // loop").
+  if (auto stateResult = getAssigningState(op))
+    return lowerValue(stateResult, phase);
 
   auto state = lowerValue(ref, phase);
 
