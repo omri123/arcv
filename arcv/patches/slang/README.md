@@ -1,0 +1,24 @@
+# Patches to slang carried by arcv
+
+CIRCT builds slang from source (`FetchContent` in the top-level
+`CMakeLists.txt`, at the commit in `GIT_TAG`). arcv applies the patches in
+this directory to that source, in name order, with `apply-patches.cmake`
+(the `PATCH_COMMAND` of that `FetchContent_Declare`):
+
+- a patch that does not apply stops the configuration with an error;
+- a build with a slang that is not built from source
+  (`CIRCT_SLANG_BUILD_FROM_SOURCE=OFF`) is refused while this directory has
+  patches, since they could not be applied to it;
+- a change to a patch re-runs the patch step (the patches' hash is part of
+  the command line).
+
+Each patch relaxes a rule where slang rejects a construct that Verilator 5.054
+(the reference of the arcv project) accepts, and is kept minimal. Each has a
+lit test under `test/Conversion/ImportVerilog/`. When CIRCT moves `GIT_TAG`,
+re-create every patch against the new slang (`git diff` in the fetched
+source after applying the change by hand), or drop it if slang now allows the
+construct.
+
+| Patch | What it changes | Why Verilator's behaviour is the reference | slang version | Upstream status | Test |
+|---|---|---|---|---|---|
+| `0001-type-name-through-interface-instance.patch` | `Lookup.cpp`: a type declared in an interface may be named through an interface instance (`localparam type t = if0.rq_t;`, `typedef if0.rs_t t;`). Other types named hierarchically are still errors (`TypeHierarchical`). | IEEE 1800-2023 allows type names only through interface ports; Verilator also accepts them through interface instances, and designs written for Verilator use it (12 tests of Verilator's own test suite). | `44dc55f99` (June 2026, v11.0 + 85 commits) | Not proposed; slang `main` of 2026-12-26 still rejects it | `type-through-interface-instance.sv` |

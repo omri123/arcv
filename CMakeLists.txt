@@ -556,6 +556,17 @@ llvm_canonicalize_cmake_booleans(CIRCT_SLANG_BUILD_FROM_SOURCE)
 
 if(CIRCT_SLANG_FRONTEND_ENABLED)
   message(STATUS "slang Verilog frontend is enabled")
+  # arcv: patches to slang, applied to the sources built below. See
+  # arcv/patches/slang/README.md.
+  set(ARCV_SLANG_PATCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/arcv/patches/slang")
+  file(GLOB ARCV_SLANG_PATCHES "${ARCV_SLANG_PATCH_DIR}/*.patch")
+  list(SORT ARCV_SLANG_PATCHES)
+  set(ARCV_SLANG_PATCH_HASH "")
+  foreach(patch IN LISTS ARCV_SLANG_PATCHES)
+    file(SHA256 "${patch}" patch_hash)
+    string(APPEND ARCV_SLANG_PATCH_HASH "${patch_hash}")
+  endforeach()
+  string(SHA256 ARCV_SLANG_PATCH_HASH "${ARCV_SLANG_PATCH_HASH}")
   if(CIRCT_SLANG_BUILD_FROM_SOURCE)
     # Build slang as part of CIRCT (see https://sv-lang.com/building.html)
     message(STATUS "Building slang from source")
@@ -565,6 +576,9 @@ if(CIRCT_SLANG_FRONTEND_ENABLED)
       GIT_REPOSITORY https://github.com/MikePopoloski/slang.git
       GIT_TAG 44dc55f99b9c64971893013e7931e643fbedcf23 # June 19, 2026: v11.0 + ~85 commits
       # GIT_SHALLOW ON # TODO: re-enable once we use a released version again.
+      PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_DIR=${ARCV_SLANG_PATCH_DIR}
+        -DPATCH_HASH=${ARCV_SLANG_PATCH_HASH}
+        -P ${ARCV_SLANG_PATCH_DIR}/apply-patches.cmake
     )
     set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "NEVER")
 
@@ -633,6 +647,12 @@ if(CIRCT_SLANG_FRONTEND_ENABLED)
     set_property(GLOBAL APPEND PROPERTY CIRCT_EXPORTS tomlplusplus_tomlplusplus)
     install(TARGETS slang_slang EXPORT CIRCTTargets)
   else()
+    if(ARCV_SLANG_PATCHES)
+      message(FATAL_ERROR
+        "arcv carries patches to slang (arcv/patches/slang/), which cannot be "
+        "applied to a slang that is not built from source. Configure with "
+        "-DCIRCT_SLANG_BUILD_FROM_SOURCE=ON.")
+    endif()
     find_package(slang 11.0 REQUIRED)
   endif()
 endif()

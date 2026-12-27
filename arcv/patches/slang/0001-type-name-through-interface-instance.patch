@@ -1,0 +1,26 @@
+Allow a type declared in an interface to be named through an interface
+instance (`if0.data_t`), as Verilator does. Applies to slang 44dc55f99.
+
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -568,9 +568,17 @@
+                 return false;
+             }
+             else if (symbol->isType()) {
+-                // Types cannot be referenced hierarchically.
+-                result.addDiag(*context.scope, diag::TypeHierarchical, name.range);
+-                return false;
++                // Types cannot be referenced hierarchically, except (arcv
++                // patch, as Verilator allows) a type declared in an interface,
++                // named through an interface instance (`if0.data_t`).
++                auto parentScope = symbol->getParentScope();
++                auto& parent = parentScope->asSymbol();
++                if (parent.kind != SymbolKind::InstanceBody ||
++                    parent.as<InstanceBodySymbol>().getDefinition().definitionKind !=
++                        DefinitionKind::Interface) {
++                    result.addDiag(*context.scope, diag::TypeHierarchical, name.range);
++                    return false;
++                }
+             }
+         }
+         result.path.emplace_back(*symbol);
