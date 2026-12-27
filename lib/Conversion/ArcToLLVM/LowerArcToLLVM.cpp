@@ -43,6 +43,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinDialect.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "llvm/Support/Debug.h"
@@ -1026,32 +1027,48 @@ struct SimPlusArgsValueOpLowering
     auto *ctx = rewriter.getContext();
     auto ptrType = LLVM::LLVMPointerType::get(ctx);
     auto i32Type = rewriter.getI32Type();
-    auto func = LLVM::lookupOrCreateFn(
+    auto callee = LLVM::lookupOrCreateFn(
         rewriter, moduleOp, runtime::APICallbacks::symNamePlusargsValue,
         {ptrType, ptrType, i32Type}, i32Type);
-    if (failed(func))
+    if (failed(callee))
       return failure();
 
+    // The buffer is a static alloca in the entry block of the enclosing
+    // function: an alloca at the op would grow the stack on every iteration
+    // of a loop around it.
+    auto func = op->getParentOfType<FunctionOpInterface>();
+    if (!func || func.getFunctionBody().empty())
+      return rewriter.notifyMatchFailure(op, "not inside a function");
     unsigned numWords = std::max(1u, (numBits + 63) / 64);
     auto wordsType = LLVM::LLVMArrayType::get(rewriter.getI64Type(), numWords);
-    auto one = LLVM::ConstantOp::create(rewriter, loc, i32Type, 1);
-    Value words =
-        LLVM::AllocaOp::create(rewriter, loc, ptrType, wordsType, one, 8);
+    Value words;
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&func.getFunctionBody().front());
+      auto one = LLVM::ConstantOp::create(rewriter, loc, i32Type, 1);
+      words = LLVM::AllocaOp::create(rewriter, loc, ptrType, wordsType, one,
+                                     kWordsAlignment);
+    }
     LLVM::LifetimeStartOp::create(rewriter, loc, words);
     Value format = stringCache.getOrCreate(rewriter, op.getFormatString());
     auto bitsCst = LLVM::ConstantOp::create(rewriter, loc, i32Type, numBits);
-    auto call = LLVM::CallOp::create(rewriter, loc, func.value(),
+    auto call = LLVM::CallOp::create(rewriter, loc, callee.value(),
                                      ValueRange{format, words, bitsCst});
     auto zero = LLVM::ConstantOp::create(rewriter, loc, i32Type, 0);
     Value found = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ne,
                                        call.getResult(), zero);
+    // The loads state the buffer's alignment (8): without it a load of an
+    // `i128` or wider assumes its ABI alignment (16), more than the buffer
+    // has, and may become an aligned vector load that faults.
     Value value;
     if (resultType.isF64()) {
-      value = LLVM::LoadOp::create(rewriter, loc, resultType, words);
+      value = LLVM::LoadOp::create(rewriter, loc, resultType, words,
+                                   kWordsAlignment);
     } else {
       // Load whole words and truncate: the buffer was written as words.
       auto wideType = rewriter.getIntegerType(numWords * 64);
-      value = LLVM::LoadOp::create(rewriter, loc, wideType, words);
+      value = LLVM::LoadOp::create(rewriter, loc, wideType, words,
+                                   kWordsAlignment);
       if (wideType != resultType)
         value = LLVM::TruncOp::create(rewriter, loc, resultType, value);
     }
@@ -1060,6 +1077,7 @@ struct SimPlusArgsValueOpLowering
     return success();
   }
 
+  static constexpr unsigned kWordsAlignment = 8;
   StringCache &stringCache;
 };
 

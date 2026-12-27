@@ -28,7 +28,8 @@ func.func @plusargsValueWide() -> (i1, i100) {
   // CHECK: [[BITS:%.+]] = llvm.mlir.constant(100 : i32) : i32
   // CHECK: [[CALL:%.+]] = llvm.call @arcRuntimeIR_plusargsValue([[FMT]], [[BUF]], [[BITS]]) : (!llvm.ptr, !llvm.ptr, i32) -> i32
   // CHECK: [[FOUND:%.+]] = llvm.icmp "ne" [[CALL]], {{%.+}} : i32
-  // CHECK: [[WIDE:%.+]] = llvm.load [[BUF]] : !llvm.ptr -> i128
+  // The load states the buffer's alignment, not i128's ABI alignment (16).
+  // CHECK: [[WIDE:%.+]] = llvm.load [[BUF]] <alignment = 8> : !llvm.ptr -> i128
   // CHECK: [[VAL:%.+]] = llvm.trunc [[WIDE]] : i128 to i100
   // CHECK: llvm.intr.lifetime.end [[BUF]] : !llvm.ptr
   %found, %value = sim.plusargs.value "W=%h" : i100
@@ -40,7 +41,7 @@ func.func @plusargsValueNarrow() -> (i1, i64) {
   // CHECK: llvm.alloca {{%.+}} x !llvm.array<1 x i64>
   // CHECK: [[BITS:%.+]] = llvm.mlir.constant(64 : i32) : i32
   // CHECK: llvm.call @arcRuntimeIR_plusargsValue({{%.+}}, {{%.+}}, [[BITS]])
-  // CHECK: llvm.load {{%.+}} : !llvm.ptr -> i64
+  // CHECK: llvm.load {{%.+}} <alignment = 8> : !llvm.ptr -> i64
   // CHECK-NOT: llvm.trunc
   // CHECK: llvm.intr.lifetime.end
   %found, %value = sim.plusargs.value "D=%d" : i64
@@ -52,7 +53,27 @@ func.func @plusargsValueNarrow() -> (i1, i64) {
 func.func @plusargsValueReal() -> (i1, f64) {
   // CHECK: llvm.alloca {{%.+}} x !llvm.array<1 x i64>
   // CHECK: llvm.call @arcRuntimeIR_plusargsValue
-  // CHECK: llvm.load {{%.+}} : !llvm.ptr -> f64
+  // CHECK: llvm.load {{%.+}} <alignment = 8> : !llvm.ptr -> f64
   %found, %value = sim.plusargs.value "R=%f" : f64
   return %found, %value : i1, f64
+}
+
+// The buffer is a static alloca in the entry block, also when the op is in a
+// loop: an alloca in the loop body would grow the stack on every iteration.
+// CHECK-LABEL: llvm.func @plusargsValueInLoop
+func.func @plusargsValueInLoop(%again: i1) -> i64 {
+  // CHECK-NEXT: [[ONE:%.+]] = llvm.mlir.constant(1 : i32) : i32
+  // CHECK-NEXT: [[BUF:%.+]] = llvm.alloca [[ONE]] x !llvm.array<1 x i64>
+  // CHECK-NEXT: llvm.br ^[[LOOP:bb[0-9]+]]
+  // CHECK: ^[[LOOP]]:
+  // CHECK-NOT: llvm.alloca
+  // CHECK: llvm.intr.lifetime.start [[BUF]]
+  // CHECK: llvm.call @arcRuntimeIR_plusargsValue({{%.+}}, [[BUF]], {{%.+}})
+  // CHECK: llvm.intr.lifetime.end [[BUF]]
+  cf.br ^loop
+^loop:
+  %found, %value = sim.plusargs.value "D=%d" : i64
+  cf.cond_br %again, ^loop, ^exit
+^exit:
+  return %value : i64
 }
