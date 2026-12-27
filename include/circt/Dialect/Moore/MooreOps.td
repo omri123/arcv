@@ -2860,6 +2860,39 @@ def FormatRealOp : MooreOp<"fmt.real", [Pure]> {
   }];
 }
 
+def FormatTimeOp : MooreOp<"fmt.time", [Pure]> {
+  let summary = "Format a time value according to the current `$timeformat`";
+  let description = [{
+    Format a time value with the `%t` specifier. The value is a time in the
+    time unit of the calling scope, `10^timeUnit` seconds: an integer
+    (`$time`, any integer expression; truncated or zero-extended to 64 bits)
+    or a real (`$realtime`).
+
+    How it is printed depends on the `$timeformat` state in force when the
+    fragment is printed, which is run-time state (see `moore.time_format`).
+    Before any `$timeformat` call the units are `10^defaultUnits` seconds
+    (the finest time precision of the design), with no fractional digits, no
+    suffix and a minimum width of 20. An explicit field `width` (`%15t`,
+    `%0t`) replaces the minimum width of the state.
+
+    See IEEE 1800-2017 § 20.4.3 "$timeformat" and § 21.2.1.3.
+  }];
+  let arguments = (ins
+    AnyTypeOf<[TwoValuedI64, RealF64]>:$value,
+    SI32Attr:$timeUnit,
+    SI32Attr:$defaultUnits,
+    IntAlignAttr:$alignment,
+    OptionalAttr<I32Attr>:$width
+  );
+  let results = (outs FormatStringType:$result);
+  let assemblyFormat = [{
+    $value `,` `unit` $timeUnit `,` `default` $defaultUnits `,`
+    `align` $alignment
+    (`width` $width^)?
+    attr-dict `:` type($value)
+  }];
+}
+
 def FormatStringOp : MooreOp<"fmt.string", [Pure]> {
   let summary = "A dynamic string fragment";
   let description = [{

@@ -129,6 +129,120 @@ void arcRuntimeIR_deleteInstance(uint8_t *modelState) {
   arcRuntimeDeleteInstance(arcRuntimeGetStateFromModelState(modelState, 0));
 }
 
+//===----------------------------------------------------------------------===//
+// Time formatting (`%t`, `$timeformat`)
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// The `$timeformat` state. Like Verilator's (one per `VerilatedContext`), it
+/// is global: a call changes every later `%t` of the process.
+struct TimeFormatState {
+  /// Units as a power of ten in seconds; `unitsNone` until a `$timeformat`
+  /// call sets them, which means the descriptor's `defaultUnits`.
+  static constexpr int unitsNone = 1000;
+  int units = unitsNone;
+  int precision = 0;
+  std::string suffix;
+  int width = 20;
+};
+} // namespace
+
+static TimeFormatState &getTimeFormatState() {
+  static TimeFormatState state;
+  return state;
+}
+
+/// 10^n as a double, for n in -18..18 the same constants as Verilator's
+/// `vl_time_multiplier` (beyond that Verilator's result is undefined).
+static double timeMultiplier(int n) {
+  static const double pos[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,
+                               1e7,  1e8,  1e9,  1e10, 1e11, 1e12, 1e13,
+                               1e14, 1e15, 1e16, 1e17, 1e18};
+  static const double neg[] = {1e-0,  1e-1,  1e-2,  1e-3,  1e-4,
+                               1e-5,  1e-6,  1e-7,  1e-8,  1e-9,
+                               1e-10, 1e-11, 1e-12, 1e-13, 1e-14,
+                               1e-15, 1e-16, 1e-17, 1e-18};
+  if (n >= 0 && n <= 18)
+    return pos[n];
+  if (n < 0 && n >= -18)
+    return neg[-n];
+  double v = 1.0;
+  for (int i = 0; i < (n < 0 ? -n : n); ++i)
+    v *= 10.0;
+  return n < 0 ? 1.0 / v : v;
+}
+
+/// 10^n modulo 2^128.
+static unsigned __int128 timePow10(int n) {
+  unsigned __int128 v = 1;
+  for (int i = 0; i < n; ++i)
+    v *= 10;
+  return v;
+}
+
+static std::string toDecimal(unsigned __int128 v) {
+  char buf[48];
+  char *p = buf + sizeof(buf);
+  *--p = '\0';
+  do {
+    *--p = static_cast<char>('0' + static_cast<int>(v % 10));
+    v /= 10;
+  } while (v);
+  return p;
+}
+
+/// Formats a time like Verilator's `_vl_vsformat_time`: the value, a time in
+/// units of 10^timeUnit s, printed in the `$timeformat` units with its number
+/// of fractional digits (integers scaled with truncating integer arithmetic,
+/// reals rounded by printf), then the suffix, padded with spaces.
+static void formatTime(llvm::raw_ostream &os,
+                       const FmtDescriptor::TimeFmt &fmt,
+                       const uint64_t *value) {
+  const auto &state = getTimeFormatState();
+  int units = state.units == TimeFormatState::unitsNone ? fmt.defaultUnits
+                                                         : state.units;
+  int fracDigits = state.precision < 0 ? 0 : state.precision;
+  int shift = -units + fracDigits + fmt.timeUnit;
+  std::string text;
+  if (!fmt.isReal) {
+    unsigned __int128 shifted = *value;
+    if (shift < 0)
+      shifted /= timePow10(-shift);
+    else
+      shifted *= timePow10(shift);
+    unsigned __int128 fracPow10 = timePow10(fracDigits);
+    text = toDecimal(shifted / fracPow10);
+    if (fracDigits) {
+      std::string frac = toDecimal(shifted % fracPow10);
+      text += '.';
+      text.append(fracDigits > static_cast<int>(frac.size())
+                      ? fracDigits - frac.size()
+                      : 0,
+                  '0');
+      text += frac;
+    }
+  } else {
+    double real;
+    std::memcpy(&real, value, sizeof(real));
+    double whole = real * timeMultiplier(shift) / timeMultiplier(fracDigits);
+    int len = std::snprintf(nullptr, 0, "%.*f", fracDigits, whole);
+    if (len > 0) {
+      text.resize(len + 1);
+      std::snprintf(text.data(), len + 1, "%.*f", fracDigits, whole);
+      text.resize(len);
+    }
+  }
+  text += state.suffix;
+  int width = fmt.specifierWidth >= 0 ? fmt.specifierWidth : state.width;
+  size_t padding =
+      width > static_cast<int>(text.size()) ? width - text.size() : 0;
+  if (!fmt.isLeftAligned)
+    os.indent(padding);
+  os << text;
+  if (fmt.isLeftAligned)
+    os.indent(padding);
+}
+
 static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
                            va_list args) {
   while (fmt->action != FmtDescriptor::Action_End) {
@@ -162,6 +276,9 @@ static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
     case FmtDescriptor::Action_HierRoot:
       if (impl::currentHierRoot)
         os << *impl::currentHierRoot;
+      break;
+    case FmtDescriptor::Action_Time:
+      formatTime(os, fmt->timeFmt, va_arg(args, const uint64_t *));
       break;
     case FmtDescriptor::Action_End:
       break;

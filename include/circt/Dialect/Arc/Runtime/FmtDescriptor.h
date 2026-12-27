@@ -106,6 +106,28 @@ struct FmtDescriptor {
     return d;
   }
 
+  /// Creates a time descriptor (`%t`, `sim.fmt.time`).
+  ///
+  /// isReal: Whether the value is a double (else an unsigned 64-bit integer).
+  /// timeUnit: The time unit of the value, as a power of ten in seconds.
+  /// defaultUnits: The units before any `$timeformat`, as a power of ten.
+  /// isLeftAligned: Whether the value is left aligned.
+  /// specifierWidth: The minimum width, or -1 for the `$timeformat` width.
+  ///
+  /// The value will be passed as a variadic argument by *pointer* to 64 bits.
+  static FmtDescriptor createTime(bool isReal, int8_t timeUnit,
+                                  int8_t defaultUnits, bool isLeftAligned,
+                                  int16_t specifierWidth) {
+    FmtDescriptor d;
+    d.action = Action_Time;
+    d.timeFmt.isReal = isReal;
+    d.timeFmt.timeUnit = timeUnit;
+    d.timeFmt.defaultUnits = defaultUnits;
+    d.timeFmt.isLeftAligned = isLeftAligned;
+    d.timeFmt.specifierWidth = specifierWidth;
+    return d;
+  }
+
   /// The action to take for this descriptor.
   ///
   /// We use uint64_t to ensure that the descriptor is always 16 bytes in size
@@ -124,6 +146,8 @@ struct FmtDescriptor {
     /// Prints the root of hierarchical names: the running model instance's
     /// name followed by a dot, or nothing (`sim.fmt.hier_root`).
     Action_HierRoot,
+    /// Prints a time according to the current `$timeformat` (%t).
+    Action_Time,
   };
   Action action;
 
@@ -158,8 +182,23 @@ struct FmtDescriptor {
     char data[8];
   };
 
+  /// Time formatting options.
+  struct TimeFmt {
+    /// The minimum width, or -1 for the width of the `$timeformat` state.
+    int16_t specifierWidth;
+    /// The time unit of the value, as a power of ten in seconds.
+    int8_t timeUnit;
+    /// The units before any `$timeformat` call, as a power of ten in seconds.
+    int8_t defaultUnits;
+    /// Whether the value is a double (else an unsigned 64-bit integer).
+    bool isReal;
+    /// Whether the value is left aligned.
+    bool isLeftAligned;
+  };
+
   union {
     LiteralFmt literal;
+    TimeFmt timeFmt;
     IntFmt intFmt;
     SmallLiteral smallLiteral;
   };

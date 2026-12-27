@@ -514,6 +514,41 @@ def FormatCharOp : SimOp<"fmt.char",
   let assemblyFormat = "$value attr-dict `:` qualified(type($value))";
 }
 
+def FormatTimeOp : SimOp<"fmt.time", [Pure]> {
+  let summary = "Time format specifier (`%t`)";
+  let description = [{
+    Format a time value the way SystemVerilog's `%t` does. `value` is a time
+    in units of `10^timeUnit` seconds: an `i64` (printed as an unsigned
+    integer) or an `f64`.
+
+    The output depends on the `$timeformat` state in force when the fragment
+    is printed (see `sim.time_format`): the value is printed in the state's
+    units with its number of fractional digits, followed by its suffix and
+    padded with spaces to its minimum width. Before any `$timeformat` the
+    units are `10^defaultUnits` seconds, with no fractional digits, no suffix
+    and a minimum width of 20. An integer value is scaled with integer
+    arithmetic (truncating); a real value is rounded to the number of
+    fractional digits. This is what Verilator does.
+
+    An explicit `specifierWidth` replaces the minimum width of the state; 0
+    prints the minimal width (`%0t`). `isLeftAligned` pads on the right.
+  }];
+
+  let arguments = (ins AnyTypeOf<[I64, F64]>:$value,
+    SI32Attr:$timeUnit,
+    SI32Attr:$defaultUnits,
+    DefaultValuedAttr<BoolAttr,"false">:$isLeftAligned,
+    OptionalAttr<I32Attr>:$specifierWidth);
+  let results = (outs FormatStringType:$result);
+
+  let assemblyFormat = [{
+    $value `unit` $timeUnit `default` $defaultUnits
+    (`isLeftAligned` $isLeftAligned^)?
+    (`specifierWidth` $specifierWidth^)?
+    attr-dict `:` qualified(type($value))
+  }];
+}
+
 def FormatCurrentTimeOp : SimOp<"fmt.current_time", [Pure]> {
   let summary = "Simulation time format specifier";
   let description = [{

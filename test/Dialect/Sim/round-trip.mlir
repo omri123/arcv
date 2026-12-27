@@ -116,6 +116,12 @@ hw.module @ProceduralPrintWithGetFile(in %clock: !seq.clock, in %condition: i1, 
   %fn0 = sim.fmt.literal "output_"
   // CHECK: %[[FN1:.*]] = sim.fmt.dec %idx : i32
   %fn1 = sim.fmt.dec %idx : i32
+  // CHECK: sim.fmt.time %{{.+}} unit -9 default -12 : i64
+  %t64 = hw.constant 3 : i64
+  %ft0 = sim.fmt.time %t64 unit -9 default -12 : i64
+  // CHECK: sim.fmt.time %{{.+}} unit -6 default -15 isLeftAligned true specifierWidth 0 : f64
+  %tr = arith.constant 2.5 : f64
+  %ft1 = sim.fmt.time %tr unit -6 default -15 isLeftAligned true specifierWidth 0 : f64
   // CHECK: %[[FN2:.*]] = sim.fmt.literal ".txt"
   %fn2 = sim.fmt.literal ".txt"
   // CHECK: %[[FNAME:.*]] = sim.fmt.concat (%[[FN0]], %[[FN1]], %[[FN2]])

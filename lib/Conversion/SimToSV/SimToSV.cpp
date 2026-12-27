@@ -711,6 +711,18 @@ LogicalResult appendFormatFragmentToSVFormat(Value fragment,
         args.push_back(sv::TimeOp::create(builder, fmt.getLoc()));
         return success();
       })
+      .Case<FormatTimeOp>([&](auto fmt) -> LogicalResult {
+        // The emitted `%t` uses the time unit of the emitted module and the
+        // `$timeformat` state of the simulator that runs it.
+        formatString.push_back('%');
+        if (fmt.getIsLeftAligned())
+          formatString.push_back('-');
+        if (auto width = fmt.getSpecifierWidth())
+          llvm::Twine(*width).toVector(formatString);
+        formatString.push_back('t');
+        args.push_back(fmt.getValue());
+        return success();
+      })
       .Case<FormatHierPathOp>([&](auto hierPath) -> LogicalResult {
         formatString += hierPath.getUseEscapes() ? "%M" : "%m";
         return success();

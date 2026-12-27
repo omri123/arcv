@@ -355,56 +355,59 @@ struct FormatStringParser {
     return success();
   }
 
-  // Format an integer with the %t specifier according to IEEE 1800-2023
-  // § 20.4.3 "$timeformat". We currently don't support user-defined time
-  // formats. Instead, we just convert the time to an integer and print it. This
-  // applies the local timeunit/timescale and seem to be inline with what
-  // Verilator does.
+  // Format a time with the %t specifier (IEEE 1800-2023 § 20.4.3
+  // "$timeformat"). How the time is printed depends on the `$timeformat` state
+  // at run time, so this only records the value, the time unit of the calling
+  // scope and the units the state starts with: the finest time precision of
+  // the design, as in Verilator.
   LogicalResult emitTime(const slang::ast::Expression &arg,
                          const FormatOptions &options) {
-    // The time argument is a time in the current unit. Print it in the
-    // finest time precision of the design (Verilator's default
-    // `$timeformat` unit), rounded for a real time.
-    auto i64 = moore::IntType::getInt(context.getContext(), 64);
-    uint64_t unit = timeScaleValueInFemtoseconds(context.timeScale.base);
-    uint64_t precision = context.getGlobalTimePrecision();
-    uint64_t factor = unit >= precision ? unit / precision : 1;
+    auto *ctx = context.getContext();
+    auto i64 = moore::IntType::getInt(ctx, 64);
     Value value;
     if (arg.type->isFloating()) {
-      auto real = context.convertRvalueExpression(
-          arg, moore::RealType::get(context.getContext(), moore::RealWidth::f64));
-      if (!real)
-        return failure();
-      if (factor != 1)
-        real = moore::MulRealOp::create(
-            builder, loc, real,
-            moore::ConstantRealOp::create(
-                builder, loc, real.getType(),
-                builder.getF64FloatAttr(double(factor))));
-      value = moore::RealToIntOp::create(builder, loc, i64, real);
+      value = context.convertRvalueExpression(
+          arg, moore::RealType::get(ctx, moore::RealWidth::f64));
+    } else if (arg.type->isIntegral() && arg.type->isSigned() &&
+               arg.type->getBitWidth() < 64) {
+      // Like Verilator, a narrower signed value is not sign-extended: `%t`
+      // of an `int` -1 prints 4294967295 time units.
+      auto width = arg.type->getBitWidth();
+      value = context.convertRvalueExpression(
+          arg, moore::IntType::getInt(ctx, width));
+      if (value)
+        value = context.materializeConversion(i64, value, /*isSigned=*/false,
+                                              loc);
     } else {
       value = context.convertRvalueExpression(arg, i64);
-      if (!value)
-        return failure();
-      if (factor != 1)
-        value = moore::MulOp::create(
-            builder, loc, value,
-            moore::ConstantOp::create(builder, loc, i64, factor));
     }
+    if (!value)
+      return failure();
 
-    // Create an integer formatting fragment. `%0t` (slang reports the `0` as
-    // zero padding without a width) asks for the minimum width, like `%0d`.
-    uint32_t width = 20; // default $timeformat field width
+    // `%0t` (slang reports the `0` as zero padding without a width) asks for
+    // the minimum width, like `%0d`. Padding is always with spaces.
+    IntegerAttr widthAttr;
     if (options.width)
-      width = *options.width;
+      widthAttr = builder.getI32IntegerAttr(*options.width);
     else if (options.zeroPad)
-      width = 0;
+      widthAttr = builder.getI32IntegerAttr(0);
     auto alignment = options.leftJustify ? IntAlign::Left : IntAlign::Right;
-    auto padding = options.zeroPad ? IntPadding::Zero : IntPadding::Space;
-    fragments.push_back(moore::FormatIntOp::create(
-        builder, loc, value, IntFormat::Decimal, alignment, padding,
-        builder.getI32IntegerAttr(width)));
+    fragments.push_back(moore::FormatTimeOp::create(
+        builder, loc, value,
+        timeExponent(timeScaleValueInFemtoseconds(context.timeScale.base)),
+        timeExponent(context.getGlobalTimePrecision()), alignment, widthAttr));
     return success();
+  }
+
+  /// The power of ten, in seconds, of a time given in femtoseconds (a time
+  /// unit or precision: 1, 10 or 100 times a power of 1000 fs).
+  static int32_t timeExponent(uint64_t femtoseconds) {
+    int32_t exp = -15;
+    while (femtoseconds >= 10) {
+      femtoseconds /= 10;
+      ++exp;
+    }
+    return exp;
   }
 
   LogicalResult emitString(const slang::ast::Expression &arg,

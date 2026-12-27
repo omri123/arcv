@@ -3849,7 +3849,8 @@ endfunction
 
 // CHECK-LABEL: func.func private @TimeFormat(
 function void TimeFormat(time x);
-  // The time in the unit (rounded), printed in the finest precision of the
+  // The time in the unit (rounded); how it is printed is decided at run time
+  // by the `$timeformat` state, which starts in the finest precision of the
   // design.
   // CHECK: [[TMP1:%.+]] = moore.time_to_logic
   // CHECK: [[HALF:%.+]] = moore.constant
@@ -3857,19 +3858,25 @@ function void TimeFormat(time x);
   // CHECK: [[TMP2:%.+]] = moore.constant
   // CHECK: [[TMP3:%.+]] = moore.divu [[ADD]], [[TMP2]]
   // CHECK: [[TMP4:%.+]] = moore.logic_to_int [[TMP3]]
-  // CHECK: [[TMP5:%.+]] = moore.mul [[TMP4]], {{%.+}} : i64
-  // CHECK: moore.fmt.int decimal [[TMP5]], align right, pad space width 20
+  // CHECK: moore.fmt.time [[TMP4]], unit -10, default -15, align right : !moore.i64
   $display("%t", x);
-  // CHECK: moore.fmt.int decimal {{%.+}}, align right, pad space width 42
+  // CHECK: moore.fmt.time {{%.+}}, unit -10, default -15, align right width 42 :
   $display("%42t", x);
-  // CHECK: moore.fmt.int decimal {{%.+}}, align left, pad space width 42
+  // CHECK: moore.fmt.time {{%.+}}, unit -10, default -15, align left width 42 :
   $display("%-42t", x);
   // `%0t` is the minimum width (as Verilator prints it), not zero padding to
   // the `$timeformat` width.
-  // CHECK: moore.fmt.int decimal {{%.+}}, align right, pad zero width 0
+  // CHECK: moore.fmt.time {{%.+}}, unit -10, default -15, align right width 0 :
   $display("%0t", x);
-  // CHECK: moore.fmt.int decimal {{%.+}}, align right, pad zero width 0
+  // CHECK: moore.fmt.time {{%.+}}, unit -10, default -15, align right width 0 :
   $display("%00t", x);
+  // A narrower signed value is zero-extended, a real stays a real.
+  // CHECK: [[I:%.+]] = moore.neg {{%.+}} : i32
+  // CHECK: [[Z:%.+]] = moore.zext [[I]] : i32 -> i64
+  // CHECK: moore.fmt.time [[Z]], unit -10, default -15, align right : !moore.i64
+  $display("%t", -32'sd1);
+  // CHECK: moore.fmt.time {{%.+}}, unit -10, default -15, align right : !moore.f64
+  $display("%t", 2.5);
 endfunction
 
 // CHECK-LABEL: func.func private @StructCreateConversion(

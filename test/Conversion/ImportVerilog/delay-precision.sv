@@ -25,13 +25,13 @@ module DelayPrecision;
     // CHECK: [[R:%.+]] = moore.read %r : ref<f64>
     // CHECK: moore.fmul [[R]], [[PS]] : f64
     #(r);
-    // `$time`: rounded to nanoseconds; `%0t` prints picoseconds.
+    // `$time`: rounded to nanoseconds; `%0t` prints picoseconds (the
+    // default units of `$timeformat` are the finest precision, 1 ps).
     // CHECK: [[T:%.+]] = moore.time_to_logic
     // CHECK: [[TR:%.+]] = moore.add [[T]], {{%.+}} : l64
     // CHECK: [[TN:%.+]] = moore.divu [[TR]], {{%.+}} : l64
     // CHECK: [[TI:%.+]] = moore.logic_to_int [[TN]] : l64
-    // CHECK: [[TP:%.+]] = moore.mul [[TI]], {{%.+}} : i64
-    // CHECK: moore.fmt.int decimal [[TP]]
+    // CHECK: moore.fmt.time [[TI]], unit -9, default -12, align right width 0
     $display("%0t", $time);
   end
 endmodule

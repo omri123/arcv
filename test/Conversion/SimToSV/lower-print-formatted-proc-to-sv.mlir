@@ -270,3 +270,17 @@ hw.module @format_to_string_hier_path_with_arg(in %clk: i1, in %val: i8) {
     sim.proc.print %fmt
   }
 }
+
+// CHECK-LABEL: hw.module @time_format
+hw.module @time_format(in %clk : i1, in %t : i64, in %r : f64) {
+  hw.triggered posedge %clk(%t, %r) : i64, f64 {
+    ^bb0(%t_in : i64, %r_in : f64):
+    %a = sim.fmt.time %t_in unit -9 default -12 : i64
+    %b = sim.fmt.time %r_in unit -9 default -12 isLeftAligned true specifierWidth 8 : f64
+    %c = sim.fmt.time %t_in unit -9 default -12 specifierWidth 0 : i64
+    %sp = sim.fmt.literal " "
+    %msg = sim.fmt.concat (%a, %sp, %b, %sp, %c)
+    // CHECK: sv.write "%t %-8t %0t"(%{{.+}}, %{{.+}}, %{{.+}}) : i64, f64, i64
+    sim.proc.print %msg
+  }
+}

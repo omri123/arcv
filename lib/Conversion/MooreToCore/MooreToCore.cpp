@@ -3270,6 +3270,21 @@ struct FormatRealOpConversion : public OpConversionPattern<FormatRealOp> {
   }
 };
 
+struct FormatTimeOpConversion
+    : public OpConversionPattern<moore::FormatTimeOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(moore::FormatTimeOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::FormatTimeOp>(
+        op, adaptor.getValue(), adaptor.getTimeUnitAttr(),
+        adaptor.getDefaultUnitsAttr(),
+        rewriter.getBoolAttr(adaptor.getAlignment() == IntAlign::Left),
+        adaptor.getWidthAttr());
+    return success();
+  }
+};
+
 struct FormatCharOpConversion
     : public OpConversionPattern<moore::FormatCharOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -4701,6 +4716,7 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     FormatHierPathOpConversion,
     FormatIntOpConversion,
     FormatRealOpConversion,
+    FormatTimeOpConversion,
     FormatCharOpConversion,
     DisplayBIOpConversion,
     FDisplayBIOpConversion,

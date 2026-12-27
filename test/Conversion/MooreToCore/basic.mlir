@@ -513,6 +513,13 @@ func.func @FormatStrings(%arg0: !moore.i42, %arg1: !moore.f32, %arg2: !moore.f64
   // CHECK: sim.fmt.flt %arg1 fieldWidth 15 : f32
   moore.fmt.real float %arg1, align right fieldWidth 15 : f32
 
+  // CHECK: sim.fmt.time %arg2 unit -9 default -12 : f64
+  moore.fmt.time %arg2, unit -9, default -12, align right : !moore.f64
+  // CHECK: [[T:%.+]] = hw.constant 7 : i64
+  // CHECK: sim.fmt.time [[T]] unit -6 default -15 isLeftAligned true specifierWidth 12 : i64
+  %t = moore.constant 7 : i64
+  moore.fmt.time %t, unit -6, default -15, align left width 12 : !moore.i64
+
   // CHECK: sim.fmt.string %arg3 specifierWidth 16 : !sim.dstring
   moore.fmt.string %arg3, width 16, alignment right, padding space
   // CHECK: sim.fmt.string %arg3 isLeftAligned true paddingChar 48 specifierWidth 8 : !sim.dstring

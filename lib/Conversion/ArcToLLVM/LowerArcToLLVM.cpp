@@ -902,6 +902,23 @@ foldFormatString(ConversionPatternRewriter &rewriter, Value fstringValue,
             Value value = cache.getOrCreate(rewriter, op.getLiteral());
             return FormatInfo{{d}, {value}};
           })
+      .Case<sim::FormatTimeOp>([&](sim::FormatTimeOp op)
+                                   -> FailureOr<FormatInfo> {
+        // The runtime formats the time according to the `$timeformat` state;
+        // the value goes by pointer to 64 bits (a double as its bits).
+        Value value = op.getValue();
+        bool isReal = isa<FloatType>(value.getType());
+        if (isReal)
+          value = LLVM::BitcastOp::create(rewriter, op.getLoc(),
+                                          rewriter.getI64Type(), value);
+        int32_t width = op.getSpecifierWidth().value_or(-1);
+        if (width > INT16_MAX)
+          return op.emitError("time field width ") << width << " is too large";
+        FmtDescriptor d = FmtDescriptor::createTime(
+            isReal, op.getTimeUnit(), op.getDefaultUnits(),
+            op.getIsLeftAligned(), width);
+        return FormatInfo{{d}, {reg2mem(rewriter, op.getLoc(), value)}};
+      })
       .Case<sim::FormatHierRootOp>(
           [&](sim::FormatHierRootOp op) -> FailureOr<FormatInfo> {
             return FormatInfo{{FmtDescriptor::createHierRoot()}, {}};
@@ -2033,7 +2050,8 @@ void LowerArcToLLVMPass::runOnOperation() {
   // They are all marked Pure so are removed after the conversion.
   target.addLegalOp<sim::FormatLiteralOp, sim::FormatDecOp, sim::FormatHexOp,
                     sim::FormatBinOp, sim::FormatOctOp, sim::FormatCharOp,
-                    sim::FormatStringConcatOp, sim::FormatHierRootOp>();
+                    sim::FormatStringConcatOp, sim::FormatHierRootOp,
+                    sim::FormatTimeOp>();
 
   // Setup the arc dialect type conversion.
   LLVMTypeConverter converter(&getContext());
