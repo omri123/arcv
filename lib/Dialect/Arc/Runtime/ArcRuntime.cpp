@@ -34,7 +34,12 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdlib>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
+#include <string>
+#include <vector>
 
 using namespace circt::arc::runtime;
 
@@ -200,6 +205,146 @@ uint64_t *arcRuntimeIR_swapTraceBuffer(const uint8_t *modelState) {
   return getModelInstance(statePtr)->swapTraceBuffer();
 }
 
+//===----------------------------------------------------------------------===//
+// Plusargs
+//===----------------------------------------------------------------------===//
+
+static std::vector<std::string> &getPlusArgs() {
+  static std::vector<std::string> plusArgs;
+  return plusArgs;
+}
+
+void arcRuntimeSetCommandArgs(int argc, const char *const *argv) {
+  auto &plusArgs = getPlusArgs();
+  plusArgs.clear();
+  for (int i = 0; i < argc; ++i)
+    if (argv[i] && argv[i][0] == '+')
+      plusArgs.emplace_back(argv[i] + 1);
+}
+
+/// The text after `+<prefix>` of the first plusarg that starts with `prefix`.
+static const char *matchPlusArg(const std::string &prefix) {
+  for (const auto &arg : getPlusArgs())
+    if (arg.compare(0, prefix.size(), prefix) == 0)
+      return arg.c_str() + prefix.size();
+  return nullptr;
+}
+
+uint32_t arcRuntimeIR_plusargsTest(const char *prefix) {
+  return matchPlusArg(prefix) ? 1 : 0;
+}
+
+static void setBits(uint64_t *words, uint32_t numBits, uint32_t lsb,
+                    uint32_t count, uint32_t value) {
+  for (; count && lsb < numBits; --count, ++lsb, value >>= 1)
+    if (value & 1)
+      words[lsb / 64] |= uint64_t(1) << (lsb % 64);
+}
+
+uint32_t arcRuntimeIR_plusargsValue(const char *format, uint64_t *words,
+                                    uint32_t numBits) {
+  uint32_t numWords = numBits == 0 ? 1 : (numBits + 63) / 64;
+  std::memset(words, 0, numWords * sizeof(uint64_t));
+
+  // Split the format into the prefix and the conversion character.
+  std::string prefix;
+  char conversion = ' ';
+  bool inPercent = false;
+  for (const char *p = format; *p; ++p) {
+    if (!inPercent && *p == '%') {
+      inPercent = true;
+    } else if (!inPercent) {
+      prefix += *p;
+    } else if (*p == '0') {
+      // `%0d` and the like.
+    } else if (*p == '%') {
+      prefix += '%';
+      inPercent = false;
+    } else {
+      conversion = static_cast<char>(std::tolower(*p));
+      break;
+    }
+  }
+
+  const char *text = matchPlusArg(prefix);
+  if (!text)
+    return 0;
+  auto setDouble = [&](double value) {
+    uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    words[0] = bits;
+  };
+  auto setBased = [&](unsigned bitsPerDigit) {
+    uint32_t lsb = 0;
+    uint32_t i = 0;
+    for (int pos = static_cast<int>(std::strlen(text)) - 1;
+         i < numBits && pos >= 0; --pos, ++i) {
+      char c = static_cast<char>(std::tolower(text[pos]));
+      if (c == 'x' || c == 'z' || c == '?' || c == '0') {
+        lsb += bitsPerDigit;
+      } else if (c >= '1' && c <= '9') {
+        setBits(words, numBits, lsb, bitsPerDigit, c - '0');
+        lsb += bitsPerDigit;
+      } else if (c >= 'a' && c <= 'f') {
+        setBits(words, numBits, lsb, bitsPerDigit, c - 'a' + 10);
+        lsb += bitsPerDigit;
+      }
+    }
+  };
+  switch (conversion) {
+  case 'd': {
+    std::string digits;
+    for (const char *p = text; *p; ++p)
+      if (*p != '_')
+        digits += *p;
+    long long value = 0;
+    std::sscanf(digits.c_str(), "%30lld", &value);
+    words[0] = static_cast<uint64_t>(value);
+    // Like Verilator: the 64-bit value is not sign extended above 64 bits.
+    break;
+  }
+  case 'b':
+    setBased(1);
+    break;
+  case 'o':
+    setBased(3);
+    break;
+  case 'h':
+  case 'x':
+    setBased(4);
+    break;
+  case 's': {
+    // The last character goes into the least significant byte.
+    uint32_t lsb = 0;
+    uint32_t i = 0;
+    for (int pos = static_cast<int>(std::strlen(text)) - 1;
+         i < numBits && pos >= 0; --pos) {
+      setBits(words, numBits, lsb, 8, static_cast<uint8_t>(text[pos]));
+      lsb += 8;
+    }
+    break;
+  }
+  case 'e':
+  case 'f':
+  case 'g': {
+    double value = 0.0;
+    std::sscanf(text, conversion == 'e'   ? "%le"
+                      : conversion == 'f' ? "%lf"
+                                          : "%lg",
+                &value);
+    setDouble(value);
+    break;
+  }
+  default:
+    // Other simulators return 0 for other conversions.
+    return 0;
+  }
+  // Clear the bits above `numBits`.
+  if (numBits % 64 && numBits)
+    words[numWords - 1] &= (uint64_t(1) << (numBits % 64)) - 1;
+  return 1;
+}
+
 #ifdef ARC_RUNTIME_JIT_BIND
 namespace circt::arc::runtime {
 
@@ -213,7 +358,10 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_formatToStream,
                                              &arcRuntimeIR_getStdoutStream,
                                              &arcRuntimeIR_getStderrStream,
-                                             &arcRuntimeIR_swapTraceBuffer};
+                                             &arcRuntimeIR_swapTraceBuffer,
+                                             &arcRuntimeIR_plusargsTest,
+                                             &arcRuntimeIR_plusargsValue,
+                                             &arcRuntimeSetCommandArgs};
 
 const APICallbacks &getArcRuntimeAPICallbacks() { return apiCallbacksGlobal; }
 

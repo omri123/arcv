@@ -110,6 +110,22 @@ ARC_IR_EXPORT void
 arcRuntimeIR_formatToStream(uint8_t *stream,
                             const circt::arc::runtime::FmtDescriptor *fmt, ...);
 
+/// `$test$plusargs`: return 1 if a command line argument starts with `+`
+/// followed by `prefix`, 0 otherwise. See `arcRuntimeSetCommandArgs`.
+ARC_IR_EXPORT uint32_t arcRuntimeIR_plusargsTest(const char *prefix);
+
+/// `$value$plusargs`: find the first command line argument that starts with
+/// `+` and the text of `format` before its `%` conversion, and convert the
+/// rest of the argument according to the conversion (`%d`, `%b`, `%o`, `%h`,
+/// `%x`, `%s`, `%e`, `%f`, `%g`) into `words`, an array of
+/// `ceil(numBits / 64)` (at least one) 64-bit words, least significant first.
+/// Real conversions store the bits of a `double`. Return 1 if an argument
+/// matched and was converted, 0 otherwise; `words` holds zero in that case.
+/// The conversion follows Verilator's `VL_VALUEPLUSARGS_INW`.
+ARC_IR_EXPORT uint32_t arcRuntimeIR_plusargsValue(const char *format,
+                                                  uint64_t *words,
+                                                  uint32_t numBits);
+
 /// Return the standard output stream.
 ARC_IR_EXPORT uint8_t *arcRuntimeIR_getStdoutStream();
 

@@ -318,6 +318,12 @@ static llvm::cl::list<std::string>
             llvm::cl::ZeroOrMore, llvm::cl::CommaSeparated,
             llvm::cl::cat(mainCategory));
 
+static llvm::cl::list<std::string> jitPlusArgs(
+    "jit-plusarg",
+    llvm::cl::desc("Command line argument for `$test$plusargs` and "
+                   "`$value$plusargs` in JIT runs, e.g. `+seed=3` (repeatable)"),
+    llvm::cl::ZeroOrMore, llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> noGenerateDriver(
     "no-generate-driver",
     llvm::cl::desc("Don't emit a simulation driver function for each model"),
@@ -408,6 +414,12 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameSwapTraceBuffer,
                               runtimeCallbacks.fnSwapTraceBuffer);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNamePlusargsTest,
+                              runtimeCallbacks.fnPlusargsTest);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNamePlusargsValue,
+                              runtimeCallbacks.fnPlusargsValue);
     return symbolMap;
   });
 }
@@ -696,8 +708,17 @@ static LogicalResult processBuffer(
       return failure();
     }
 
-    if (!noJitRuntime)
+    if (!noJitRuntime) {
       bindArcRuntimeSymbols(**executionEngine);
+      SmallVector<const char *> plusArgs;
+      for (auto &arg : jitPlusArgs)
+        plusArgs.push_back(arg.c_str());
+      runtime::getArcRuntimeAPICallbacks().fnSetCommandArgs(plusArgs.size(),
+                                                            plusArgs.data());
+    } else if (!jitPlusArgs.empty()) {
+      llvm::errs() << "--jit-plusarg needs the JIT runtime\n";
+      return failure();
+    }
 
     if (!jitObjectFile.empty())
       (*executionEngine)->dumpToObjectFile(jitObjectFile);

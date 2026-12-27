@@ -39,6 +39,11 @@ struct APICallbacks {
   uint8_t *(*fnGetStdoutStream)();
   uint8_t *(*fnGetStderrStream)();
   uint64_t *(*fnSwapTraceBuffer)(const uint8_t *simState);
+  uint32_t (*fnPlusargsTest)(const char *prefix);
+  uint32_t (*fnPlusargsValue)(const char *format, uint64_t *words,
+                              uint32_t numBits);
+  // Not called from the IR; for the JIT host.
+  void (*fnSetCommandArgs)(int argc, const char *const *argv);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -54,6 +59,8 @@ struct APICallbacks {
       "arcRuntimeIR_getStderrStream";
   static constexpr char symNameSwapTraceBuffer[] =
       "arcRuntimeIR_swapTraceBuffer";
+  static constexpr char symNamePlusargsTest[] = "arcRuntimeIR_plusargsTest";
+  static constexpr char symNamePlusargsValue[] = "arcRuntimeIR_plusargsValue";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

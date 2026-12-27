@@ -63,6 +63,12 @@ arcRuntimeAllocateInstance(const struct ArcRuntimeModelInfo *model,
 /// Destroy and deallocate the state of a model instance.
 ARC_RUNTIME_EXPORT void arcRuntimeDeleteInstance(struct ArcState *instance);
 
+/// Set the command line arguments that `$test$plusargs` and `$value$plusargs`
+/// search. Arguments that start with `+` are plusargs; others are ignored. The
+/// runtime copies the strings. Without a call, no plusargs are given.
+ARC_RUNTIME_EXPORT void arcRuntimeSetCommandArgs(int argc,
+                                                 const char *const *argv);
+
 /// Run the model's initial procedures and start tracing.
 ///
 /// Must be called once before the first `arcRuntimeEval`. Further calls have

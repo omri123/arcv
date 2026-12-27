@@ -961,6 +961,108 @@ FailureOr<LLVM::CallOp> emitFmtCall(OpBuilder &builder, Location loc,
   return result;
 }
 
+/// Lowers `sim.plusargs.test` to a call of the runtime's
+/// `arcRuntimeIR_plusargsTest`.
+struct SimPlusArgsTestOpLowering
+    : public OpConversionPattern<sim::PlusArgsTestOp> {
+  SimPlusArgsTestOpLowering(const TypeConverter &typeConverter,
+                            MLIRContext *context, StringCache &stringCache)
+      : OpConversionPattern<sim::PlusArgsTestOp>(typeConverter, context),
+        stringCache(stringCache) {}
+
+  LogicalResult
+  matchAndRewrite(sim::PlusArgsTestOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (!moduleOp)
+      return failure();
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, moduleOp, runtime::APICallbacks::symNamePlusargsTest,
+        {ptrType}, i32Type);
+    if (failed(func))
+      return failure();
+    Value prefix = stringCache.getOrCreate(rewriter, op.getFormatString());
+    auto call = LLVM::CallOp::create(rewriter, loc, func.value(),
+                                     ValueRange{prefix});
+    auto zero = LLVM::ConstantOp::create(rewriter, loc, i32Type, 0);
+    rewriter.replaceOpWithNewOp<LLVM::ICmpOp>(op, LLVM::ICmpPredicate::ne,
+                                              call.getResult(), zero);
+    return success();
+  }
+
+  StringCache &stringCache;
+};
+
+/// Lowers `sim.plusargs.value` to a call of the runtime's
+/// `arcRuntimeIR_plusargsValue`, which writes the value into a stack buffer of
+/// 64-bit words. Integer results of any width and `f64` results (the bits of a
+/// `double`) are supported.
+struct SimPlusArgsValueOpLowering
+    : public OpConversionPattern<sim::PlusArgsValueOp> {
+  SimPlusArgsValueOpLowering(const TypeConverter &typeConverter,
+                             MLIRContext *context, StringCache &stringCache)
+      : OpConversionPattern<sim::PlusArgsValueOp>(typeConverter, context),
+        stringCache(stringCache) {}
+
+  LogicalResult
+  matchAndRewrite(sim::PlusArgsValueOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (!moduleOp)
+      return failure();
+    Type resultType = op.getResult().getType();
+    unsigned numBits;
+    if (auto intType = dyn_cast<IntegerType>(resultType))
+      numBits = intType.getWidth();
+    else if (resultType.isF64())
+      numBits = 64;
+    else
+      return rewriter.notifyMatchFailure(op, "unsupported result type");
+
+    auto loc = op.getLoc();
+    auto *ctx = rewriter.getContext();
+    auto ptrType = LLVM::LLVMPointerType::get(ctx);
+    auto i32Type = rewriter.getI32Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, moduleOp, runtime::APICallbacks::symNamePlusargsValue,
+        {ptrType, ptrType, i32Type}, i32Type);
+    if (failed(func))
+      return failure();
+
+    unsigned numWords = std::max(1u, (numBits + 63) / 64);
+    auto wordsType = LLVM::LLVMArrayType::get(rewriter.getI64Type(), numWords);
+    auto one = LLVM::ConstantOp::create(rewriter, loc, i32Type, 1);
+    Value words =
+        LLVM::AllocaOp::create(rewriter, loc, ptrType, wordsType, one, 8);
+    LLVM::LifetimeStartOp::create(rewriter, loc, words);
+    Value format = stringCache.getOrCreate(rewriter, op.getFormatString());
+    auto bitsCst = LLVM::ConstantOp::create(rewriter, loc, i32Type, numBits);
+    auto call = LLVM::CallOp::create(rewriter, loc, func.value(),
+                                     ValueRange{format, words, bitsCst});
+    auto zero = LLVM::ConstantOp::create(rewriter, loc, i32Type, 0);
+    Value found = LLVM::ICmpOp::create(rewriter, loc, LLVM::ICmpPredicate::ne,
+                                       call.getResult(), zero);
+    Value value;
+    if (resultType.isF64()) {
+      value = LLVM::LoadOp::create(rewriter, loc, resultType, words);
+    } else {
+      // Load whole words and truncate: the buffer was written as words.
+      auto wideType = rewriter.getIntegerType(numWords * 64);
+      value = LLVM::LoadOp::create(rewriter, loc, wideType, words);
+      if (wideType != resultType)
+        value = LLVM::TruncOp::create(rewriter, loc, resultType, value);
+    }
+    LLVM::LifetimeEndOp::create(rewriter, loc, words);
+    rewriter.replaceOp(op, {found, value});
+    return success();
+  }
+
+  StringCache &stringCache;
+};
+
 template <typename SourceOp>
 struct SimStreamOpLowering : public OpConversionPattern<SourceOp> {
   SimStreamOpLowering(const TypeConverter &typeConverter, MLIRContext *context,
@@ -2037,7 +2139,8 @@ void LowerArcToLLVMPass::runOnOperation() {
                                         readOnlyConstants, constantArrays);
 
   StringCache stringCache;
-  patterns.add<SimEmitValueOpLowering, SimPrintFormattedProcOpLowering>(
+  patterns.add<SimEmitValueOpLowering, SimPrintFormattedProcOpLowering,
+               SimPlusArgsTestOpLowering, SimPlusArgsValueOpLowering>(
       converter, &getContext(), stringCache);
   patterns.add<SimStreamOpLowering<sim::StdoutStreamOp>>(
       converter, &getContext(), runtime::APICallbacks::symNameGetStdoutStream);
