@@ -135,7 +135,10 @@ Operation *hw::materializeConstant(OpBuilder &builder, Attribute value,
   auto curModule = dyn_cast<HWModuleOp>(parentOp);
   if (!curModule)
     curModule = parentOp->getParentOfType<HWModuleOp>();
-  if (curModule && isValidParameterExpression(value, curModule))
+  // Only types that `hw.param.value` can produce; a floating-point fold result
+  // (from a `comb.mux` with equal arms, for example) is not materialized.
+  if (curModule && isHWValueType(type) &&
+      isValidParameterExpression(value, curModule))
     return ParamValueOp::create(builder, loc, type, value);
   return nullptr;
 }
