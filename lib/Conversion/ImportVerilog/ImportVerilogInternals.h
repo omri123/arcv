@@ -470,6 +470,7 @@ struct Context {
   /// Check whether evaluating an expression may have side effects, such that
   /// it is observable whether the expression has been evaluated or not.
   bool mayHaveSideEffects(const slang::ast::Expression &expr);
+  bool mayHaveSideEffects(const slang::ast::AssertionExpr &expr);
 
   /// Check whether calling a built-in system subroutine or method is free of
   /// side effects, by an explicit list: anything not listed (printing, random

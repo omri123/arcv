@@ -1177,22 +1177,24 @@ struct StmtVisitor {
     // condition nor an action block is evaluated.
     if (context.options.dropAssertions)
       return success();
+
+    // A `cover`: Verilator 5.054 (the reference) evaluates neither its
+    // condition nor its statement without `--coverage`, which the reference
+    // build does not use. Nothing is emitted for a `cover` with a statement,
+    // or with a condition whose evaluation is observable (a call of a function
+    // that counts, `k++`). A `moore.cover` would not be lowered everywhere the
+    // former `if` was (final procedures, functions, clocked processes that
+    // Deseq splits).
+    bool noAction =
+        stmt.ifTrue && stmt.ifTrue->as_if<slang::ast::EmptyStatement>();
+    if (stmt.assertionKind == slang::ast::AssertionKind::CoverProperty &&
+        (!noAction || context.mayHaveSideEffects(stmt.cond)))
+      return success();
+
     auto cond = context.convertRvalueExpression(stmt.cond);
     cond = context.convertToBool(cond);
     if (!cond)
       return failure();
-
-    // The statement of a `cover`: Verilator 5.054 (the reference) runs it only
-    // with `--coverage`, which the reference build does not use, so
-    // `cover (c) stmt;` does not run `stmt`. Nothing is emitted for it (the
-    // condition is still evaluated, as before): a `moore.cover` would not be
-    // lowered everywhere the former `if` was (final procedures, functions,
-    // clocked processes that Deseq splits).
-    bool noAction =
-        stmt.ifTrue && stmt.ifTrue->as_if<slang::ast::EmptyStatement>();
-    if (!noAction &&
-        stmt.assertionKind == slang::ast::AssertionKind::CoverProperty)
-      return success();
 
     // Handle assertion statements that don't have an action block.
     if (noAction) {
@@ -1270,6 +1272,12 @@ struct StmtVisitor {
   // Handle concurrent assertion statements.
   LogicalResult visit(const slang::ast::ConcurrentAssertionStatement &stmt) {
     if (context.options.dropAssertions)
+      return success();
+    // A `cover property` whose evaluation is observable is not evaluated, as
+    // in Verilator without `--coverage` (see the immediate `cover` above).
+    if ((stmt.assertionKind == slang::ast::AssertionKind::CoverProperty ||
+         stmt.assertionKind == slang::ast::AssertionKind::CoverSequence) &&
+        context.mayHaveSideEffects(stmt.propertySpec))
       return success();
     auto loc = context.convertLocation(stmt.sourceRange);
 

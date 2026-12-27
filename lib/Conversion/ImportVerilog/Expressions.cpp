@@ -655,6 +655,14 @@ bool Context::mayHaveSideEffects(const slang::ast::Expression &expr) {
   return visitor.found;
 }
 
+/// Check whether evaluating the expressions of a property or sequence may have
+/// side effects.
+bool Context::mayHaveSideEffects(const slang::ast::AssertionExpr &expr) {
+  SideEffectVisitor visitor(*this);
+  expr.visit(visitor);
+  return visitor.found;
+}
+
 /// Check whether calling a subroutine may have side effects. This is the case
 /// for tasks, subroutines without a body to inspect, subroutines that pass
 /// values back through their arguments, class methods, and functions whose body
