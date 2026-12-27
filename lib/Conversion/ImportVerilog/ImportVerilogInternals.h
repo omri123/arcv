@@ -792,6 +792,14 @@ struct Context {
   /// non-global variables it captures (directly or transitively).
   CaptureMap functionCaptures;
 
+  /// Static locals of tasks and functions that are stored in the module
+  /// instance, per subroutine (see `isPersistentSubroutineLocal`). They are
+  /// declared in the module and captured by the subroutine.
+  CaptureMap persistentSubroutineLocals;
+  DenseSet<const slang::ast::ValueSymbol *> persistentSubroutineLocalSet;
+  bool isPersistentSubroutineLocal(const slang::ast::VariableSymbol &var,
+                                   const slang::ast::SubroutineSymbol &owner);
+
   /// Collect all hierarchical names used for the per module/instance.
   /// The keys are the slang canonical instance bodies (or the real instance
   /// if slang's getCanonicalBody() returned null).

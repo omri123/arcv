@@ -73,6 +73,29 @@ static bool isGlobalVariable(const ValueSymbol &var) {
   return true;
 }
 
+/// The subroutine whose local `var` is, looking through statement blocks, or
+/// null if `var` is declared elsewhere.
+static const SubroutineSymbol *getOwningSubroutine(const ValueSymbol &var) {
+  for (const Scope *scope = var.getParentScope(); scope;
+       scope = scope->asSymbol().getParentScope()) {
+    auto &symbol = scope->asSymbol();
+    if (auto *subroutine = symbol.as_if<SubroutineSymbol>())
+      return subroutine;
+    if (symbol.kind != SymbolKind::StatementBlock)
+      return nullptr;
+  }
+  return nullptr;
+}
+
+/// The instance body a symbol is declared in, or null.
+static const InstanceBodySymbol *getInstanceBody(const Symbol &symbol) {
+  for (const Scope *scope = symbol.getParentScope(); scope;
+       scope = scope->asSymbol().getParentScope())
+    if (auto *body = scope->asSymbol().as_if<InstanceBodySymbol>())
+      return body;
+  return nullptr;
+}
+
 bool circt::ImportVerilog::isCompileTimeConstant(SymbolKind kind) {
   return kind == SymbolKind::Parameter || kind == SymbolKind::EnumValue ||
          kind == SymbolKind::Genvar || kind == SymbolKind::Specparam;
@@ -100,6 +123,18 @@ struct CaptureWalker
 
   /// Captured variables per function.
   CaptureMap capturedVars;
+
+  /// The instance body whose members are being visited, if any.
+  const InstanceBodySymbol *currentBody = nullptr;
+
+  /// Static locals of each subroutine that are referenced; candidates for
+  /// storage in the module instance (see `addPersistentLocals`).
+  MapVector<const SubroutineSymbol *,
+            SmallSetVector<const VariableSymbol *, 4>>
+      staticLocals;
+
+  /// Subroutines called from outside the instance body they are declared in.
+  mlir::DenseSet<const SubroutineSymbol *> calledFromOutside;
 
   mlir::DenseSet<const InstanceBodySymbol *> visitedInstanceBodies;
 
@@ -159,6 +194,12 @@ struct CaptureWalker
     if (isCompileTimeConstant(var.kind))
       return;
 
+    // Remember the static locals of subroutines (see `addPersistentLocals`).
+    if (auto *local = var.as_if<VariableSymbol>();
+        local && local->lifetime == VariableLifetime::Static)
+      if (auto *owner = getOwningSubroutine(var))
+        staticLocals[owner].insert(local);
+
     // Only capture variables that are non-local and non-global.
     if (isLocalToFunction(var, *currentFunc) || isGlobalVariable(var))
       return;
@@ -190,10 +231,13 @@ struct CaptureWalker
 
   /// Record call graph edges when we see a function call.
   void handle(const CallExpression &expr) {
-    if (currentFunc)
-      if (auto *const *callee =
-              std::get_if<const SubroutineSymbol *>(&expr.subroutine))
+    if (auto *const *callee =
+            std::get_if<const SubroutineSymbol *>(&expr.subroutine)) {
+      if (currentFunc)
         callers[*callee].insert(currentFunc);
+      if (getInstanceBody(**callee) != currentBody)
+        calledFromOutside.insert(*callee);
+    }
     visitDefault(expr);
   }
 
@@ -202,7 +246,29 @@ struct CaptureWalker
   /// other instance, don't process it again.
   void handle(const InstanceBodySymbol &instance) {
     if (visitedInstanceBodies.insert(&instance).second) {
+      llvm::SaveAndRestore guard(currentBody, &instance);
       visitDefault(instance);
+    }
+  }
+
+  /// Capture the static locals that keep their value from one call to the
+  /// next in the subroutine that owns them; they are stored in the module
+  /// instance. Subroutines called from another instance are left alone: the
+  /// call site there could not reach the storage.
+  void addPersistentLocals(
+      llvm::function_ref<bool(const VariableSymbol &,
+                              const SubroutineSymbol &)>
+          isPersistentLocal,
+      CaptureMap &persistentLocals) {
+    for (auto &[owner, locals] : staticLocals) {
+      if (calledFromOutside.contains(owner))
+        continue;
+      for (auto *local : locals) {
+        if (!isPersistentLocal(*local, *owner))
+          continue;
+        persistentLocals[owner].insert(local);
+        capturedVars[owner].insert(local);
+      }
     }
   }
 
@@ -247,9 +313,14 @@ struct CaptureWalker
 } // namespace
 
 CaptureMap ImportVerilog::analyzeFunctionCaptures(
-    const RootSymbol &root, SmallVectorImpl<AmbiguousHierCapture> &ambiguous) {
+    const RootSymbol &root, SmallVectorImpl<AmbiguousHierCapture> &ambiguous,
+    llvm::function_ref<bool(const VariableSymbol &, const SubroutineSymbol &)>
+        isPersistentLocal,
+    CaptureMap *persistentLocals) {
   CaptureWalker walker;
   root.visit(walker);
+  if (isPersistentLocal && persistentLocals)
+    walker.addPersistentLocals(isPersistentLocal, *persistentLocals);
   walker.propagateCaptures();
   ambiguous.assign(walker.ambiguousHierCaptures.begin(),
                    walker.ambiguousHierCaptures.end());

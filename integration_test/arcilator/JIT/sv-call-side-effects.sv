@@ -59,14 +59,11 @@ module top;
     l = 0 && hit(6);
     $display("l = %0d", l);
 
-    // Known difference: the variables of a function are always lowered as
-    // automatic variables, so a static variable does not keep its value from
-    // one call to the next. The calls are no longer folded, but the result is
-    // the same. IEEE 1800-2017 § 6.21 (and Verilator) give `2 4 6` and
-    // `11 12`. Update this when static variables get static storage.
-    // CHECK-NEXT: counter = 2 2 2
+    // A static variable keeps its value from one call to the next
+    // (IEEE 1800-2017 § 6.21; Verilator gives the same).
+    // CHECK-NEXT: counter = 2 4 6
     $display("counter = %0d %0d %0d", counter(2), counter(2), counter(2));
-    // CHECK-NEXT: scnt = 11 11
+    // CHECK-NEXT: scnt = 11 12
     $display("scnt = %0d %0d", scnt(1), scnt(1));
     // CHECK-NEXT: reverse = 80 01
     $display("reverse = %h %h", reverse(8'h01), reverse(8'h80));

@@ -381,6 +381,14 @@ struct StmtVisitor {
     if (auto varOp = declareStaticLocal(var, type))
       return success();
 
+    // A static local of a task or function that keeps its value from one call
+    // to the next is declared in the module, with its initial value, and
+    // reaches the subroutine as a captured variable (see
+    // `Context::isPersistentSubroutineLocal`).
+    if (context.persistentSubroutineLocalSet.contains(&var) &&
+        context.valueSymbols.lookup(&var))
+      return success();
+
     Value initial;
     if (const auto *init = var.getInitializer()) {
       initial = context.convertRvalueExpression(*init, type);

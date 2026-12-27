@@ -1609,11 +1609,54 @@ struct ModulePredeclaration {
     return success();
   }
 
+  /// Declare the static locals of a task or function that are stored in the
+  /// module instance (see `Context::isPersistentSubroutineLocal`), with their
+  /// initial values, which are constant.
+  LogicalResult
+  declarePersistentLocals(const slang::ast::SubroutineSymbol &subroutine,
+                          StringRef blockNamePrefix) {
+    auto it = context.persistentSubroutineLocals.find(&subroutine);
+    if (it == context.persistentSubroutineLocals.end())
+      return success();
+    SmallString<64> prefix = blockNamePrefix;
+    prefix += subroutine.name;
+    prefix += '.';
+    for (auto *valueSym : it->second) {
+      auto &var = valueSym->as<slang::ast::VariableSymbol>();
+      auto loc = context.convertLocation(var.location);
+      auto type = context.convertType(*var.getDeclaredType());
+      if (!type)
+        return failure();
+      Value initial;
+      if (const auto *init = var.getInitializer()) {
+        initial = context.convertRvalueExpression(*init, type);
+        if (!initial)
+          return failure();
+      } else {
+        auto defaults = context.convertDefaultMemberValues(var.getType(), loc);
+        if (failed(defaults))
+          return failure();
+        initial = *defaults;
+      }
+      if (failed(declareVariable(var, loc, prefix)))
+        return failure();
+      if (initial)
+        context.valueSymbols.lookup(&var)
+            .getDefiningOp<moore::VariableOp>()
+            .getInitialMutable()
+            .assign(initial);
+    }
+    return success();
+  }
+
   LogicalResult predeclareStorageMember(const slang::ast::Symbol &member,
                                         StringRef blockNamePrefix) {
     auto loc = context.convertLocation(member.location);
     if (const auto *varNode = member.as_if<slang::ast::VariableSymbol>())
       return declareVariable(*varNode, loc, blockNamePrefix);
+
+    if (const auto *subroutine = member.as_if<slang::ast::SubroutineSymbol>())
+      return declarePersistentLocals(*subroutine, blockNamePrefix);
 
     if (const auto *netNode = member.as_if<slang::ast::NetSymbol>())
       return declareNet(*netNode, loc, blockNamePrefix);
@@ -1775,7 +1818,15 @@ LogicalResult Context::convertCompilation() {
   // Analyze function captures upfront so that function declarations can be
   // created with the correct signature including capture parameters.
   SmallVector<AmbiguousHierCapture> ambiguousHierCaptures;
-  functionCaptures = analyzeFunctionCaptures(root, ambiguousHierCaptures);
+  functionCaptures = analyzeFunctionCaptures(
+      root, ambiguousHierCaptures,
+      [&](const slang::ast::VariableSymbol &var,
+          const slang::ast::SubroutineSymbol &owner) {
+        return isPersistentSubroutineLocal(var, owner);
+      },
+      &persistentSubroutineLocals);
+  for (auto &[owner, locals] : persistentSubroutineLocals)
+    persistentSubroutineLocalSet.insert(locals.begin(), locals.end());
   for (auto &ambiguous : ambiguousHierCaptures) {
     auto d = mlir::emitError(convertLocation(ambiguous.function->location))
              << "hierarchical reference to `" << ambiguous.symbol->name
@@ -5583,6 +5634,46 @@ struct LocalUseFinder
   }
 };
 } // namespace
+
+/// Whether a static local of a task or function keeps its value from one call
+/// to the next and is stored in the module instance, like a variable of the
+/// module, instead of in the subroutine, where it would start from its initial
+/// value on every call. This holds for a local of a subroutine declared in a
+/// module (not a class method, not a DPI import) that has a constant
+/// initializer or none, whose first use reads it and whose value can carry
+/// over from the previous call (`getLocalUses`). The other static locals are
+/// left in the subroutine, as before: storing one that never carries over in
+/// the module would only make several procedures that call the subroutine
+/// write the same variable. A local first written in a branch or in part, or a
+/// loop variable (`integer i; for (i = 0; ...)`), whose first use is a write,
+/// is left too.
+bool Context::isPersistentSubroutineLocal(
+    const slang::ast::VariableSymbol &var,
+    const slang::ast::SubroutineSymbol &owner) {
+  if (var.lifetime != slang::ast::VariableLifetime::Static ||
+      var.flags.has(slang::ast::VariableFlags::CompilerGenerated) ||
+      &var == owner.returnValVar || owner.thisVar ||
+      owner.flags.has(slang::ast::MethodFlags::DPIImport))
+    return false;
+  // The subroutine is declared in a module, possibly in a generate block.
+  const slang::ast::Scope *scope = owner.getParentScope();
+  while (scope && (scope->asSymbol().kind ==
+                       slang::ast::SymbolKind::GenerateBlock ||
+                   scope->asSymbol().kind ==
+                       slang::ast::SymbolKind::GenerateBlockArray))
+    scope = scope->asSymbol().getParentScope();
+  auto *body =
+      scope ? scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>()
+            : nullptr;
+  if (!body ||
+      body->getDefinition().definitionKind != slang::ast::DefinitionKind::Module)
+    return false;
+  if (const auto *init = var.getInitializer())
+    if (evaluateConstant(*init).bad())
+      return false;
+  auto uses = getLocalUses(var, owner.getBody());
+  return uses.readBeforeAnyWrite && uses.carriesOver;
+}
 
 Context::LocalUses
 Context::getLocalUses(const slang::ast::ValueSymbol &var,

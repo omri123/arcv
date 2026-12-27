@@ -29,6 +29,7 @@ namespace ast {
 class RootSymbol;
 class SubroutineSymbol;
 class ValueSymbol;
+class VariableSymbol;
 class InstanceSymbol;
 class HierarchicalReference;
 enum class SymbolKind : int;
@@ -65,9 +66,21 @@ struct AmbiguousHierCapture {
 /// or through called functions) that are neither local nor global, including
 /// hierarchical references to other instances. Captures that cannot be
 /// resolved to a single instance are reported in `ambiguous`.
-CaptureMap
-analyzeFunctionCaptures(const slang::ast::RootSymbol &root,
-                        SmallVectorImpl<AmbiguousHierCapture> &ambiguous);
+///
+/// A static local of a subroutine that keeps its value from one call to the
+/// next is stored outside the subroutine, in the module instance, and captured
+/// like a variable of the module. `isPersistentLocal` decides which static
+/// locals qualify (none if it is null); it is only asked about subroutines
+/// that are never called from outside their own module (through a
+/// hierarchical name). The accepted locals are returned in `persistentLocals`,
+/// per subroutine.
+CaptureMap analyzeFunctionCaptures(
+    const slang::ast::RootSymbol &root,
+    SmallVectorImpl<AmbiguousHierCapture> &ambiguous,
+    llvm::function_ref<bool(const slang::ast::VariableSymbol &,
+                            const slang::ast::SubroutineSymbol &)>
+        isPersistentLocal = {},
+    CaptureMap *persistentLocals = nullptr);
 
 } // namespace ImportVerilog
 } // namespace circt
