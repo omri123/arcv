@@ -952,3 +952,67 @@ LogicalResult ArrayRefAllocOp::verify() {
 
 #define GET_OP_CLASSES
 #include "circt/Dialect/Arc/Arc.cpp.inc"
+
+//===----------------------------------------------------------------------===//
+// Constant bits
+//===----------------------------------------------------------------------===//
+
+/// Append the bits of a constant attribute of a type, in `hw.bitcast` order
+/// (the first element or field in the most significant bits).
+static bool appendConstantBits(Type type, Attribute attr, APInt &bits) {
+  if (auto intType = dyn_cast<IntegerType>(type)) {
+    auto intAttr = dyn_cast<IntegerAttr>(attr);
+    if (!intAttr)
+      return false;
+    unsigned width = intType.getWidth();
+    APInt value = intAttr.getValue().zextOrTrunc(width);
+    bits = bits.zext(bits.getBitWidth() + width);
+    bits <<= width;
+    bits |= value.zext(bits.getBitWidth());
+    return true;
+  }
+  auto array = dyn_cast<ArrayAttr>(attr);
+  if (!array)
+    return false;
+  if (auto arrayType = dyn_cast<hw::ArrayType>(type)) {
+    if (array.size() != arrayType.getNumElements())
+      return false;
+    for (auto element : array)
+      if (!appendConstantBits(arrayType.getElementType(), element, bits))
+        return false;
+    return true;
+  }
+  if (auto structType = dyn_cast<hw::StructType>(type)) {
+    auto fields = structType.getElements();
+    if (array.size() != fields.size())
+      return false;
+    for (auto [field, element] : llvm::zip(fields, array))
+      if (!appendConstantBits(field.type, element, bits))
+        return false;
+    return true;
+  }
+  return false;
+}
+
+std::optional<APInt> circt::arc::getConstantBits(Value value) {
+  auto *op = value.getDefiningOp();
+  if (!op)
+    return std::nullopt;
+  if (auto constant = dyn_cast<hw::ConstantOp>(op))
+    return constant.getValue();
+  if (auto bitcast = dyn_cast<hw::BitcastOp>(op)) {
+    auto bits = getConstantBits(bitcast.getInput());
+    if (!bits)
+      return std::nullopt;
+    return bits;
+  }
+  if (auto aggregate = dyn_cast<hw::AggregateConstantOp>(op)) {
+    APInt bits(0u, uint64_t(0));
+    if (!appendConstantBits(aggregate.getType(), aggregate.getFields(), bits))
+      return std::nullopt;
+    if (hw::getBitWidth(aggregate.getType()) != (int64_t)bits.getBitWidth())
+      return std::nullopt;
+    return bits;
+  }
+  return std::nullopt;
+}

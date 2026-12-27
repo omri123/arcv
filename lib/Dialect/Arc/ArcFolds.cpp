@@ -55,7 +55,8 @@ LogicalResult StateOp::fold(FoldAdaptor adaptor,
           results.push_back(IntegerAttr::get(resTy, 0));
       return success();
     }
-    if (!hasExplicitInitials && isAlways(adaptor.getReset(), true)) {
+    if (!hasExplicitInitials && isAlways(adaptor.getReset(), true) &&
+        !getOperation()->hasAttr("arc.reset_values")) {
       // We assume both the implicit initial value and the
       // implicit (synchronous) reset value to be zero.
       for (auto resTy : getResultTypes())

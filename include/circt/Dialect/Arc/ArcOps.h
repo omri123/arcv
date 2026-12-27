@@ -32,4 +32,12 @@ class HWModuleOp;
 #define GET_OP_CLASSES
 #include "circt/Dialect/Arc/Arc.h.inc"
 
+namespace circt::arc {
+/// The bits of a constant value as `hw.bitcast` lays them out: an
+/// `hw.constant`, an `hw.aggregate_constant` of integers and nested
+/// aggregates, or an `hw.bitcast` of such a constant. Returns `std::nullopt`
+/// for anything else.
+std::optional<llvm::APInt> getConstantBits(mlir::Value value);
+} // namespace circt::arc
+
 #endif // CIRCT_DIALECT_ARC_ARCOPS_H

@@ -101,7 +101,7 @@ struct OpLowering {
   lowerStateful(Value clock, Value enable, Value reset, bool syncReset,
                 ValueRange inputs, ResultRange results,
                 llvm::function_ref<ValueRange(ValueRange)> createMapping,
-                bool asyncReset = false);
+                bool asyncReset = false, ArrayAttr resetValues = {});
   LogicalResult lower(MemoryOp op);
   LogicalResult lower(TapOp op);
   LogicalResult lower(InstanceOp op);
@@ -115,7 +115,7 @@ struct OpLowering {
   LogicalResult lower(sim::ClockedTerminateOp op);
 
   scf::IfOp createIfClockOp(Value clock);
-  void writeZero(Value state, Location loc);
+  void writeResetValue(Value state, Attribute value, Location loc);
   Value lowerClock(Value clock);
   bool startsAtInitialClock(Value clock);
 
@@ -1882,6 +1882,13 @@ LogicalResult OpLowering::lower(StateOp op) {
   bool syncReset =
       op->hasAttr("seq.nonblocking") && !op->hasAttr("arc.async_reset");
   bool asyncReset = op->hasAttr("arc.async_reset_edge");
+  // The constants an asynchronous reset writes (see ConvertToArcs); zero
+  // without the attribute.
+  auto resetValues = op->getAttrOfType<ArrayAttr>("arc.reset_values");
+  if (resetValues && resetValues.size() != op.getNumResults())
+    return op.emitOpError("has ") << resetValues.size()
+                                  << " reset values for " << op.getNumResults()
+                                  << " results";
   return lowerStateful(
       op.getClock(), op.getEnable(), op.getReset(), syncReset, op.getInputs(),
       op.getResults(),
@@ -1890,7 +1897,7 @@ LogicalResult OpLowering::lower(StateOp op) {
                               op.getArc(), inputs)
             .getResults();
       },
-      asyncReset);
+      asyncReset, resetValues);
 }
 
 /// Lower a DPI call to a corresponding storage allocation and write of the
@@ -1938,22 +1945,26 @@ LogicalResult OpLowering::lower(sim::DPICallOp op) {
 /// state's new value to it. This function uses the `Old` phase to get the
 /// values at the state input before the current update, and then uses them to
 /// compute the `New` value.
-/// Write zero to a state's storage (a reset).
-void OpLowering::writeZero(Value state, Location loc) {
+/// Write a reset value (an integer attribute, zero if null) to a state's
+/// storage.
+void OpLowering::writeResetValue(Value state, Attribute value, Location loc) {
   auto type = cast<StateType>(state.getType()).getType();
-  Value value = ConstantOp::create(
-      module.builder, loc, module.builder.getIntegerType(hw::getBitWidth(type)),
-      0);
-  if (value.getType() != type)
-    value = BitcastOp::create(module.builder, loc, type, value);
-  StateWriteOp::create(module.builder, loc, state, value);
+  auto intType = module.builder.getIntegerType(hw::getBitWidth(type));
+  APInt bits(intType.getWidth(), 0);
+  if (auto attr = dyn_cast_or_null<IntegerAttr>(value))
+    bits = attr.getValue();
+  Value constant = ConstantOp::create(module.builder, loc, intType,
+                                      module.builder.getIntegerAttr(intType, bits));
+  if (constant.getType() != type)
+    constant = BitcastOp::create(module.builder, loc, type, constant);
+  StateWriteOp::create(module.builder, loc, state, constant);
 }
 
 LogicalResult OpLowering::lowerStateful(
     Value clock, Value enable, Value reset, bool syncReset, ValueRange inputs,
     ResultRange results,
     llvm::function_ref<ValueRange(ValueRange)> createMapping,
-    bool asyncReset) {
+    bool asyncReset, ArrayAttr resetValues) {
   // Ensure all operands are lowered before we lower the op itself. State ops
   // are special in that they require the "old" value of their inputs and
   // enable, in order to compute the updated "new" value. The clock needs to be
@@ -2015,9 +2026,10 @@ LogicalResult OpLowering::lowerStateful(
     auto ifResetOp = createOrReuseIf(module.builder, loweredReset, true);
     module.builder.setInsertionPoint(ifResetOp.thenYield());
 
-    // Generate the zero value writes.
-    for (auto state : states)
-      writeZero(state, loweredReset.getLoc());
+    // Generate the reset value writes.
+    for (auto [i, state] : llvm::enumerate(states))
+      writeResetValue(state, resetValues ? resetValues[i] : Attribute{},
+                      loweredReset.getLoc());
     module.builder.setInsertionPoint(ifResetOp.elseYield());
   }
 
@@ -2064,8 +2076,9 @@ LogicalResult OpLowering::lowerStateful(
     if (!ifResetOp)
       return failure();
     module.builder.setInsertionPoint(ifResetOp.thenYield());
-    for (auto state : states)
-      writeZero(state, reset.getLoc());
+    for (auto [i, state] : llvm::enumerate(states))
+      writeResetValue(state, resetValues ? resetValues[i] : Attribute{},
+                      reset.getLoc());
   }
 
   // Since we just wrote the new state value to storage, insert read ops just

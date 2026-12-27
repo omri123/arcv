@@ -64,6 +64,11 @@ static LogicalResult checkResetValue(seq::CompRegOp reg) {
     return success();
   Value resetValue = reg.getResetValue();
   APInt constant;
+  // A register with an asynchronous reset (see StripSV) may reset to any
+  // constant, also of an aggregate type: the state keeps the value in
+  // `arc.reset_values`.
+  if (reg->hasAttr("arc.async_reset_edge") && getConstantBits(resetValue))
+    return success();
   if (mlir::matchPattern(resetValue, mlir::m_ConstantInt(&constant)))
     return constant.isZero()
                ? success()
@@ -74,6 +79,37 @@ static LogicalResult checkResetValue(seq::CompRegOp reg) {
         "is reset by an input; not supported by ConvertToArcs");
   return reg->emitOpError("is reset to a value that is not clearly "
                           "constant; not supported by ConvertToArcs");
+}
+
+/// The non-zero constant a register with a reset is reset to, or null for
+/// zero, no reset, or a type that is not an integer (see `checkResetValue`).
+static IntegerAttr getResetValueAttr(seq::CompRegOp reg) {
+  if (!reg.getReset())
+    return {};
+  auto bits = getConstantBits(reg.getResetValue());
+  if (!bits || bits->isZero())
+    return {};
+  return IntegerAttr::get(
+      IntegerType::get(reg.getContext(), bits->getBitWidth()), *bits);
+}
+
+/// Set `arc.reset_values` (one constant per result) on a state whose registers
+/// have an asynchronous reset to a non-zero value; LowerState writes them on a
+/// reset. Without the attribute a state resets to zero.
+static void setResetValues(StateOp stateOp, ArrayRef<IntegerAttr> values) {
+  if (llvm::all_of(values, [](IntegerAttr attr) { return !attr; })) {
+    stateOp->removeAttr("arc.reset_values");
+    return;
+  }
+  SmallVector<Attribute> attrs;
+  for (auto [value, type] : llvm::zip(values, stateOp.getResultTypes()))
+    attrs.push_back(value ? Attribute(value)
+                          : IntegerAttr::get(
+                                IntegerType::get(stateOp.getContext(),
+                                                 hw::getBitWidth(type)),
+                                0));
+  stateOp->setAttr("arc.reset_values",
+                   ArrayAttr::get(stateOp.getContext(), attrs));
 }
 
 //===----------------------------------------------------------------------===//
@@ -465,6 +501,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     transferStaticInitMarkers(
         arc, absorbedRegs,
         llvm::to_vector(llvm::seq<unsigned>(0, absorbedRegs.size())));
+    setResetValues(arc, llvm::map_to_vector(absorbedRegs, getResetValueAttr));
 
     if (reset) {
       if (arc.getReset())
@@ -548,17 +585,21 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     SmallVector<Type> types;
     SmallVector<Value> initialValues;
     // Registers in a group share one result only if they have the same input
-    // and the same initial value: the group already fixes their clock and
-    // reset (always to zero, see `checkResetValue`), and their markers are
+    // and the same initial and reset values: the group already fixes their
+    // clock and reset (to zero, or to a constant for an asynchronous reset,
+    // see `checkResetValue` and `setResetValues`), and their markers are
     // merged for the whole state (see `transferRegisterMarkers` and
     // `transferStaticInitMarkers`).
-    SmallDenseMap<std::pair<Value, Value>, unsigned> mapping;
+    SmallDenseMap<std::tuple<Value, Value, Attribute>, unsigned> mapping;
     SmallVector<unsigned> regToOutputMapping;
+    SmallVector<IntegerAttr> resetValues;
     for (auto regOp : regOps) {
-      std::pair<Value, Value> key{regOp.getInput(), regOp.getInitialValue()};
+      std::tuple<Value, Value, Attribute> key{
+          regOp.getInput(), regOp.getInitialValue(), getResetValueAttr(regOp)};
       auto it = mapping.find(key);
       if (it == mapping.end()) {
         it = mapping.insert({key, inputs.size()}).first;
+        resetValues.push_back(getResetValueAttr(regOp));
         inputs.push_back(regOp.getInput());
         types.push_back(regOp.getType());
         outputs.push_back(block->addArgument(regOp.getType(), regOp.getLoc()));
@@ -602,6 +643,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     transferRegisterMarkers(arcOp, regOps, /*wasNonblocking=*/true,
                             /*wasSimpleClock=*/true);
     transferStaticInitMarkers(arcOp, regOps, regToOutputMapping);
+    setResetValues(arcOp, resetValues);
     if (tapRegisters && llvm::any_of(names, [](auto name) {
           return !cast<StringAttr>(name).getValue().empty();
         }))

@@ -155,21 +155,17 @@ void StripSVPass::runOnOperation() {
       if (auto reg = dyn_cast<seq::FirRegOp>(&op)) {
         OpBuilder builder(reg);
 
-        // An asynchronous reset to zero is simulated as such (marked
+        // An asynchronous reset to a constant is simulated as such (marked
         // `arc.async_reset_edge` below, see LowerState): the register is reset
         // on the reset's assertion edge and at clock edges while the reset is
-        // active. `arc.state` can only reset to zero, and a non-zero reset value
-        // would be folded into the data path by the canonicalizer, which is a
-        // synchronous reset; such registers are still rejected.
-        APInt resetConstant;
-        bool zeroAsyncReset =
-            reg.getIsAsync() &&
-            mlir::matchPattern(reg.getResetValue(),
-                               mlir::m_ConstantInt(&resetConstant)) &&
-            resetConstant.isZero();
-        if (reg.getIsAsync() && !asyncResetsAsSync && !zeroAsyncReset) {
-          reg.emitOpError("only asynchronous resets to zero and synchronous "
-                          "resets are currently supported");
+        // active. A non-zero reset value is kept on the `arc.state`
+        // (`arc.reset_values`, see ConvertToArcs); a reset to a value that is
+        // not a constant is not supported.
+        bool constantAsyncReset =
+            reg.getIsAsync() && arc::getConstantBits(reg.getResetValue());
+        if (reg.getIsAsync() && !asyncResetsAsSync && !constantAsyncReset) {
+          reg.emitOpError("only asynchronous resets to a constant and "
+                          "synchronous resets are currently supported");
           return signalPassFailure();
         }
 

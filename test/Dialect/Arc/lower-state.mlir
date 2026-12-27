@@ -2366,3 +2366,19 @@ hw.module @AsyncResetStateUnmarked(in %clk: !seq.clock, in %rst: i1, in %d: i42,
   %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking} : (i42) -> i42
   hw.output %q : i42
 }
+
+// An asynchronous reset to a non-zero constant (`arc.reset_values`) writes it
+// at a clock edge while the reset is active and on the reset's edge.
+// CHECK-LABEL: arc.model @AsyncResetValues
+hw.module @AsyncResetValues(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
+  // CHECK:      scf.if {{%.+}} {
+  // CHECK:        scf.if {{%.+}} {
+  // CHECK-NEXT:     [[V1:%.+]] = hw.constant 7 : i42
+  // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[V1]] : <i42>
+  // CHECK:      scf.if {{%.+}} {
+  // CHECK-NEXT:   [[V2:%.+]] = hw.constant 7 : i42
+  // CHECK-NEXT:   arc.state_write [[Q]] = [[V2]] : <i42>
+  // CHECK-NEXT: }
+  %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [7 : i42], seq.nonblocking, seq.simple_clock} : (i42) -> i42
+  hw.output %q : i42
+}

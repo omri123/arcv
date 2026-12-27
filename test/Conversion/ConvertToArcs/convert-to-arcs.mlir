@@ -503,6 +503,34 @@ hw.module @AsyncResetEdgeMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, in
   hw.output %1, %2, %4 : i4, i4, i4
 }
 
+// Registers with asynchronous resets to non-zero constants: the state keeps
+// one reset value per result in `arc.reset_values`; registers of the same
+// input with different reset values are not merged into one result.
+// CHECK-LABEL: hw.module @AsyncResetValues
+hw.module @AsyncResetValues(in %clock: !seq.clock, in %a: i4, in %b: i4, in %rst: i1, out x: i4, out y: i4, out z: i4) {
+  %c0_i4 = hw.constant 0 : i4
+  %c5_i4 = hw.constant 5 : i4
+  %0 = comb.and %a, %b : i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}, {{%.+}}) clock %clock reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [5 : i4, 0 : i4]} : (i4, i4) -> (i4, i4)
+  %1 = seq.compreg %0, %clock reset %rst, %c5_i4 {arc.async_reset_edge} : i4
+  %2 = seq.compreg %0, %clock reset %rst, %c0_i4 {arc.async_reset_edge} : i4
+  // A register fed by its own arc.
+  // CHECK-DAG: arc.state {{@.+}}(%a, %b) clock %clock reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [5 : i4]} : (i4, i4) -> i4
+  %3 = comb.or %a, %b : i4
+  %4 = seq.compreg %3, %clock reset %rst, %c5_i4 {arc.async_reset_edge} : i4
+  hw.output %1, %2, %4 : i4, i4, i4
+}
+
+// An asynchronous reset to an aggregate constant: the reset value holds its
+// bits as `hw.bitcast` lays them out.
+// CHECK-LABEL: hw.module @AsyncResetAggregate
+hw.module @AsyncResetAggregate(in %clock: !seq.clock, in %a: !hw.array<2xi4>, in %rst: i1, out x: !hw.array<2xi4>) {
+  %c = hw.aggregate_constant [1 : i4, 2 : i4] : !hw.array<2xi4>
+  // CHECK: arc.state {{@.+}}(%a) clock %clock reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [18 : i8]} : (!hw.array<2xi4>) -> !hw.array<2xi4>
+  %0 = seq.compreg %a, %clock reset %rst, %c {arc.async_reset_edge} : !hw.array<2xi4>
+  hw.output %0 : !hw.array<2xi4>
+}
+
 // A state is marked `seq.simple_clock` only if all registers it absorbs are.
 // CHECK-LABEL: hw.module @SimpleClockMarkers
 hw.module @SimpleClockMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x: i4, out y: i4) {
