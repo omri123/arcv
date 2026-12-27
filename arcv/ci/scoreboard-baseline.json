@@ -81,7 +81,7 @@
      "tests": 29
     },
     "22": {
-     "arc_build": 53,
+     "arc_build": 54,
      "cv": 55,
      "tests": 56
     },
@@ -147,7 +147,7 @@
     "tests": 257
    },
    "total": {
-    "arc_build": 391,
+    "arc_build": 392,
     "cv": 494,
     "tests": 668
    },
@@ -5557,12 +5557,9 @@
   "sv-tests/chapter-22/22.6--ifdef-nested.sv": {
    "category": "should-pass",
    "chapter": "22",
-   "errors": {
-    "arc_build": "error: body contains non-pure operation"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"

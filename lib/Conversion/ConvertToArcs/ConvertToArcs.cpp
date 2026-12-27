@@ -15,6 +15,8 @@
 #include "circt/Support/ConversionPatternSet.h"
 #include "circt/Support/Namespace.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/FoldUtils.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -160,7 +162,82 @@ LogicalResult Converter::run(ModuleOp module) {
   return success();
 }
 
+/// Replace the probes of nets that nothing drives by the value such a net
+/// holds: high impedance, which reads as zero in a two-valued simulation (as in
+/// Verilator), or the pull value of `tri0`/`tri1`/`supply0`/`supply1`. Such a
+/// net would otherwise stay a signal that the arcs cannot read. Nets of other
+/// kinds (`trireg`, user-defined) are left alone.
+static void replaceUndrivenNets(HWModuleOp module) {
+  for (auto netOp :
+       llvm::make_early_inc_range(module.getBodyBlock()->getOps<llhd::NetOp>())) {
+    bool ones;
+    switch (netOp.getKind()) {
+    case llhd::NetKind::Wire:
+    case llhd::NetKind::Tri:
+    case llhd::NetKind::UWire:
+    case llhd::NetKind::WAnd:
+    case llhd::NetKind::WOr:
+    case llhd::NetKind::TriAnd:
+    case llhd::NetKind::TriOr:
+    case llhd::NetKind::Tri0:
+    case llhd::NetKind::Supply0:
+      ones = false;
+      break;
+    case llhd::NetKind::Tri1:
+    case llhd::NetKind::Supply1:
+      ones = true;
+      break;
+    default:
+      continue;
+    }
+    if (!llvm::all_of(netOp->getUsers(), [](Operation *user) {
+          return isa<llhd::ProbeNetOp>(user);
+        }))
+      continue;
+    auto type = netOp.getType().getNestedType();
+    auto width = hw::getBitWidth(type);
+    if (width < 0)
+      continue;
+    OpBuilder builder(netOp);
+    Value value = hw::ConstantOp::create(
+        builder, netOp.getLoc(),
+        ones ? APInt::getAllOnes(width) : APInt::getZero(width));
+    if (value.getType() != type)
+      value = hw::BitcastOp::create(builder, netOp.getLoc(), type, value);
+    for (auto *user : llvm::make_early_inc_range(netOp->getUsers())) {
+      user->getResult(0).replaceAllUsesWith(value);
+      user->erase();
+    }
+    netOp.erase();
+
+    // Fold the logic that now has constant operands, as the front end does for
+    // a port tied to a constant: a clock derived from the net becomes a
+    // constant clock instead of the output of an arc. The worklist is a set:
+    // an op can feed several operands of the next op, and `tryToFold` erases
+    // the op it folds.
+    mlir::OperationFolder folder(module.getContext());
+    SetVector<Operation *> worklist;
+    worklist.insert(value.getUsers().begin(), value.getUsers().end());
+    while (!worklist.empty()) {
+      auto *op = worklist.pop_back_val();
+      if (op->getBlock() != module.getBodyBlock() ||
+          !mlir::isMemoryEffectFree(op) || op->getNumRegions() != 0 ||
+          !llvm::all_of(op->getOperands(), [](Value operand) {
+            return matchPattern(operand, mlir::m_Constant());
+          }))
+        continue;
+      SmallVector<Operation *> users;
+      for (auto *user : op->getUsers())
+        users.push_back(user);
+      if (succeeded(folder.tryToFold(op)))
+        worklist.insert(users.begin(), users.end());
+    }
+  }
+}
+
 LogicalResult Converter::runOnModule(HWModuleOp module) {
+  replaceUndrivenNets(module);
+
   // Find all arc-breaking operations in this module and assign them an index.
   arcBreakers.clear();
   arcBreakerIndices.clear();

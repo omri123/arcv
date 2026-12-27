@@ -416,6 +416,10 @@ struct SimpleClockChecker {
         return false;
       auto *connection = instance->getPortConnection(*instancePort);
       auto *actual = connection ? connection->getExpression() : nullptr;
+      // An unconnected input port holds a constant (high impedance, which
+      // reads as zero), like a port tied to a constant.
+      if (!actual)
+        continue;
       // Each instance is checked on its own: two instances may connect the
       // same net, which the cycle guard must not reject the second time.
       auto saved = visitedNets;
@@ -681,10 +685,36 @@ struct SimpleClockChecker {
     return false;
   }
 
+  /// A net of a kind with a fixed undriven value that nothing drives.
+  bool isUndrivenNet(const slang::ast::NetSymbol &net) {
+    using NetKind = slang::ast::NetType::NetKind;
+    switch (net.netType.netKind) {
+    case NetKind::Wire:
+    case NetKind::Tri:
+    case NetKind::UWire:
+    case NetKind::WAnd:
+    case NetKind::WOr:
+    case NetKind::TriAnd:
+    case NetKind::TriOr:
+    case NetKind::Tri0:
+    case NetKind::Tri1:
+      break;
+    default:
+      return false;
+    }
+    // The declaration assignment (`wire n = ~r;`) may not be listed as a
+    // driver.
+    return !net.getInitializer() && analysis.getDrivers(net).empty();
+  }
+
   /// A net that is a simple input port, or an alias net of a simple value
   /// that Verilator inlines into the events reading it.
   bool isSimpleNet(const slang::ast::NetSymbol &net) {
     if (isSimpleInputPort(net))
+      return true;
+    // A net that nothing drives holds a constant (high impedance, which reads
+    // as zero, or its pull value), like an unconnected input port.
+    if (isUndrivenNet(net))
       return true;
     auto *driver = getAliasDriver(net);
     return driver && isInlinedDriver(net, *driver) &&

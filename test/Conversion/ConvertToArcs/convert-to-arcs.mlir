@@ -609,3 +609,44 @@ hw.module @ParamValueZeroReset(in %clock: !seq.clock, in %rst: i1, in %a: i4, in
   %2 = comb.xor %sum, %a : i4
   hw.output %0, %1, %2 : i4, i4, i4
 }
+
+// Nets that nothing drives read as zero (high impedance in a two-valued
+// simulation), or as their pull value.
+// CHECK-LABEL: hw.module @UndrivenNets
+hw.module @UndrivenNets(out a: i4, out b: i2, out c: i3, out d: !hw.struct<x: i1, y: i2>) {
+  // CHECK-NOT: llhd.net
+  // CHECK-DAG: [[ZERO:%.+]] = hw.constant 0 : i4
+  // CHECK-DAG: [[ONES:%.+]] = hw.constant -1 : i2
+  // CHECK-DAG: [[ZERO3:%.+]] = hw.constant 0 : i3
+  // CHECK-DAG: [[STRUCT:%.+]] = arc.call @UndrivenNets_arc({{%.+}}) : (i3) -> !hw.struct<x: i1, y: i2>
+  // CHECK-NOT: llhd.net
+  // CHECK: hw.output [[ZERO]], [[ONES]], [[ZERO3]], [[STRUCT]]
+  %w = llhd.net wire : <i4>
+  %p = llhd.net tri1 : <i2>
+  %s = llhd.net supply0 : <i3>
+  %v = llhd.net wire : <!hw.struct<x: i1, y: i2>>
+  %0 = llhd.prb_net %w : i4
+  %1 = llhd.prb_net %p : i2
+  %2 = llhd.prb_net %s : i3
+  %3 = llhd.prb_net %v : !hw.struct<x: i1, y: i2>
+  hw.output %0, %1, %2, %3 : i4, i2, i3, !hw.struct<x: i1, y: i2>
+}
+
+// The fold after replacing an undriven net reaches an op through two of its
+// operands (`comb.concat %v, %a` with `%a` computed from `%v`); it is folded
+// once.
+// CHECK-LABEL: hw.module @UndrivenNetFoldTwice
+hw.module @UndrivenNetFoldTwice(out o: i8, out p: i4) {
+  // CHECK-NOT: llhd.net
+  // CHECK-DAG: [[C:%.+]] = hw.constant 1 : i8
+  // CHECK-DAG: [[D:%.+]] = hw.constant 2 : i4
+  // CHECK: hw.output [[C]], [[D]] : i8, i4
+  %w = llhd.net wire : <i4>
+  %v = llhd.prb_net %w : i4
+  %v2 = llhd.prb_net %w : i4
+  %c1 = hw.constant 1 : i4
+  %a = comb.xor %v2, %c1 : i4
+  %b = comb.concat %v, %a : i4, i4
+  %d = comb.add %v, %v2, %a, %a : i4
+  hw.output %b, %d : i8, i4
+}

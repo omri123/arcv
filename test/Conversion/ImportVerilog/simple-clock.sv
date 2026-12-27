@@ -282,3 +282,34 @@ module ResetNets;
   // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
   always_ff @(posedge clk or posedge one) if (one) p <= 0; else p <= p + 1;
 endmodule
+
+// An unconnected input port holds a constant, like a port tied to a constant:
+// a simple clock.
+// CHECK-LABEL: moore.module @UnconnectedPort
+module UnconnectedPort;
+  bit clk;
+  UnconnectedChild u0(.i(clk));
+  UnconnectedChild u1(.i());
+endmodule
+
+// CHECK-LABEL: moore.module private @UnconnectedChild
+module UnconnectedChild(input bit i);
+  int a;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge i) a <= a + 1;
+endmodule
+
+// A net that nothing drives holds a constant, like an unconnected port: a
+// simple clock, also inverted.
+// CHECK-LABEL: moore.module @UndrivenNets
+module UndrivenNets;
+  wire u;
+  tri1 t;
+  int a, b, c;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge u) a <= a + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge t) b <= b + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge ~u) c <= c + 1;
+endmodule
