@@ -2890,3 +2890,13 @@ moore.module @WaitEventProcessLocal() {
   }
   moore.output
 }
+
+// CHECK-LABEL: func.func @TimeFormatBuiltin
+// CHECK-SAME: (%arg0: i32, %arg1: i32)
+func.func @TimeFormatBuiltin(%u: !moore.i32, %w: !moore.i32) {
+  // CHECK: sim.time_format units %arg0 suffix " us" width %arg1
+  moore.builtin.timeformat units %u suffix " us" width %w
+  // CHECK: sim.time_format{{$}}
+  moore.builtin.timeformat
+  return
+}

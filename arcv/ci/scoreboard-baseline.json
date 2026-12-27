@@ -71,7 +71,7 @@
      "tests": 56
     },
     "20": {
-     "arc_build": 25,
+     "arc_build": 26,
      "cv": 37,
      "tests": 47
     },
@@ -139,15 +139,15 @@
     "tests": 71
    },
    "simulation": {
-    "arc_build": 114,
+    "arc_build": 115,
     "arc_sim": 93,
-    "arc_sim_unchecked": 20,
+    "arc_sim_unchecked": 21,
     "arc_sim_wrong": 0,
     "cv": 181,
     "tests": 257
    },
    "total": {
-    "arc_build": 390,
+    "arc_build": 391,
     "cv": 494,
     "tests": 668
    },
@@ -4227,13 +4227,10 @@
   "sv-tests/chapter-20/20.4--timeformat.sv": {
    "category": "should-pass",
    "chapter": "20",
-   "errors": {
-    "arc_build": "error: 'arc.output' op expects parent op to be one of 'arc.define, arc.lut, arc.execute'"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"

@@ -433,6 +433,9 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNamePlusargsValue,
                               runtimeCallbacks.fnPlusargsValue);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameTimeFormat,
+                              runtimeCallbacks.fnTimeFormat);
     return symbolMap;
   });
 }

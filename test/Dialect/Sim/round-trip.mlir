@@ -224,3 +224,16 @@ func.func @variant_type_roundtrip(
 ) {
   return
 }
+
+// CHECK-LABEL: func.func @TimeFormat
+func.func @TimeFormat(%u: i32, %p: i32, %w: i32) {
+  // CHECK: sim.time_format units %arg0 precision %arg1 suffix " ns" width %arg2
+  sim.time_format units %u precision %p suffix " ns" width %w
+  // CHECK: sim.time_format units %arg0{{$}}
+  sim.time_format units %u
+  // CHECK: sim.time_format suffix ""{{$}}
+  sim.time_format suffix ""
+  // CHECK: sim.time_format{{$}}
+  sim.time_format
+  return
+}

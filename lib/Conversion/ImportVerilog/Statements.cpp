@@ -61,21 +61,6 @@ static std::string buildPrintTimeScaleMessage(
   return out;
 }
 
-static std::array<Value, 4> getDefaultTimeFormatValues(OpBuilder &builder,
-                                                       Location loc,
-                                                       MLIRContext *context) {
-  auto i32Ty = moore::IntType::getInt(context, 32);
-
-  auto unit = moore::ConstantOp::create(builder, loc, i32Ty, -15);
-  auto precision = moore::ConstantOp::create(builder, loc, i32Ty, 0);
-  auto emptyInt = moore::ConstantStringOp::create(
-      builder, loc, moore::IntType::getInt(context, 0), "");
-  auto suffix = moore::IntToStringOp::create(builder, loc, emptyInt);
-  auto minWidth = moore::ConstantOp::create(builder, loc, i32Ty, 20);
-
-  return {unit, precision, suffix, minWidth};
-}
-
 // Get the runtime size of a dynamically-sized array at the given level of a
 // foreach loop.
 static FailureOr<Value>
@@ -1990,50 +1975,35 @@ struct StmtVisitor {
     }
 
     if (nameId == ksn::TimeFormat) {
-      context.ensureTimeFormatGlobal();
+      // `$timeformat(units, precision, suffix, min_width)` changes run-time
+      // state that every later `%t` reads. A missing argument leaves that
+      // part unchanged (Verilator does the same for a call without arguments).
       auto i32Ty = moore::IntType::getInt(context.getContext(), 32);
-      auto strTy = moore::StringType::get(context.getContext());
-
-      if (args.empty()) {
-        auto defaults = getDefaultTimeFormatValues(context.builder, loc,
-                                                   context.getContext());
-        std::array<StringRef, 4> argNames = {"unit", "precision", "suffix",
-                                             "min_width"};
-        for (auto [name, value] : llvm::zip(argNames, defaults)) {
-          auto base = moore::GetGlobalVariableOp::create(
-              context.builder, loc, context.timeFormatGlobal);
-          auto fieldRef = moore::StructExtractRefOp::create(
-              context.builder, loc,
-              moore::RefType::get(cast<moore::UnpackedType>(value.getType())),
-              StringAttr::get(context.getContext(), name), base);
-          moore::BlockingAssignOp::create(context.builder, loc, fieldRef,
-                                          value);
+      std::array<Value, 4> values;
+      StringAttr suffix;
+      for (auto [i, arg] : llvm::enumerate(args)) {
+        if (i >= 4 || arg->kind == slang::ast::ExpressionKind::EmptyArgument)
+          continue;
+        if (i == 2) {
+          // The suffix must be known at compile time: arcilator has no
+          // run-time strings.
+          auto constant = context.evaluateConstant(*arg);
+          if (!constant.isString() && !constant.isInteger()) {
+            mlir::emitError(context.convertLocation(arg->sourceRange))
+                << "unsupported $timeformat suffix: not a constant string";
+            return failure();
+          }
+          suffix = context.builder.getStringAttr(
+              constant.isString() ? constant.str()
+                                  : constant.convertToStr().str());
+          continue;
         }
-        return true;
-      }
-
-      std::array<std::pair<StringRef, Type>, 4> argsTypes = {{
-          {"unit", i32Ty},
-          {"precision", i32Ty},
-          {"suffix", strTy},
-          {"min_width", i32Ty},
-      }};
-
-      for (auto [i, arg] : llvm::enumerate(argsTypes)) {
-        if (args.size() <= i)
-          break;
-        auto value = context.convertRvalueExpression(*args[i], arg.second);
-        if (!value)
+        values[i] = context.convertRvalueExpression(*arg, i32Ty);
+        if (!values[i])
           return failure();
-
-        auto base = moore::GetGlobalVariableOp::create(
-            context.builder, loc, context.timeFormatGlobal);
-        auto fieldRef = moore::StructExtractRefOp::create(
-            context.builder, loc,
-            moore::RefType::get(cast<moore::UnpackedType>(arg.second)),
-            StringAttr::get(context.getContext(), arg.first), base);
-        moore::BlockingAssignOp::create(context.builder, loc, fieldRef, value);
       }
+      moore::TimeFormatBIOp::create(context.builder, loc, values[0],
+                                    values[1], suffix, values[3]);
       return true;
     }
 
@@ -2077,6 +2047,15 @@ struct StmtVisitor {
     op->setAttr("sim.report", builder.getDictionaryAttr(fields));
   }
 
+  /// The power of ten, in seconds, of a time unit or precision given in
+  /// femtoseconds.
+  static int32_t timeExponentOf(uint64_t femtoseconds) {
+    int32_t exp = -15;
+    for (; femtoseconds >= 10; femtoseconds /= 10)
+      ++exp;
+    return exp;
+  }
+
   /// Create the line printed by a severity task, in Verilator's format:
   ///   [T] %Error: file.sv:L: Assertion failed in HIER: MESSAGE
   ///   [T] %Fatal: file.sv:L: Assertion failed in HIER: MESSAGE
@@ -2092,27 +2071,23 @@ struct StmtVisitor {
       fragments.push_back(moore::FormatLiteralOp::create(builder, loc, text));
     };
 
-    // The current time like Verilator's: `$time` (in time units, rounded),
-    // expressed in units of the precision.
+    // The current time like Verilator's: `$time` (in the unit of the scope,
+    // rounded) printed as `%0t`, so in the `$timeformat` in force (before any
+    // call: in units of the finest precision of the design).
     Value now = moore::TimeBIOp::create(builder, loc);
     Value femtos = moore::TimeToLogicOp::create(builder, loc, now);
     auto intType = cast<moore::IntType>(femtos.getType());
     uint64_t unitFs = getUnitInFemtoseconds();
-    // `$time` (in the unit of the scope, rounded) in units of the finest
-    // precision of the design, as Verilator prints it.
     uint64_t precisionFs = context.getGlobalPrecisionInFemtoseconds();
     auto half = moore::ConstantOp::create(builder, loc, intType, unitFs / 2);
     auto unit = moore::ConstantOp::create(builder, loc, intType, unitFs);
-    auto ratio = moore::ConstantOp::create(
-        builder, loc, intType, precisionFs ? unitFs / precisionFs : 1);
     Value time = moore::AddOp::create(builder, loc, femtos, half);
     time = moore::DivUOp::create(builder, loc, time, unit);
-    time = moore::MulOp::create(builder, loc, time, ratio);
+    time = moore::LogicToIntOp::create(builder, loc, time);
     literal("[");
-    fragments.push_back(moore::FormatIntOp::create(
-        builder, loc, time, moore::IntFormat::Decimal, moore::IntAlign::Right,
-        moore::IntPadding::Space, builder.getI32IntegerAttr(0),
-        /*isSigned=*/false));
+    fragments.push_back(moore::FormatTimeOp::create(
+        builder, loc, time, timeExponentOf(unitFs), timeExponentOf(precisionFs),
+        moore::IntAlign::Right, builder.getI32IntegerAttr(0)));
 
     switch (severity) {
     case moore::Severity::Fatal:
@@ -2365,38 +2340,3 @@ LogicalResult Context::flushPendingMonitors() {
   return success();
 }
 
-//===----------------------------------------------------------------------===//
-// Time format support
-//===----------------------------------------------------------------------===//
-
-void Context::ensureTimeFormatGlobal() {
-  if (timeFormatGlobal)
-    return;
-  OpBuilder::InsertionGuard guard(builder);
-  builder.setInsertionPointToStart(intoModuleOp.getBody());
-
-  auto loc = intoModuleOp.getLoc();
-  auto i32Ty = moore::IntType::getInt(getContext(), 32);
-  auto strTy = moore::StringType::get(getContext());
-
-  SmallVector<moore::StructLikeMember> members{
-      {StringAttr::get(getContext(), "unit"), i32Ty},
-      {StringAttr::get(getContext(), "precision"), i32Ty},
-      {StringAttr::get(getContext(), "suffix"), strTy},
-      {StringAttr::get(getContext(), "min_width"), i32Ty},
-  };
-  auto structTy = moore::UnpackedStructType::get(getContext(), members);
-
-  timeFormatGlobal = moore::GlobalVariableOp::create(
-      builder, loc, "__timeformat_state", /*sym_visibility=*/{}, structTy);
-  {
-    OpBuilder::InsertionGuard initGuard(builder);
-    builder.setInsertionPointToStart(
-        &timeFormatGlobal.getInitRegion().emplaceBlock());
-    auto defaults = getDefaultTimeFormatValues(builder, loc, getContext());
-    auto init = moore::StructCreateOp::create(builder, loc, structTy,
-                                              ValueRange(defaults));
-    moore::YieldOp::create(builder, loc, init);
-  }
-  symbolTable.insert(timeFormatGlobal);
-}

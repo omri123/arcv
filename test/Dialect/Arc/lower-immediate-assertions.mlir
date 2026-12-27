@@ -11,8 +11,10 @@ hw.module @Assertions(in %c: i1, in %en: i1) {
   // CHECK-NEXT: ^[[FAIL]]:
   // CHECK: [[NOW:%.+]] = llhd.current_time
   // CHECK: [[FS:%.+]] = llhd.time_to_int [[NOW]]
-  // CHECK: comb.divu
-  // CHECK: comb.mul
+  // CHECK: [[T:%.+]] = comb.divu
+  // The time in the unit (1 ns) is printed as `%0t` in the `$timeformat` in
+  // force, by default in units of the precision (1 ps).
+  // CHECK: sim.fmt.time [[T]] unit -9 default -12 specifierWidth 0 : i64
   // CHECK: sim.fmt.literal "] %Error: f.sv:3: Assertion failed in "
   // CHECK: sim.fmt.hier_path
   // CHECK: sim.fmt.literal ".blk: 'assert' failed.\0A"

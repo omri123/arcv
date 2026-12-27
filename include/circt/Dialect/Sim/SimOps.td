@@ -690,6 +690,31 @@ def PrintFormattedProcOp : SimOp<"proc.print", [ProceduralOp]> {
   let assemblyFormat = "$input (`to` $stream^)? attr-dict";
 }
 
+def TimeFormatOp : SimOp<"time_format",
+    [ProceduralOp, AttrSizedOperandSegments]> {
+  let summary = "Set the `$timeformat` state used by `sim.fmt.time`";
+  let description = [{
+    Changes how every later `sim.fmt.time` fragment is printed, in the whole
+    simulation: `units` (a power of ten in seconds), `precision` (the number
+    of fractional digits), `suffix` and `minWidth`. A missing argument leaves
+    that part of the state unchanged, as in Verilator (so a `$timeformat`
+    without arguments changes nothing).
+
+    See IEEE 1800-2017 § 20.4.3 "$timeformat". This operation must be within
+    a procedural region.
+  }];
+  let arguments = (ins
+    Optional<I32>:$units,
+    Optional<I32>:$precision,
+    OptionalAttr<StrAttr>:$suffix,
+    Optional<I32>:$minWidth
+  );
+  let assemblyFormat = [{
+    (`units` $units^)? (`precision` $precision^)? (`suffix` $suffix^)?
+    (`width` $minWidth^)? attr-dict
+  }];
+}
+
 def GetFileOp : SimOp<"get_file", [ProceduralOp]> {
   let summary = "Get an output stream for a formatted file name";
   let description = [{

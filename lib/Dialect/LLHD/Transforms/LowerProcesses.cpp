@@ -319,7 +319,8 @@ struct LowerProcessesPass
 /// to a report (`sim.report`, see ImportVerilog), but writes no value that the
 /// design reads.
 static bool isObserver(Operation *op) {
-  if (isa<sim::PrintFormattedProcOp, sim::TerminateOp, sim::PauseOp>(op))
+  if (isa<sim::PrintFormattedProcOp, sim::TimeFormatOp, sim::TerminateOp,
+          sim::PauseOp>(op))
     return true;
   auto name = op->getName().getStringRef();
   return (name == "verif.assert" || name == "verif.assume" ||

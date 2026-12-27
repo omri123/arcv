@@ -42,6 +42,8 @@ struct APICallbacks {
   uint32_t (*fnPlusargsTest)(const char *prefix);
   uint32_t (*fnPlusargsValue)(const char *format, uint64_t *words,
                               uint32_t numBits);
+  void (*fnTimeFormat)(uint32_t mask, int32_t units, int32_t precision,
+                       const char *suffix, int32_t minWidth);
   // Not called from the IR; for the JIT host.
   void (*fnSetCommandArgs)(int argc, const char *const *argv);
 
@@ -61,6 +63,7 @@ struct APICallbacks {
       "arcRuntimeIR_swapTraceBuffer";
   static constexpr char symNamePlusargsTest[] = "arcRuntimeIR_plusargsTest";
   static constexpr char symNamePlusargsValue[] = "arcRuntimeIR_plusargsValue";
+  static constexpr char symNameTimeFormat[] = "arcRuntimeIR_timeFormat";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

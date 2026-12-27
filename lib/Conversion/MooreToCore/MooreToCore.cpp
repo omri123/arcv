@@ -3853,6 +3853,20 @@ struct DisplayBIOpConversion : public OpConversionPattern<DisplayBIOp> {
   }
 };
 
+struct TimeFormatBIOpConversion
+    : public OpConversionPattern<TimeFormatBIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(TimeFormatBIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::TimeFormatOp>(
+        op, adaptor.getUnits(), adaptor.getPrecision(), op.getSuffixAttr(),
+        adaptor.getMinWidth());
+    return success();
+  }
+};
+
 struct FDisplayBIOpConversion : public OpConversionPattern<FDisplayBIOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -4719,6 +4733,7 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     FormatTimeOpConversion,
     FormatCharOpConversion,
     DisplayBIOpConversion,
+    TimeFormatBIOpConversion,
     FDisplayBIOpConversion,
 
     // File I/O operations

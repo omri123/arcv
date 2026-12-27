@@ -126,6 +126,18 @@ ARC_IR_EXPORT uint32_t arcRuntimeIR_plusargsValue(const char *format,
                                                   uint64_t *words,
                                                   uint32_t numBits);
 
+/// `$timeformat`: change the state with which `%t` (`Action_Time`) prints
+/// times. `mask` says which of the arguments are given: bit 0 `units` (a power
+/// of ten in seconds), bit 1 `precision` (fractional digits), bit 2 `suffix`
+/// (a NUL-terminated string, copied), bit 3 `minWidth`. The others keep their
+/// value. The state is global to the process, like Verilator's per-context
+/// state; it starts as: units = the finest precision of the design, no
+/// fractional digits, no suffix, width 20.
+ARC_IR_EXPORT void arcRuntimeIR_timeFormat(uint32_t mask, int32_t units,
+                                           int32_t precision,
+                                           const char *suffix,
+                                           int32_t minWidth);
+
 /// Return the standard output stream.
 ARC_IR_EXPORT uint8_t *arcRuntimeIR_getStdoutStream();
 

@@ -3371,6 +3371,28 @@ def DisplayBIOp : Builtin<"display"> {
   let assemblyFormat = "$message attr-dict";
 }
 
+def TimeFormatBIOp : Builtin<"timeformat", [AttrSizedOperandSegments]> {
+  let summary = "Set the time format used by `%t`";
+  let description = [{
+    Corresponds to the `$timeformat` system task. Changes how every later
+    `moore.fmt.time` fragment is printed: `units` (a power of ten in seconds),
+    `precision` (the number of fractional digits), `suffix` and `minWidth`.
+    A missing argument leaves that part of the state unchanged.
+
+    See IEEE 1800-2017 § 20.4.3 "$timeformat".
+  }];
+  let arguments = (ins
+    Optional<TwoValuedI32>:$units,
+    Optional<TwoValuedI32>:$precision,
+    OptionalAttr<StrAttr>:$suffix,
+    Optional<TwoValuedI32>:$minWidth
+  );
+  let assemblyFormat = [{
+    (`units` $units^)? (`precision` $precision^)? (`suffix` $suffix^)?
+    (`width` $minWidth^)? attr-dict
+  }];
+}
+
 def SeverityInfo : I32EnumAttrCase<"Info", 0, "info">;
 def SeverityWarning : I32EnumAttrCase<"Warning", 1, "warning">;
 def SeverityError : I32EnumAttrCase<"Error", 2, "error">;

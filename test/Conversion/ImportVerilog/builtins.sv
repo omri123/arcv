@@ -275,6 +275,8 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   $warning("%f", r);
   // As in Verilator, `$error` stops the simulation like `$fatal`.
   // CHECK: moore.builtin.time
+  // The time is printed as `%0t`, in the `$timeformat` in force.
+  // CHECK: moore.fmt.time {{%.+}}, unit {{-?[0-9]+}}, default {{-?[0-9]+}}, align right width 0 : !moore.i64
   // CHECK: moore.fmt.literal "] %Error: builtins.sv:{{[0-9]+}}: Assertion failed in "
   // CHECK: [[H:%.+]] = moore.fmt.literal "$unit.DisplayAndSeverityBuiltins"
   // CHECK: [[L:%.+]] = moore.fmt.concat ({{.*}}, [[H]])

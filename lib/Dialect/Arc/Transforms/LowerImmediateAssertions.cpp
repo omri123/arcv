@@ -71,7 +71,8 @@ static void lowerAssertion(Operation *op, Value cond, Value enable,
   auto *rest = rewriter.splitBlock(block, std::next(op->getIterator()));
   auto *fail = rewriter.createBlock(rest);
 
-  // `$time` (rounded to the unit) in units of the precision.
+  // `$time` (rounded to the unit), printed as `%0t` (in the `$timeformat` in
+  // force; before any call in units of the precision).
   auto i64 = rewriter.getI64Type();
   uint64_t unitFs = unit ? unit.getInt() : 1;
   uint64_t precisionFs = precision ? precision.getInt() : 1;
@@ -79,21 +80,24 @@ static void lowerAssertion(Operation *op, Value cond, Value enable,
   Value femtos = llhd::TimeToIntOp::create(rewriter, loc, now);
   auto half = hw::ConstantOp::create(rewriter, loc, i64, unitFs / 2);
   auto unitValue = hw::ConstantOp::create(rewriter, loc, i64, unitFs);
-  auto ratio = hw::ConstantOp::create(
-      rewriter, loc, i64, precisionFs ? unitFs / precisionFs : 1);
   Value time = comb::AddOp::create(rewriter, loc, femtos, half);
   time = comb::DivUOp::create(rewriter, loc, time, unitValue);
-  time = comb::MulOp::create(rewriter, loc, time, ratio);
+  auto exponent = [](uint64_t femtoseconds) {
+    int32_t exp = -15;
+    for (; femtoseconds >= 10; femtoseconds /= 10)
+      ++exp;
+    return exp;
+  };
 
   SmallVector<Value> fragments;
   auto literal = [&](StringRef text) {
     fragments.push_back(sim::FormatLiteralOp::create(rewriter, loc, text));
   };
   literal("[");
-  fragments.push_back(sim::FormatDecOp::create(
-      rewriter, loc, time, rewriter.getBoolAttr(false),
-      rewriter.getI8IntegerAttr(32), rewriter.getI32IntegerAttr(0),
-      UnitAttr()));
+  fragments.push_back(sim::FormatTimeOp::create(
+      rewriter, loc, time, rewriter.getSI32IntegerAttr(exponent(unitFs)),
+      rewriter.getSI32IntegerAttr(exponent(precisionFs)),
+      rewriter.getBoolAttr(false), rewriter.getI32IntegerAttr(0)));
   literal(("] %Error: " + (place ? place.getValue() : StringRef("?")) +
            ": Assertion failed in ")
               .str());

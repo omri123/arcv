@@ -983,6 +983,57 @@ FailureOr<LLVM::CallOp> emitFmtCall(OpBuilder &builder, Location loc,
   return result;
 }
 
+/// Lowers `sim.time_format` to a call of the runtime's
+/// `arcRuntimeIR_timeFormat`, with a mask of the arguments that are given.
+struct SimTimeFormatOpLowering : public OpConversionPattern<sim::TimeFormatOp> {
+  SimTimeFormatOpLowering(const TypeConverter &typeConverter,
+                          MLIRContext *context, StringCache &stringCache)
+      : OpConversionPattern<sim::TimeFormatOp>(typeConverter, context),
+        stringCache(stringCache) {}
+
+  LogicalResult
+  matchAndRewrite(sim::TimeFormatOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto moduleOp = op->getParentOfType<ModuleOp>();
+    if (!moduleOp)
+      return failure();
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, moduleOp, runtime::APICallbacks::symNameTimeFormat,
+        {i32Type, i32Type, i32Type, ptrType, i32Type},
+        LLVM::LLVMVoidType::get(rewriter.getContext()));
+    if (failed(func))
+      return failure();
+    uint32_t mask = 0;
+    auto intOr0 = [&](Value value, uint32_t bit) -> Value {
+      if (value) {
+        mask |= bit;
+        return value;
+      }
+      return LLVM::ConstantOp::create(rewriter, loc, i32Type, 0);
+    };
+    Value units = intOr0(adaptor.getUnits(), 1);
+    Value precision = intOr0(adaptor.getPrecision(), 2);
+    Value suffix;
+    if (auto attr = op.getSuffixAttr()) {
+      mask |= 4;
+      suffix = stringCache.getOrCreate(rewriter, attr.getValue());
+    } else {
+      suffix = LLVM::ZeroOp::create(rewriter, loc, ptrType);
+    }
+    Value minWidth = intOr0(adaptor.getMinWidth(), 8);
+    Value maskValue = LLVM::ConstantOp::create(rewriter, loc, i32Type, mask);
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, func.value(),
+        ValueRange{maskValue, units, precision, suffix, minWidth});
+    return success();
+  }
+
+  StringCache &stringCache;
+};
+
 /// Lowers `sim.plusargs.test` to a call of the runtime's
 /// `arcRuntimeIR_plusargsTest`.
 struct SimPlusArgsTestOpLowering
@@ -2180,7 +2231,8 @@ void LowerArcToLLVMPass::runOnOperation() {
 
   StringCache stringCache;
   patterns.add<SimEmitValueOpLowering, SimPrintFormattedProcOpLowering,
-               SimPlusArgsTestOpLowering, SimPlusArgsValueOpLowering>(
+               SimPlusArgsTestOpLowering, SimPlusArgsValueOpLowering,
+               SimTimeFormatOpLowering>(
       converter, &getContext(), stringCache);
   patterns.add<SimStreamOpLowering<sim::StdoutStreamOp>>(
       converter, &getContext(), runtime::APICallbacks::symNameGetStdoutStream);

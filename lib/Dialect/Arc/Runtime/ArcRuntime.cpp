@@ -30,6 +30,7 @@
 #include "circt/Dialect/Arc/Runtime/JITBind.h"
 #endif
 
+#include <algorithm>
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
@@ -137,10 +138,10 @@ namespace {
 /// The `$timeformat` state. Like Verilator's (one per `VerilatedContext`), it
 /// is global: a call changes every later `%t` of the process.
 struct TimeFormatState {
-  /// Units as a power of ten in seconds; `unitsNone` until a `$timeformat`
-  /// call sets them, which means the descriptor's `defaultUnits`.
-  static constexpr int unitsNone = 1000;
-  int units = unitsNone;
+  /// Units as a power of ten in seconds; until a `$timeformat` call sets them
+  /// (`unitsSet`), the descriptor's `defaultUnits` apply.
+  bool unitsSet = false;
+  int units = 0;
   int precision = 0;
   std::string suffix;
   int width = 20;
@@ -199,14 +200,17 @@ static void formatTime(llvm::raw_ostream &os,
                        const FmtDescriptor::TimeFmt &fmt,
                        const uint64_t *value) {
   const auto &state = getTimeFormatState();
-  int units = state.units == TimeFormatState::unitsNone ? fmt.defaultUnits
-                                                         : state.units;
-  int fracDigits = state.precision < 0 ? 0 : state.precision;
+  int units = state.unitsSet ? state.units : fmt.defaultUnits;
+  // Out-of-range arguments are undefined behaviour in Verilator; keep them
+  // from crashing here (10^39 does not fit in 128 bits).
+  int fracDigits = std::clamp(state.precision, 0, 38);
   int shift = -units + fracDigits + fmt.timeUnit;
   std::string text;
   if (!fmt.isReal) {
     unsigned __int128 shifted = *value;
-    if (shift < 0)
+    if (shift < -38)
+      shifted = 0;
+    else if (shift < 0)
       shifted /= timePow10(-shift);
     else
       shifted *= timePow10(shift);
@@ -241,6 +245,21 @@ static void formatTime(llvm::raw_ostream &os,
   os << text;
   if (fmt.isLeftAligned)
     os.indent(padding);
+}
+
+void arcRuntimeIR_timeFormat(uint32_t mask, int32_t units, int32_t precision,
+                             const char *suffix, int32_t minWidth) {
+  auto &state = getTimeFormatState();
+  if (mask & 1) {
+    state.units = units;
+    state.unitsSet = true;
+  }
+  if (mask & 2)
+    state.precision = precision;
+  if ((mask & 4) && suffix)
+    state.suffix = suffix;
+  if (mask & 8)
+    state.width = minWidth;
 }
 
 static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
@@ -482,6 +501,7 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_swapTraceBuffer,
                                              &arcRuntimeIR_plusargsTest,
                                              &arcRuntimeIR_plusargsValue,
+                                             &arcRuntimeIR_timeFormat,
                                              &arcRuntimeSetCommandArgs};
 
 const APICallbacks &getArcRuntimeAPICallbacks() { return apiCallbacksGlobal; }

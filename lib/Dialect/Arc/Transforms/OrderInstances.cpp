@@ -75,7 +75,7 @@ struct OrderInstancesPass
 /// simulation, whose order the pass is about.
 static bool isObserver(Operation *op) {
   return isa<sim::PrintFormattedProcOp, sim::PrintFormattedOp,
-             sim::TerminateOp, sim::PauseOp>(op);
+             sim::TimeFormatOp, sim::TerminateOp, sim::PauseOp>(op);
 }
 
 /// The module definition of an instance: ImportVerilog records it in
