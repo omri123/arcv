@@ -276,10 +276,13 @@ struct FormatStringParser {
     if (!value)
       return failure();
 
-    // Create an integer formatting fragment.
+    // Create an integer formatting fragment. `%0t` (slang reports the `0` as
+    // zero padding without a width) asks for the minimum width, like `%0d`.
     uint32_t width = 20; // default $timeformat field width
     if (options.width)
       width = *options.width;
+    else if (options.zeroPad)
+      width = 0;
     auto alignment = options.leftJustify ? IntAlign::Left : IntAlign::Right;
     auto padding = options.zeroPad ? IntPadding::Zero : IntPadding::Space;
     fragments.push_back(moore::FormatIntOp::create(
