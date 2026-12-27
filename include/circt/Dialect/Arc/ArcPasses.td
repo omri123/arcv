@@ -498,11 +498,14 @@ def StripSV : Pass<"arc-strip-sv", "mlir::ModuleOp"> {
 def OrderInstances : Pass<"arc-order-instances", "mlir::ModuleOp"> {
   let summary = "Order instances as Verilator orders their processes";
   let description = [{
-    Moves the `hw.instance` ops of each module to the end of its body, in
-    reverse order: within one time slot Verilator 5.054 runs the processes of
-    a module before those of its instances, and the instances in reverse
-    order. After flattening, the side effects of one evaluation (prints,
-    `$finish`) then come out in that order.
+    Reverses the `hw.instance` ops of each module definition among the places
+    they occupy in the module body: within one time slot Verilator 5.054 runs
+    the processes of instances of one definition (whatever their parameters;
+    `sim.def_name` names it for a renamed parameterization), and of the
+    elements of an instance array, in reverse declaration order. After flattening, the side
+    effects of one evaluation (prints, `$finish`) then come out in that order.
+    Instances of different definitions and a module's own processes keep
+    their declared order.
   }];
   let dependentDialects = ["hw::HWDialect"];
 }

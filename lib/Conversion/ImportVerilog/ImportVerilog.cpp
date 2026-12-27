@@ -389,7 +389,10 @@ LogicalResult ImportDriver::importVerilog(ModuleOp module) {
     return WalkResult::advance();
   });
   if (!anyReport)
-    module.walk([](moore::InstanceOp inst) { inst->removeAttr("sim.decl_order"); });
+    module.walk([](moore::InstanceOp inst) {
+      inst->removeAttr("sim.decl_order");
+      inst->removeAttr("sim.def_name");
+    });
   conversionTimer.stop();
 
   // Run the verifier on the constructed module to ensure it is clean.

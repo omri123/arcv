@@ -7,6 +7,7 @@
 // CHECK-LABEL: hw.module @Top()
 // CHECK-NEXT: hw.instance "g_0.u" @Leaf()
 // CHECK-NEXT: hw.instance "u_1" @[[L2:Leaf_[0-9]+]]()
+// CHECK-SAME: sim.def_name = "Leaf"
 hw.module @Top() {
   hw.instance "g_0.u" @Leaf() -> () {sim.hier_name = "g[0].u"}
   hw.instance "u_1" @Leaf() -> () {sim.hier_name = "u[1]"}

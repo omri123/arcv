@@ -78,10 +78,11 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
     opts.tapRegisters = options.observeRegisters;
     pm.addPass(createConvertToArcsPass(opts));
   }
+  // Inline instances in Verilator's order of their processes. Before Dedup,
+  // which may make instances of different definitions refer to one module.
+  pm.addPass(arc::createOrderInstances());
   if (options.shouldDedup)
     pm.addPass(arc::createDedup());
-  // Inline instances in Verilator's order of their processes.
-  pm.addPass(arc::createOrderInstances());
   pm.addPass(hw::createFlattenModules());
   pm.addPass(createCSEPass());
   pm.addPass(arc::createArcCanonicalizer());

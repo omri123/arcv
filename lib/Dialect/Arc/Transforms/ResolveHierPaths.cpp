@@ -201,9 +201,13 @@ hw::HWModuleOp ResolveHierPathsPass::specialize(hw::HWModuleOp module,
     if (auto hierName = inst->getAttrOfType<StringAttr>("sim.hier_name"))
       name = hierName.getValue().str();
     auto specialized = specialize(child, path + "." + name);
-    if (specialized != child)
+    if (specialized != child) {
+      // Keep the module definition of the instance for `arc-order-instances`.
+      if (!inst->hasAttr("sim.def_name"))
+        inst->setAttr("sim.def_name", child.getModuleNameAttr());
       inst.setModuleNameAttr(
           FlatSymbolRefAttr::get(specialized.getModuleNameAttr()));
+    }
   });
   return module;
 }

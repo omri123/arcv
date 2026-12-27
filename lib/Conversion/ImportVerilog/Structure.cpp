@@ -1070,6 +1070,12 @@ struct ModuleVisitor : public BaseVisitor {
     if (auto it = context.instanceDeclOrder.find(&instNode);
         it != context.instanceDeclOrder.end())
       inst->setAttr("sim.decl_order", builder.getI64IntegerAttr(it->second));
+    // The module definition of a parameterized instance whose module got
+    // another name (`m_0`), for `arc-order-instances`, which orders the
+    // instances of one definition.
+    if (auto defName = instNode.body.getDefinition().name;
+        !defName.empty() && module.getSymName() != StringRef(defName))
+      inst->setAttr("sim.def_name", builder.getStringAttr(defName));
 
     // An alias belongs to this instance if the body containing its symbol is
     // nested anywhere under the instance in the elaborated tree.
