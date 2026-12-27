@@ -2319,3 +2319,50 @@ arc.define @IdArr2(%arg0: !hw.array<2xi1>) -> !hw.array<2xi1> {
 arc.define @IdStruct(%arg0: !hw.struct<a: i1, b: i1>) -> !hw.struct<a: i1, b: i1> {
   arc.output %arg0 : !hw.struct<a: i1, b: i1>
 }
+
+// An asynchronous reset (`arc.async_reset_edge`): at a clock edge the state is
+// reset while the reset is active, and it is also reset on the reset's
+// assertion edge, detected like a clock edge after the clock edge's write.
+// The reset of a state marked `seq.simple_clock` starts its detector at the
+// reset's initial value, like a clock.
+// CHECK-LABEL: arc.model @AsyncResetState
+hw.module @AsyncResetState(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
+  // CHECK:      arc.initial {
+  // CHECK:        [[RST0:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK-NEXT:   arc.state_write [[RSTOLD:%.+]] = [[RST0]] : <i1>
+  // CHECK-NEXT: }
+  // CHECK:      scf.if {{%.+}} {
+  // CHECK-NEXT:   [[RST1:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK-NEXT:   scf.if [[RST1]] {
+  // CHECK-NEXT:     [[ZERO1:%.+]] = hw.constant 0 : i42
+  // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[ZERO1]] : <i42>
+  // CHECK-NEXT:   } else {
+  // CHECK:          arc.state_write [[Q]] = {{%.+}} : <i42>
+  // CHECK-NEXT:   }
+  // CHECK-NEXT: }
+  // CHECK-NEXT: [[RST2:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK-NEXT: [[RSTPREV:%.+]] = arc.state_read [[RSTOLD]] : <i1>
+  // CHECK-NEXT: arc.state_write [[RSTOLD]] = [[RST2]] : <i1>
+  // CHECK-NEXT: [[CHANGED:%.+]] = comb.xor [[RSTPREV]], [[RST2]] : i1
+  // CHECK-NEXT: [[ASSERTED:%.+]] = comb.and [[CHANGED]], [[RST2]] : i1
+  // CHECK-NEXT: scf.if [[ASSERTED]] {
+  // CHECK-NEXT:   [[ZERO2:%.+]] = hw.constant 0 : i42
+  // CHECK-NEXT:   arc.state_write [[Q]] = [[ZERO2]] : <i42>
+  // CHECK-NEXT: }
+  %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking, seq.simple_clock} : (i42) -> i42
+  hw.output %q : i42
+}
+
+// Without `seq.simple_clock`, the reset's detector starts at zero (the reset
+// is not a simple clock, see `decideInitialClocks`).
+// CHECK-LABEL: arc.model @AsyncResetStateUnmarked
+hw.module @AsyncResetStateUnmarked(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
+  // CHECK-NOT:  arc.initial
+  // CHECK:      } else {
+  // CHECK:      [[RSTEDGE:%.+]] = comb.and {{%.+}}, {{%.+}} : i1
+  // CHECK-NEXT: scf.if [[RSTEDGE]] {
+  // CHECK-NEXT:   hw.constant 0 : i42
+  // CHECK-NEXT:   arc.state_write
+  %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking} : (i42) -> i42
+  hw.output %q : i42
+}
