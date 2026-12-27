@@ -2064,6 +2064,16 @@ def main(argv):
                               f"--redefine-sym=arcRuntimeIR_plusargsTest={prefix}__arcPlusargsTest",
                               f"--redefine-sym=arcRuntimeIR_plusargsValue={prefix}__arcPlusargsValue",
                               obj], log)
+        # A call that escaped the renaming would bind to the Arc runtime's own
+        # plusargs functions, which see no arguments on this path.
+        nm = os.path.join(tools.bindir, "llvm-nm")
+        if not os.path.isfile(nm):
+            nm = shutil.which("nm") or shutil.which("llvm-nm")
+        if nm:
+            syms = run_stage("nm", [nm, "--undefined-only", obj], log).stdout
+            left = sorted(set(re.findall(r"\barcRuntimeIR_plusargs\w*", syms)))
+            if left:
+                die(f"the model object still calls {', '.join(left)} after renaming")
         # Output helper, compiled here against LLVM's headers.
         io_src = os.path.join(mdir, f"{prefix}__arcvio.cpp")
         io_obj = os.path.join(mdir, f"{prefix}__arcvio.o")

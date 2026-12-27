@@ -1,0 +1,5 @@
+w1=1 w8=ff w32=543210ff w64=dcba9876543210ff
+w65=0dcba9876543210ff w100=abcdef0fedcba9876543210ff w128=3456789abcdef0fedcba9876543210ff
+s8=-5 s32=-5 d128=00000000000000007fffffffffffffff d65=07fffffffffffffff
+done
+exit=0

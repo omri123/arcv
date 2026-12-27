@@ -604,6 +604,9 @@ ALL_CASES = [
     Case("plusargs", "plusargs", "pa", args=[
         "+FOO", "+BAR", "+W=0123456789abcdef_fedcba9876543210ff", "+DW=-5", "+D=3",
         "+D=9", "+B=1x01", "+S=hello_world", "+Q=12abc", "+R=2.25", "+E=3e2"]),
+    Case("plusargs_widths_none", "plusargs_widths", "pw"),
+    Case("plusargs_widths", "plusargs_widths", "pw", args=[
+        "+A=123456789abcdef0fedcba9876543210ff", "+S=-5", "+BIG=18446744073709551617"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().
