@@ -75,6 +75,58 @@ hw.module @Other2() {
   hw.output
 }
 
+// Instances in a port-net dependency keep their places; the others of the
+// definition are reversed.
+// CHECK-LABEL: hw.module @Connected
+// CHECK: hw.instance "a" @PortLeaf
+// CHECK-NEXT: hw.instance "b" @PortLeaf
+// CHECK-NEXT: hw.instance "d" @PortLeaf
+// CHECK-NEXT: hw.instance "c" @PortLeaf
+hw.module @Connected() {
+  %c0 = hw.constant 0 : i42
+  %a.o = hw.instance "a" @PortLeaf(i: %c0: i42) -> (o: i42)
+  %b.o = hw.instance "b" @PortLeaf(i: %a.o: i42) -> (o: i42)
+  %c.o = hw.instance "c" @PortLeaf(i: %c0: i42) -> (o: i42)
+  %d.o = hw.instance "d" @PortLeaf(i: %c0: i42) -> (o: i42)
+  hw.output
+}
+
+// An instance that drives an output from a register not marked
+// `seq.nonblocking` (a blocking assignment) keeps its place.
+// CHECK-LABEL: hw.module @Writers
+// CHECK-NEXT: hw.instance "w1" @Writer
+// CHECK-NEXT: hw.instance "n2" @NbWriter
+// CHECK-NEXT: hw.instance "w2" @Writer
+// CHECK-NEXT: hw.instance "n1" @NbWriter
+hw.module @Writers(in %clk: !seq.clock) {
+  %w1.o = hw.instance "w1" @Writer(clk: %clk: !seq.clock) -> (o: i42)
+  %n1.o = hw.instance "n1" @NbWriter(clk: %clk: !seq.clock) -> (o: i42)
+  %w2.o = hw.instance "w2" @Writer(clk: %clk: !seq.clock) -> (o: i42)
+  %n2.o = hw.instance "n2" @NbWriter(clk: %clk: !seq.clock) -> (o: i42)
+  hw.output
+}
+
+hw.module @PortLeaf(in %i: i42, out o: i42) {
+  %c0 = hw.constant 0 : i42
+  hw.output %c0 : i42
+}
+
+arc.define @Id42(%arg0: i42) -> i42 {
+  arc.output %arg0 : i42
+}
+
+hw.module @Writer(in %clk: !seq.clock, out o: i42) {
+  %c0 = hw.constant 0 : i42
+  %0 = arc.state @Id42(%c0) clock %clk latency 1 : (i42) -> i42
+  hw.output %0 : i42
+}
+
+hw.module @NbWriter(in %clk: !seq.clock, out o: i42) {
+  %c0 = hw.constant 0 : i42
+  %0 = arc.state @Id42(%c0) clock %clk latency 1 {seq.nonblocking} : (i42) -> i42
+  hw.output %0 : i42
+}
+
 // Any print or stop in the design enables the reordering.
 func.func @Report() {
   sim.terminate success, quiet

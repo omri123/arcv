@@ -5,6 +5,7 @@
 // RUN: circt-verilog %s --top=x07 | arcilator --run --jit-entry=x07_main | FileCheck --check-prefix=X07 --match-full-lines %s
 // RUN: circt-verilog %s --top=z01 | arcilator --run --jit-entry=z01_main | FileCheck --check-prefix=Z01 --match-full-lines %s
 // RUN: circt-verilog %s --top=hn09 | arcilator --run --jit-entry=hn09_main | FileCheck --check-prefix=HN09 --match-full-lines %s
+// RUN: circt-verilog %s --top=r01 | arcilator --run --jit-entry=r01_main | FileCheck --check-prefix=R01 --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -135,3 +136,25 @@ endmodule
 // HN09:      hn09.g[1].u
 // HN09-NEXT: hn09.arr[0]
 // HN09-NEXT: hn09.arr[1]
+
+// Two parameterizations of one definition connected through a port net: the
+// reader of the net written with a blocking assignment runs first, whichever
+// is declared first.
+
+module rw #(parameter bit W = 0) (input bit c, input int i, output int o);
+  initial o = 0;
+  always @(posedge c)
+    if (W) begin o = o + 1; $display("W o=%0d", o); end
+    else $display("R i=%0d", i);
+endmodule
+module r01;
+  bit clk = 0;
+  initial begin repeat (2) begin #5 clk = 1; #5 clk = 0; end end
+  int n, unused;
+  rw #(0) rd(clk, n, unused); rw #(1) wr(clk, 0, n);
+endmodule
+
+// R01:      R i=0
+// R01-NEXT: W o=1
+// R01-NEXT: R i=1
+// R01-NEXT: W o=2
