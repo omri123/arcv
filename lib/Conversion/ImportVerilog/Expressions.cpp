@@ -5161,7 +5161,22 @@ Value Context::convertSystemCall(
     auto op = moore::PlusArgsValueBIOp::create(
         builder, loc, foundTy, resultType,
         builder.getStringAttr(strLit->getValue()));
-    moore::BlockingAssignOp::create(builder, loc, lvalue, op.getResult());
+    // The target keeps its value if no plusarg matches (IEEE 1800-2023
+    // 21.6), so assign `found ? result : target`.
+    auto conditional =
+        moore::ConditionalOp::create(builder, loc, resultType, op.getFound());
+    {
+      OpBuilder::InsertionGuard g(builder);
+      builder.setInsertionPointToStart(
+          &conditional.getTrueRegion().emplaceBlock());
+      moore::YieldOp::create(builder, loc, op.getResult());
+      builder.setInsertionPointToStart(
+          &conditional.getFalseRegion().emplaceBlock());
+      moore::YieldOp::create(builder, loc,
+                             moore::ReadOp::create(builder, loc, lvalue));
+    }
+    moore::BlockingAssignOp::create(builder, loc, lvalue,
+                                    conditional.getResult());
     return op.getFound();
   }
 
