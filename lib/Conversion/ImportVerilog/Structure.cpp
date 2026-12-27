@@ -566,14 +566,26 @@ struct ModuleVisitor : public BaseVisitor {
         context.valueSymbols.insert(valueSym, value);
     };
 
+    // Interface instances nested in this one, expanded after its own members
+    // (their port connections may refer to them).
+    SmallVector<const slang::ast::InstanceSymbol *> nestedInstances;
     for (const auto &member : instNode.body.members()) {
-      // Error on nested interface instances.
       if (const auto *nestedInst = member.as_if<slang::ast::InstanceSymbol>()) {
         if (nestedInst->body.getDefinition().definitionKind ==
-            slang::ast::DefinitionKind::Interface)
-          return mlir::emitError(loc)
-                 << "nested interface instances are not supported: `"
-                 << nestedInst->name << "` inside `" << instNode.name << "`";
+            slang::ast::DefinitionKind::Interface) {
+          nestedInstances.push_back(nestedInst);
+          continue;
+        }
+      }
+      if (const auto *nestedArr =
+              member.as_if<slang::ast::InstanceArraySymbol>()) {
+        for (const auto *element : nestedArr->elements)
+          if (const auto *nestedInst =
+                  element->as_if<slang::ast::InstanceSymbol>();
+              nestedInst && nestedInst->body.getDefinition().definitionKind ==
+                                slang::ast::DefinitionKind::Interface)
+            nestedInstances.push_back(nestedInst);
+        continue;
       }
       // Expand variables.
       if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
@@ -726,6 +738,14 @@ struct ModuleVisitor : public BaseVisitor {
       if (failed(context.flushPendingMonitors()))
         return failure();
     }
+
+    // Expand the nested interface instances, named after this one
+    // (`outer_inner_member`), while this one's members are in scope.
+    for (const auto *nestedInst : nestedInstances)
+      if (!context.interfaceInstances.lookup(nestedInst) &&
+          failed(ModuleVisitor(context, loc, prefix)
+                     .expandInterfaceInstance(*nestedInst)))
+        return failure();
 
     context.interfaceInstanceStorage.push_back(std::move(lowering));
     context.interfaceInstances.insert(

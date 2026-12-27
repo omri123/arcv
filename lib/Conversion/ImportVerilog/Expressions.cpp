@@ -153,7 +153,9 @@ static uint64_t getTimeScaleInFemtoseconds(Context &context) {
 static Value lookupExpandedInterfaceMember(
     Context &context, const slang::ast::HierarchicalValueExpression &expr) {
   auto nameAttr = context.builder.getStringAttr(expr.symbol.name);
-  for (const auto &element : expr.ref.path) {
+  // Look at the innermost instance first: with nested interface instances
+  // (`outer.inner.member`), the member belongs to the last one.
+  for (const auto &element : llvm::reverse(expr.ref.path)) {
     auto *inst = element.symbol->as_if<slang::ast::InstanceSymbol>();
     if (!inst)
       continue;
