@@ -5515,20 +5515,18 @@ endmodule
 // CHECK: [[REAL_TO_INT1:%.+]] = moore.real_to_int [[CR1]] : f64 -> i32
 // CHECK: [[SBV_TO_PACK1:%.+]] = moore.sbv_to_packed [[REAL_TO_INT1]] : struct<{a: i16, b: i16}>
 // CHECK: moore.blocking_assign [[X]], [[SBV_TO_PACK1]] : struct<{a: i16, b: i16}>
-// CHECK: [[SUCC1:%.+]] = moore.constant 1 : i1
 // CHECK: [[CR2:%.+]] = moore.constant_real 2.300000e+00 : f64
 // CHECK: [[REAL_TO_INT2:%.+]] = moore.real_to_int [[CR2]] : f64 -> i32
 // CHECK: [[INT_TO_LOGIC2:%.+]] = moore.int_to_logic [[REAL_TO_INT2]] : i32
 // CHECK: [[SBV_TO_PACK2:%.+]] = moore.sbv_to_packed [[INT_TO_LOGIC2]] : array<4 x l8>
 // CHECK: moore.blocking_assign [[Y]], [[SBV_TO_PACK2]] : array<4 x l8>
-// CHECK: [[SUCC2:%.+]] = moore.constant 1 : i1
 // CHECK: [[CR3:%.+]] = moore.constant_real 2.300000e+00 : f64
 // CHECK: [[REAL_TO_INT3:%.+]] = moore.real_to_int [[CR3]] : f64 -> i32
 // CHECK: [[INT_TO_LOGIC3:%.+]] = moore.int_to_logic [[REAL_TO_INT3]] : i32
 // CHECK: moore.blocking_assign %arg0, [[INT_TO_LOGIC3]] : l32
-// CHECK: [[SUCC3:%.+]] = moore.constant 1 : i1
-// CHECK: [[MAX:%.+]] = moore.constant -1 : i32
-// CHECK: return [[MAX]] : !moore.i32
+// CHECK: [[SUCC3:%.+]] = moore.constant 1 : i32
+// `$cast` returns an `int` 1 on success (not a 1-bit 1 sign-extended to -1).
+// CHECK: return [[SUCC3]] : !moore.i32
 // CHECK: }
 
 function int BuiltinCastTrue(inout integer a);
@@ -5544,9 +5542,7 @@ endfunction
 // CHECK: [[S:%.+]] = moore.variable : <string>
 // CHECK: [[Q:%.+]] = moore.variable : <queue<l1, 0>>
 // CHECK: [[CR1:%.+]] = moore.constant_real 2.300000e+00 : f64
-// CHECK: [[FAIL1:%.+]] = moore.constant 0 : i1
 // CHECK: [[CR2:%.+]] = moore.constant_real 2.300000e+00 : f64
-// CHECK: [[FAIL2:%.+]] = moore.constant 0 : i1
 // CHECK: moore.return
 // CHECK: }
 

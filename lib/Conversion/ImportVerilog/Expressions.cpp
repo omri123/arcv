@@ -4622,23 +4622,83 @@ Value Context::convertSystemCall(
       return {};
 
     auto src = convertRvalueExpression(*args[1]);
+    // `$cast` returns an `int`: 1 on success, 0 on failure. (An `i1` here was
+    // sign-extended to the `int` of the call, so success read as -1.)
+    auto resultTy = moore::IntType::getInt(builder.getContext(), 32);
     if (!src)
       return {};
     // Class-typed $cast (upcast/downcast) is intentionally left for follow-up.
     if (isa<moore::ClassHandleType>(dstType) ||
         isa<moore::ClassHandleType>(src.getType())) {
-      auto i1Ty = moore::IntType::getInt(builder.getContext(), 1);
-      return moore::ConstantOp::create(builder, loc, i1Ty, 0,
+      return moore::ConstantOp::create(builder, loc, resultTy, 0,
                                        /*isSigned=*/false);
     }
     auto converted = materializeConversion(
         dstType, src, args[1]->type->isSigned(), loc, /*fallible=*/true);
-    auto i1Ty = moore::IntType::getInt(builder.getContext(), 1);
     if (!converted)
-      return moore::ConstantOp::create(builder, loc, i1Ty, 0,
+      return moore::ConstantOp::create(builder, loc, resultTy, 0,
                                        /*isSigned=*/false);
+
+    // A cast to an enum succeeds only if the value is one of the enum's
+    // values (IEEE 1800-2023 § 6.24.2); otherwise the destination is left
+    // unchanged and the call returns 0.
+    if (const auto *enumType = args[0]
+                                   ->type->getCanonicalType()
+                                   .as_if<slang::ast::EnumType>()) {
+      // Compare in a width that holds the source and the enum, so that a
+      // source value that only matches after truncation does not match.
+      auto srcBits = convertToSimpleBitVector(src);
+      auto dstBits = convertToSimpleBitVector(converted);
+      if (!srcBits || !dstBits)
+        return {};
+      auto srcIntType = cast<moore::IntType>(srcBits.getType());
+      auto dstIntType = cast<moore::IntType>(dstBits.getType());
+      auto cmpType = moore::IntType::get(
+          getContext(), std::max(srcIntType.getWidth(), dstIntType.getWidth()),
+          srcIntType.getDomain());
+      auto srcCmp = materializeConversion(cmpType, srcBits,
+                                          args[1]->type->isSigned(), loc);
+      Value isMember;
+      for (const auto &enumValue : enumType->values()) {
+        auto value =
+            materializeConstant(enumValue.getValue(), *args[0]->type, loc);
+        if (!value)
+          return {};
+        value = convertToSimpleBitVector(value);
+        if (!value)
+          return {};
+        value = materializeConversion(cmpType, value,
+                                      args[0]->type->isSigned(), loc);
+        Value eq = moore::EqOp::create(builder, loc, srcCmp, value);
+        isMember = isMember ? moore::OrOp::create(builder, loc, isMember, eq)
+                                  .getResult()
+                            : eq;
+      }
+      if (!isMember)
+        return moore::ConstantOp::create(builder, loc, resultTy, 0,
+                                         /*isSigned=*/false);
+      isMember = convertToBool(isMember, moore::Domain::TwoValued);
+      if (!isMember)
+        return {};
+      auto previous = moore::ReadOp::create(builder, loc, dst);
+      auto select =
+          moore::ConditionalOp::create(builder, loc, dstType, isMember);
+      {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(
+            &select.getTrueRegion().emplaceBlock());
+        moore::YieldOp::create(builder, loc, converted);
+        builder.setInsertionPointToStart(
+            &select.getFalseRegion().emplaceBlock());
+        moore::YieldOp::create(builder, loc, previous);
+      }
+      moore::BlockingAssignOp::create(builder, loc, dst, select.getResult());
+      return materializeConversion(resultTy, isMember, /*isSigned=*/false,
+                                   loc);
+    }
+
     moore::BlockingAssignOp::create(builder, loc, dst, converted);
-    return moore::ConstantOp::create(builder, loc, i1Ty, 1,
+    return moore::ConstantOp::create(builder, loc, resultTy, 1,
                                      /*isSigned=*/false);
   }
 
