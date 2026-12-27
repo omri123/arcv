@@ -282,13 +282,11 @@ void MergeIfsPass::mergeIfs(Block &rootBlock) {
     if (!prevIfOp)
       continue;
 
-    // Only handle simple cases for now. (Same condition, no results, and both
-    // ifs either have or don't have an else block.)
+    // Only handle simple cases for now. (Same condition and no results. A
+    // missing else block counts as an empty one.)
     if (ifOp.getCondition() != prevIfOp.getCondition())
       continue;
     if (ifOp.getNumResults() != 0 || prevIfOp.getNumResults() != 0)
-      continue;
-    if (ifOp.getElseRegion().empty() != prevIfOp.getElseRegion().empty())
       continue;
 
     // Try to move ops in between the `scf.if` ops above the previous `scf.if`
@@ -341,11 +339,16 @@ void MergeIfsPass::mergeIfs(Block &rootBlock) {
     prevIfOp.thenBlock()->getOperations().splice(
         prevIfOp.thenBlock()->end(), ifOp.thenBlock()->getOperations());
 
-    // Merge the else-blocks if present.
+    // Merge the else-blocks if present. If only the second `if` has one, it
+    // becomes the else block of the merged `if`.
     if (ifOp.elseBlock()) {
-      prevIfOp.elseYield().erase();
-      prevIfOp.elseBlock()->getOperations().splice(
-          prevIfOp.elseBlock()->end(), ifOp.elseBlock()->getOperations());
+      if (prevIfOp.elseBlock()) {
+        prevIfOp.elseYield().erase();
+        prevIfOp.elseBlock()->getOperations().splice(
+            prevIfOp.elseBlock()->end(), ifOp.elseBlock()->getOperations());
+      } else {
+        prevIfOp.getElseRegion().takeBody(ifOp.getElseRegion());
+      }
     }
 
     ifReads[prevIfOp].insert_range(ifReads[ifOp]);

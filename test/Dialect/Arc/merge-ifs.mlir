@@ -306,3 +306,52 @@ func.func @DontNestWrites(%arg0: !arc.state<i1>, %arg1: i1, %arg2: i1) {
   }
   return
 }
+
+// An `if` without an else block merges with one that has one, in either order;
+// the missing else block counts as empty.
+// CHECK-LABEL: func.func @MergeWithAndWithoutElse
+func.func @MergeWithAndWithoutElse(%arg0: i1) {
+  // CHECK-NEXT: scf.if %arg0 {
+  // CHECK-NEXT:   hw.constant false {a}
+  // CHECK-NEXT:   hw.constant false {b}
+  // CHECK-NEXT:   hw.constant false {c}
+  // CHECK-NEXT: } else {
+  // CHECK-NEXT:   hw.constant false {x}
+  // CHECK-NEXT:   hw.constant false {y}
+  // CHECK-NEXT: }
+  // CHECK-NEXT: return
+  scf.if %arg0 {
+    hw.constant false {a}
+  }
+  scf.if %arg0 {
+    hw.constant false {b}
+  } else {
+    hw.constant false {x}
+  }
+  scf.if %arg0 {
+    hw.constant false {c}
+  } else {
+    hw.constant false {y}
+  }
+  return
+}
+
+// CHECK-LABEL: func.func @MergeElseThenWithout
+func.func @MergeElseThenWithout(%arg0: i1) {
+  // CHECK-NEXT: scf.if %arg0 {
+  // CHECK-NEXT:   hw.constant false {a}
+  // CHECK-NEXT:   hw.constant false {b}
+  // CHECK-NEXT: } else {
+  // CHECK-NEXT:   hw.constant false {x}
+  // CHECK-NEXT: }
+  // CHECK-NEXT: return
+  scf.if %arg0 {
+    hw.constant false {a}
+  } else {
+    hw.constant false {x}
+  }
+  scf.if %arg0 {
+    hw.constant false {b}
+  }
+  return
+}
