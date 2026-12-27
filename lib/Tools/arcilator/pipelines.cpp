@@ -35,7 +35,11 @@ void circt::populateArcPreprocessingPipeline(
     OpPassManager &pm, const ArcPreprocessingOptions &options) {
   pm.addPass(arc::createResolveXMRRef());
   pm.addPass(arc::createLowerImmediateAssertions());
-  pm.addPass(arc::createResolveHierPaths());
+  {
+    arc::ResolveHierPathsOptions opts;
+    opts.runtimeRoot = options.hierPathRuntimeRoot;
+    pm.addPass(arc::createResolveHierPaths(opts));
+  }
   pm.addPass(om::createStripOMPass());
   pm.addPass(emit::createStripEmitPass());
   pm.addPass(createLowerFirMemPass());

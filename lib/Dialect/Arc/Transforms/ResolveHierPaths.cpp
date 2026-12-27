@@ -287,7 +287,9 @@ void ResolveHierPathsPass::runOnOperation() {
             node->getModule().getOperation()))
       tops.push_back(module);
   for (auto top : tops)
-    specialize(top, root.empty() ? top.getModuleName().str() : root.getValue());
+    specialize(top, (runtimeRoot ? "\x01" : "") +
+                        (root.empty() ? top.getModuleName().str()
+                                      : root.getValue()));
   for (auto [module, copy] : pristine)
     copy->erase();
   // Hier path ops left in modules no top instantiates: name the module.

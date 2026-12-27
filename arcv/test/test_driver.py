@@ -534,10 +534,8 @@ def vcd_timescale(path):
 # Reasons for expected failures: differences from Verilator that are not in the
 # driver.  Each is described, with its case, in compat-design.md section 9.
 OUTPUT = "%0t, and %x and %o after a %-5d, are padded differently"
-ERRORS = "%m names the top module without the model's instance name (e instead of TOP.e)"
 XVALUES = "operations whose result is X (division by zero, out-of-range selects) give other values"
 FINAL_FIRST = "final() before any eval(): the final block sees values set by initial blocks"
-FATAL = "%m names the top module without the model's instance name (s instead of TOP.s)"
 
 
 class Case:
@@ -571,14 +569,14 @@ ALL_CASES = [
     Case("first_eval_high", "first_eval", "n", args=["1"]),
     Case("display_edge", "display_edge", "p"),
     Case("formats", "formats", "f", xfail=OUTPUT),
-    Case("errors", "errors", "e", xfail=ERRORS),
+    Case("errors", "errors", "e"),
     Case("xvalues", "xvalues", "x", xfail=XVALUES),
     # $finish, $stop, $fatal: messages, gotFinish(), exit status, evaluation
     # after $finish, final blocks, a $stop after $finish (ignored).
     Case("finish", "finish", "t", args=["0"]),
     Case("finish_stop", "finish", "t", args=["1"]),
     Case("stop", "stop", "s", args=["0"]),
-    Case("fatal", "fatal", "s", args=["0"], harness="stop", xfail=FATAL),
+    Case("fatal", "fatal", "s", args=["0"], harness="stop"),
     # Inputs set before the first eval() are seen by initial blocks.
     Case("initial_inputs", "initial_inputs", "ii"),
     # $finish in an include file found through an absolute -I.
@@ -607,6 +605,9 @@ ALL_CASES = [
     Case("plusargs_widths_none", "plusargs_widths", "pw"),
     Case("plusargs_widths", "plusargs_widths", "pw", args=[
         "+A=123456789abcdef0fedcba9876543210ff", "+S=-5", "+BIG=18446744073709551617"]),
+    # %m names the instance from the model's constructor name.
+    Case("hier_name", "hier_name", "hn", args=["0"]),
+    Case("hier_name_dut", "hier_name", "hn", args=["1"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().

@@ -80,6 +80,8 @@ private:
   inline static const std::string kArgKeyVcd = "vcd";
   /// Instance's working directory. Absolute or relative to process workdir.
   inline static const std::string kArgKeyWorkDir = "workDir";
+  /// Instance name that replaces the `%m` marker (see kHierRootMarker).
+  inline static const std::string kArgKeyHierRoot = "hierRoot";
 
   /// Parse and initialize the instance settings from the given argument string.
   void parseArgs(const char *args);
@@ -107,6 +109,9 @@ private:
   TraceMode traceMode;
   std::unique_ptr<TraceEncoder> traceEncoder;
   bool verbose = false;
+  /// Prefix printed for the `%m` marker: the `hierRoot` argument and a dot,
+  /// or empty.
+  std::string hierRoot;
   uint64_t stepCounter = 0;
 };
 

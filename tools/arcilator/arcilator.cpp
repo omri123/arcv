@@ -247,6 +247,12 @@ static llvm::cl::opt<bool> asyncResetsAsSync(
     llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
     llvm::cl::init(false), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> hierPathRuntimeRoot(
+    "hier-path-runtime-root",
+    llvm::cl::desc("Prefix %m names at run time with the instance name given "
+                   "to the runtime (argument `hierRoot`)"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> traceTaps(
     "trace-taps",
     llvm::cl::desc("Insert trace instrumentation for observed values"),
@@ -449,6 +455,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   preprocessingOpt.observeNamedValues = observeNamedValues || hasTrace;
   preprocessingOpt.observeMemories = observeMemories;
   preprocessingOpt.asyncResetsAsSync = asyncResetsAsSync;
+  preprocessingOpt.hierPathRuntimeRoot = hierPathRuntimeRoot;
   populateArcPreprocessingPipeline(pm, preprocessingOpt);
 
   // Restructure the input from a `hw.module` hierarchy to a collection of arcs.

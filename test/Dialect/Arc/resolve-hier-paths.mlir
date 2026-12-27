@@ -1,5 +1,6 @@
 // RUN: circt-opt %s --arc-resolve-hier-paths | FileCheck %s
 // RUN: circt-opt %s --arc-resolve-hier-paths=root=top.Top | FileCheck %s --check-prefix=ROOT
+// RUN: circt-opt %s --arc-resolve-hier-paths=runtime-root | FileCheck %s --check-prefix=RT
 
 // `%m` becomes the instance's hierarchical name. `Child` is instantiated along
 // five paths and is specialized for each; `Mid` too, since it contains `Child`.
@@ -13,6 +14,10 @@
 // CHECK-NEXT: sim.fmt.literal "Top"
 // ROOT: sim.fmt.literal "top.Top"
 // ROOT: sim.fmt.literal "top.Top.m1.a"
+// With runtime-root every name starts with the marker \01 that the runtime
+// replaces with the instance name.
+// RT: sim.fmt.literal "\01Top"
+// RT: sim.fmt.literal "\01Top.m1.a"
 hw.module @Top() {
   hw.instance "m1" @Mid() -> ()
   hw.instance "m2" @Mid() -> ()

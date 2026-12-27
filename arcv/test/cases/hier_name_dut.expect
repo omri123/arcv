@@ -1,0 +1,5 @@
+dut.hn.u2: v=3
+dut.hn.u1: v=3
+top dut.hn d=5
+done
+exit=0

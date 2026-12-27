@@ -388,14 +388,14 @@ model call therefore flushes C stdio before and the model's stream after (a help
 the second). Both are free when nothing was printed; with a harness that prints every
 cycle there is one write per `eval()` instead of stdio's batching.
 
-`%m` and the model's instance name. In Verilator, `%m` names the instance from the top
-of the model, which is the name passed to the model's constructor (`TOP` by default), e.g.
-`TOP.e`. An arcilator that resolves `%m` at compile time (as fork PR 31 proposes) can only
-know the path below the top module. Proposed contract: arcilator emits the path relative to
-the top and a reference to a per-instance prefix, a C string that the runtime supplies
-(for example a pointer slot in the model state or an `arcRuntime…` call). The model class
-sets it from its `name()` at construction. The driver side is one line in the constructor
-once the interface exists. Not implemented.
+`%m` and the instance name. A Verilator model names `%m` from the name given to its
+constructor (`TOP` by default, `top` in the mains of `test_regress`) followed by the path
+from the top module, e.g. `TOP.e.u`. arcilator resolves `%m` at compile time; with
+`--hier-path-runtime-root`, which the driver passes, every such name starts with a marker
+that the Arc runtime prints as the instance name given at allocation (runtime argument
+`hierRoot`) and a dot. The model class passes its `name()`, so `%m`, `$error`/`$fatal`
+messages and assertion reports name the instance as Verilator does (cases `errors`,
+`fatal`, `hier_name`).
 
 `--main` / `--binary` generate a program that behaves like Verilator's: evaluate until
 `gotFinish()`; with `--timing` stop when no event is pending and otherwise advance to
@@ -812,7 +812,7 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 4 | `--x-assign 1`, `--x-assign unique`, and `--x-initial unique` with `+verilator+rand+reset` have no effect | `assign y = sel ? a : 'x;` | all ones, or random | 0; the driver prints a warning for these option values | none (the default, `--x-assign fast`, is in `xvalues`) | Types and tasks |
 | 5 | Formatting: `%0t` is zero-padded to 20 digits; after a `%-5d` in the same format string Verilator prints the following `%x` and `%o` without leading zeros, arcv pads them to the value's width | `$display("t=%0t", $time)`; `$display("[%-5d] [%x] [%o]", q, cyc, q)` with a 32-bit `cyc` = 4 and an 8-bit `q` = 28 | `t=0`; `[28   ] [4] [34]` | `t=00000000000000000000`; `[28   ] [00000004] [034]` | `formats` | Types and tasks |
 | 5b | Formatting: `%s` of an empty string | `` $display("[%s]", `STRINGIFY()) `` | `[ ]` | `[]` | none (`test_regress` `t_define_override_empty`) | Types and tasks |
-| 6 | The message of `$fatal`: same form as Verilator's since PR 31 except the instance name of row 18 | `$fatal(1, "boom at %0d", cyc);` | `[9] %Fatal: fatal.sv:4: Assertion failed in TOP.s: boom at 4` | `[9] %Fatal: fatal.sv:4: Assertion failed in s: boom at 4` | `fatal` | see row 18 |
+| 6 | (fixed) The message of `$fatal`: same form as Verilator's since PR 31, with the instance name since the `%m` root hook (row 18) | `$fatal(1, "boom at %0d", cyc);` | `[9] %Fatal: fatal.sv:4: Assertion failed in TOP.s: boom at 4` | the same | `fatal` | — |
 | 7 | Position in the `$stop` message when the design has more than one `$stop`/`$fatal` statement | two `$stop` | `%Error: t.v:8: Verilog $stop` | `%Error: Verilog $stop` (exit status the same) | none (the one-statement form is in `stop`) | Compat (needs the site from arcilator) |
 | 8 | Static variables in functions are folded as constants | `function integer f; static integer i = 0; return ++i; endfunction`, called twice | `1`, `2` | `1`, `1` | none (`test_regress` `t_display_impure`) | Types and tasks (known, recorded as unowned) |
 | 9 | `$printtimescale` without the module name | `$printtimescale;` in module `t` | `Time scale of t is 1ps / 1ps` | `Time scale is 1ps / 1ps` | none (`test_regress` `t_timescale_default`) | Types and tasks |
@@ -824,7 +824,7 @@ cases are in `arcv/test/cases/` and run as expected failures.
 | 15 | `final()` before the first `eval()`: the final blocks see values that the design's `initial` blocks set (arcilator applies such initial values when the instance is created); later `eval()` and `final()` calls behave as with Verilator | `initial c = 7;`, `final $display(c)`, harness calls `final()` first | `c=0` | `c=7` | `final_first_all` | State |
 | 16 | `--x-initial-edge` (the driver warns) | clock input 1 at the first `eval()`, a register clock initialised to 1 | the initial value counts as an edge: `n=1 m=1` | no edge: `n=0 m=0` | none | State |
 | 17 | A quoted `include whose name comes from a macro the driver cannot evaluate (a macro with arguments, one defined through another macro, or one whose definition depends on conditions on macro expressions the check does not evaluate; `` `ifdef `` branches are evaluated), when the two search orders of section 3.1 find different files (the driver warns that it cannot check the include) | `` `include `CFG `` with such a macro, `src/cfg.vh` and `inc/cfg.vh` both present, `-Iinc` | reads `inc/cfg.vh` | reads `src/cfg.vh` | none | Compat (needs the list of resolved includes from the front end) |
-| 18 | `%m` names the top module without the model's instance name | `$error` in module `e` of a model constructed as `Ve{ctx}` (name `TOP`) | `Assertion failed in TOP.e` | `Assertion failed in e` | `errors`, `fatal` | Compat (instance-name hook) |
+| 18 | (fixed) `%m` starts with the model's instance name (arcilator `--hier-path-runtime-root`, runtime argument `hierRoot`; section 4.4) | `$error` in module `e` of a model constructed as `Ve{ctx}` (name `TOP`) | `Assertion failed in TOP.e` | the same | `errors`, `fatal`, `hier_name`, `hier_name_dut` | — |
 | 19 | `unique`/`unique0`/`priority` case and `unique`/`unique0`/`priority if` violations are not checked (no item or branch matched, and several matched for `unique`/`unique0`) (with Verilator's default `--assert`; with `--no-assert` both are silent) | `unique case (d[1:0])` with no item for `2'd3` | `%Error: …: Assertion failed in TOP.t: unique case, but none matched for '2'h3'`, `Verilog $stop`, exit status 1 | no message, the run goes on | none | Processes / Types and tasks (front end) |
 
 The usual lockstep comparison of a core does not meet these (no prints, no divisions by

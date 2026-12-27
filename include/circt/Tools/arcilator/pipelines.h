@@ -46,6 +46,10 @@ struct ArcPreprocessingOptions
       *this, "async-resets-as-sync",
       llvm::cl::desc("Treat asynchronous firreg resets as synchronous"),
       llvm::cl::init(false)};
+  Option<bool> hierPathRuntimeRoot{
+      *this, "hier-path-runtime-root",
+      llvm::cl::desc("Let the runtime prefix %m names with the instance name"),
+      llvm::cl::init(false)};
 };
 void populateArcPreprocessingPipeline(
     mlir::OpPassManager &pm, const ArcPreprocessingOptions &options = {});

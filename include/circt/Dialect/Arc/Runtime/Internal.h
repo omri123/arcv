@@ -16,8 +16,19 @@
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 namespace circt::arc::runtime::impl {
+
+/// Marker character that `arc-resolve-hier-paths` with `runtime-root` puts in
+/// front of `%m` names. Printing a literal replaces it with the name of the
+/// instance whose model function is running, followed by a dot (runtime
+/// argument `hierRoot`), or with nothing if no name was given.
+inline constexpr char kHierRootMarker = '\x01';
+
+/// The `hierRoot` of the instance whose model function is running on this
+/// thread, or null.
+extern thread_local const std::string *currentHierRoot;
 
 /// Raise an irrecoverable error
 [[noreturn]] inline static void fatalError(const char *message) {

@@ -617,11 +617,19 @@ def ResolveHierPaths : Pass<"arc-resolve-hier-paths", "mlir::ModuleOp"> {
     instance it is in, as a `sim.fmt.literal`. Modules instantiated along
     several paths are specialized so that each instance prints its own name.
     The name starts with the top module's name (as in Verilator's `--binary`
-    models), or with `root` if given.
+    models), or with `root` if given. With `runtime-root` it is preceded by the
+    character `\x01`: the Arc runtime prints that marker as the instance name
+    given to the runtime (argument `hierRoot`) followed by a dot, as a
+    Verilator model prefixes `%m` with the name passed to its constructor, or
+    as nothing when no name was given.
   }];
   let options = [
     Option<"root", "root", "std::string", "\"\"",
-           "Name of the top instance (default: the top module's name)">
+           "Name of the top instance (default: the top module's name)">,
+    Option<"runtimeRoot", "runtime-root", "bool", "false",
+           "Start every name with the marker character \\x01, which the Arc "
+           "runtime replaces with the model instance's name and a dot "
+           "(runtime argument `hierRoot`), or with nothing">
   ];
   let dependentDialects = ["sim::SimDialect"];
 }

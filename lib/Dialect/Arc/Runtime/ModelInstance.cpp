@@ -126,10 +126,15 @@ ModelInstance::getTraceFilePath(const std::string &suffix) {
 // The model's `arc.terminate` ops set a termination flag in the model state.
 // Since the flag may be overwritten by later terminations, we pick it up after
 // every model function call to keep the status of the first termination.
+thread_local const std::string *currentHierRoot = nullptr;
+
 void ModelInstance::callModelFn(ArcModelFunction fn) {
   if (!fn)
     return;
+  const std::string *outer = currentHierRoot;
+  currentHierRoot = &hierRoot;
   fn(state->modelState);
+  currentHierRoot = outer;
   if (status == 0)
     status = state->modelState[kTerminateFlagOffset];
 }
@@ -393,6 +398,11 @@ void ModelInstance::parseArgs(const char *args) {
   if (verbose)
     std::cout << "[ArcRuntime] Working directory for instance ID " << instanceID
               << ": " << workDir.string() << std::endl;
+
+  auto hierRootIt = arguments.find(kArgKeyHierRoot);
+  if (hierRootIt != arguments.end() && hierRootIt->second.has_value() &&
+      !hierRootIt->second->empty())
+    hierRoot = *hierRootIt->second + ".";
 
   // Select Trace Mode
   if (arguments.count(kArgKeyVcd))

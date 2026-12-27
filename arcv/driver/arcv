@@ -1041,8 +1041,17 @@ struct {p}__ArcvImpl {{
     // Ports whose slot in the Arc state is narrower than their C++ type.
 {shadows}
 
+    // Runtime arguments: the instance name prefixes %m names, as the name
+    // passed to a Verilator model's constructor does ("TOP.top.u").
+    static std::string runtimeArgs(const char* name) {{
+        std::string n;
+        for (const char* c = name ? name : ""; *c; ++c)
+            if (*c != '"' && *c != ';') n += *c;
+        return n.empty() ? std::string() : "hierRoot=\\"" + n + "\\"";
+    }}
+
     explicit {p}__ArcvImpl(const char* name)
-        : instance(arcRuntimeAllocateInstance(&{sym}, ""))
+        : instance(arcRuntimeAllocateInstance(&{sym}, runtimeArgs(name).c_str()))
         , instanceName(name ? name : "") {{
         state = instance->modelState;
         root.arcv = this;
@@ -2019,7 +2028,7 @@ def main(argv):
         ll = f"{base}.ll"
         state = f"{base}.json"
         arc_cmd = [tools.tool("arcilator"), mlir, f"--state-file={state}", "-o", ll,
-                   "--no-generate-driver"]
+                   "--no-generate-driver", "--hier-path-runtime-root"]
         if opts.trace:
             arc_cmd += ["--observe-ports", "--observe-wires", "--observe-registers",
                         "--observe-named-values", "--observe-memories"]
