@@ -96,9 +96,11 @@ before); Verilator ran the same core at 11.5 MHz. Not remeasured in this update.
 
 The Ibex harness of the same repository (configuration "small", RV32IMC) was built the
 same way, with one workaround that has nothing to do with the driver and that the
-harness's own arcilator flow uses as well: `ARCV_ARCILATOR_ARGS=--async-resets-as-sync`,
-because arcilator does not support asynchronous resets yet (without it the build stops
-with `'seq.firreg' op only synchronous resets are currently supported`). The hand-written
+harness's own arcilator flow used as well: `ARCV_ARCILATOR_ARGS=--async-resets-as-sync`,
+because arcilator did not support asynchronous resets then (without it the build stopped
+with `'seq.firreg' op only synchronous resets are currently supported`). Since PRs
+54/58/69/71 arcilator simulates true asynchronous resets, and neither the harness nor the
+driver needs the option any more. The hand-written
 loop of the spike is no longer needed. Both builds compile the same RTL.
 
 | | Result (2026-12-24, `d8cf8e23e` + this driver; rerun on `e50efe750`: the first 9 benchmarks identical, the rest not run) |
@@ -763,8 +765,8 @@ Ordered so that each stage is measurable on the scoreboard or on a core.
 | C8 Final driver | Port to C++ in-tree (section 8), keeping the Python driver as the reference until the C++ one passes the same tests and scoreboard. | One `arcv` binary; `make install` gives a working drop-in. |
 
 Dependencies on other tracks, in order of effect on the scoreboard: processes with side
-effects that read what they drive (Processes track; also Rocket's `TLMonitor`); asynchronous resets (State track; the Ibex run
-uses `--async-resets-as-sync` today); DPI calls inside processes; front-end features
+effects that read what they drive (Processes track; also Rocket's `TLMonitor`); asynchronous resets (State track; done in PRs 54/58/69/71, the Ibex
+run no longer uses `--async-resets-as-sync`); DPI calls inside processes; front-end features
 from the table in 6.3.
 
 ## 8. Implementation language of the final driver
@@ -919,8 +921,9 @@ harness's own arcilator path goes FIRRTL → `firtool --ir-hw` → arcilator. Tw
 
 - Asynchronous resets: `'seq.firreg' op only synchronous resets are currently supported`
   (`always @(posedge clock or posedge reset)` in the exported code). The harness's arcilator
-  path passes `--async-resets-as-sync`; through `arcv` the same option is
-  `ARCV_ARCILATOR_ARGS=--async-resets-as-sync`, as for Ibex. That removes this error.
+  path passed `--async-resets-as-sync`; through `arcv` the same option is
+  `ARCV_ARCILATOR_ARGS=--async-resets-as-sync`, as for Ibex. That removed this error. Since
+  PRs 54/58/69/71 the error is gone without the option: arcilator simulates the resets.
 - Then `'arc.coroutine.instance' op is on a combinational loop: the process reads a value it
   drives and waits for a change of a value` at the first `TLMonitor` `always @(posedge
   clock)`. firtool's exporter puts a monitor's immediate assertions (2,198 in the design) and its register
