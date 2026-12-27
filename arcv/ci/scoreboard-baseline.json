@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 966689d",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 966689d; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT d15a8a3",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT d15a8a3; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -76,7 +76,7 @@
      "tests": 47
     },
     "21": {
-     "arc_build": 4,
+     "arc_build": 6,
      "cv": 15,
      "tests": 29
     },
@@ -139,15 +139,15 @@
     "tests": 71
    },
    "simulation": {
-    "arc_build": 112,
+    "arc_build": 114,
     "arc_sim": 93,
-    "arc_sim_unchecked": 18,
+    "arc_sim_unchecked": 20,
     "arc_sim_wrong": 0,
     "cv": 181,
     "tests": 257
    },
    "total": {
-    "arc_build": 388,
+    "arc_build": 390,
     "cv": 494,
     "tests": 668
    },
@@ -4888,13 +4888,10 @@
   "sv-tests/chapter-21/21.6--test.sv": {
    "category": "should-pass",
    "chapter": "21",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.plusargs.test': %6 = \"sim.plusargs.test\"() <{formatString = \"TEST\"}> : () -> i1"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -4902,13 +4899,10 @@
   "sv-tests/chapter-21/21.6--value.sv": {
    "category": "should-pass",
    "chapter": "21",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'sim.plusargs.value': %7:2 = \"sim.plusargs.value\"() <{formatString = \"TEST=%d\"}> : () -> (i1, i32)"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "unchecked",
     "cv": "pass"
    },
    "suite": "sv-tests"
