@@ -5,15 +5,15 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT dd6dc3808",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT dd6dc3808; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 966689d",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 966689d; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
  "summary": {
   "probes": {
    "design": {
-    "arcilator": 11,
+    "arcilator": 13,
     "circt-verilog": 17,
     "tests": 19
    },
@@ -23,7 +23,7 @@
     "tests": 11
    },
    "total": {
-    "arcilator": 13,
+    "arcilator": 15,
     "circt-verilog": 24,
     "tests": 30
    }
@@ -177,25 +177,19 @@
    "suite": "probes"
   },
   "probe/d03_multiclock": {
-   "errors": {
-    "arc_build": "error: 'seq.firreg' op only synchronous resets are currently supported"
-   },
    "feature": "two unrelated clocks + a CDC synchronizer",
    "kind": "design",
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "probes"
   },
   "probe/d04_negedge_async": {
-   "errors": {
-    "arc_build": "error: 'seq.firreg' op only synchronous resets are currently supported"
-   },
    "feature": "negedge clock and async reset",
    "kind": "design",
    "stages": {
-    "arc_build": "fail",
+    "arc_build": "pass",
     "cv": "pass"
    },
    "suite": "probes"
@@ -406,7 +400,7 @@
   },
   "probe/t06_dut_tb": {
    "errors": {
-    "arc_sim": "error: 'seq.firreg' op only synchronous resets are currently supported"
+    "arc_sim": "error: 'arc.coroutine.instance' op waits for a change of a value that a process computes, in a design with a process that reads a value it drives or carries a formatted string across a wait; such a pr"
    },
    "feature": "DUT + testbench with clock, reset, stimulus and self-check",
    "kind": "tb",
