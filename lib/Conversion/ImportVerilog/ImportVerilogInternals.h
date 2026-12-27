@@ -821,6 +821,11 @@ struct Context {
   /// implicit sensitivity list.
   bool isInsideTimingControl = false;
 
+  /// Set while converting the base of a `**` whose self-determined type is
+  /// signed: propagated conversions inside it extend by the operand's own
+  /// signedness (see the `ConversionExpression` visitor).
+  bool propagateWithOperandSign = false;
+
   /// Whether static locals of the procedure being converted may be declared
   /// in the module (see `declareStaticLocal` in Statements.cpp).
   bool hoistStaticLocals = false;

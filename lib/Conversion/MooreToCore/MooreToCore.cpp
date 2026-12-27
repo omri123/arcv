@@ -2663,26 +2663,36 @@ struct ShrOpConversion : public OpConversionPattern<ShrOp> {
   }
 };
 
+/// Build `base ** exp` modulo 2^width with comb operations: square and
+/// multiply over the bits of the exponent (read as unsigned), so that
+/// arcilator and the other back ends need no math dialect.
+static Value buildIntegerPower(OpBuilder &builder, Location loc, Value base,
+                               Value exp) {
+  auto type = cast<IntegerType>(base.getType());
+  unsigned expWidth = cast<IntegerType>(exp.getType()).getWidth();
+  Value one = hw::ConstantOp::create(builder, loc, APInt(type.getWidth(), 1));
+  Value result = one;
+  Value square = base;
+  for (unsigned i = 0; i < expWidth; ++i) {
+    Value bit = comb::ExtractOp::create(builder, loc, exp, i, 1);
+    Value times = comb::MulOp::create(builder, loc, result, square, false);
+    result = comb::MuxOp::create(builder, loc, bit, times, result, false);
+    if (i + 1 < expWidth)
+      square = comb::MulOp::create(builder, loc, square, square, false);
+  }
+  return result;
+}
+
 struct PowUOpConversion : public OpConversionPattern<PowUOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(PowUOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    Type resultType = typeConverter->convertType(op.getResult().getType());
-
-    Location loc = op->getLoc();
-
-    Value zeroVal = hw::ConstantOp::create(rewriter, loc, APInt(1, 0));
-    // zero extend both LHS & RHS to ensure the unsigned integers are
-    // interpreted correctly when calculating power
-    auto lhs = comb::ConcatOp::create(rewriter, loc, zeroVal, adaptor.getLhs());
-    auto rhs = comb::ConcatOp::create(rewriter, loc, zeroVal, adaptor.getRhs());
-
-    // lower the exponentiation via MLIR's math dialect
-    auto pow = mlir::math::IPowIOp::create(rewriter, loc, lhs, rhs);
-
-    rewriter.replaceOpWithNewOp<comb::ExtractOp>(op, resultType, pow, 0);
+    // The result is the low bits of the power of the unsigned operands.
+    rewriter.replaceOp(op, buildIntegerPower(rewriter, op.getLoc(),
+                                             adaptor.getLhs(),
+                                             adaptor.getRhs()));
     return success();
   }
 };
@@ -2693,12 +2703,38 @@ struct PowSOpConversion : public OpConversionPattern<PowSOp> {
   LogicalResult
   matchAndRewrite(PowSOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    Type resultType = typeConverter->convertType(op.getResult().getType());
-
-    // utilize MLIR math dialect's math.ipowi to handle the exponentiation of
-    // expression
-    rewriter.replaceOpWithNewOp<mlir::math::IPowIOp>(
-        op, resultType, adaptor.getLhs(), adaptor.getRhs());
+    // A non-negative exponent gives the same low bits as for unsigned
+    // operands. A negative exponent follows IEEE 1800-2023 Table 11-4 as
+    // Verilator implements it: 1 for a base of 1, +-1 for a base of -1 (by
+    // the parity of the exponent), 0 otherwise (also for a base of 0, where
+    // the standard says X).
+    Location loc = op.getLoc();
+    Value base = adaptor.getLhs();
+    Value exp = adaptor.getRhs();
+    auto type = cast<IntegerType>(base.getType());
+    unsigned width = type.getWidth();
+    unsigned expWidth = cast<IntegerType>(exp.getType()).getWidth();
+    Value power = buildIntegerPower(rewriter, loc, base, exp);
+    Value zero = hw::ConstantOp::create(rewriter, loc, APInt(width, 0));
+    Value one = hw::ConstantOp::create(rewriter, loc, APInt(width, 1));
+    Value minusOne =
+        hw::ConstantOp::create(rewriter, loc, APInt::getAllOnes(width));
+    Value isOne = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq, base,
+                                       one, false);
+    Value isMinusOne = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq,
+                                            base, minusOne, false);
+    Value expOdd = comb::ExtractOp::create(rewriter, loc, exp, 0, 1);
+    Value minusOnePower =
+        comb::MuxOp::create(rewriter, loc, expOdd, minusOne, one, false);
+    Value negative = comb::MuxOp::create(
+        rewriter, loc, isOne, one,
+        comb::MuxOp::create(rewriter, loc, isMinusOne, minusOnePower, zero,
+                            false),
+        false);
+    Value expNegative =
+        comb::ExtractOp::create(rewriter, loc, exp, expWidth - 1, 1);
+    rewriter.replaceOpWithNewOp<comb::MuxOp>(op, expNegative, negative, power,
+                                             false);
     return success();
   }
 };

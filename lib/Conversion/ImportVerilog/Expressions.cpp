@@ -1453,6 +1453,71 @@ struct ExprVisitor {
 
 // NOLINTBEGIN(misc-no-recursion)
 namespace {
+/// Whether `isSelfDeterminedSigned` looks through this expression.
+static bool isSignTransparent(const slang::ast::Expression &expr) {
+  using slang::ast::BinaryOperator;
+  using slang::ast::UnaryOperator;
+  if (const auto *conv = expr.as_if<slang::ast::ConversionExpression>())
+    return conv->conversionKind == slang::ast::ConversionKind::Propagated;
+  if (const auto *unary = expr.as_if<slang::ast::UnaryExpression>())
+    return unary->op == UnaryOperator::Plus ||
+           unary->op == UnaryOperator::Minus ||
+           unary->op == UnaryOperator::BitwiseNot;
+  if (const auto *binary = expr.as_if<slang::ast::BinaryExpression>()) {
+    switch (binary->op) {
+    case BinaryOperator::Add:
+    case BinaryOperator::Subtract:
+    case BinaryOperator::Multiply:
+    case BinaryOperator::BinaryAnd:
+    case BinaryOperator::BinaryOr:
+    case BinaryOperator::BinaryXor:
+    case BinaryOperator::BinaryXnor:
+      return true;
+    default:
+      return false;
+    }
+  }
+  return false;
+}
+
+/// Whether an integral expression is signed in its self-determined type, that
+/// is, before slang propagated an unsigned expression type into it. Looks
+/// through propagated conversions and the context-determined operators whose
+/// result bits do not depend on signedness (`+`, `-`, `*`, bitwise).
+static bool isSelfDeterminedSigned(const slang::ast::Expression &expr) {
+  using slang::ast::BinaryOperator;
+  using slang::ast::UnaryOperator;
+  if (const auto *conv = expr.as_if<slang::ast::ConversionExpression>())
+    if (conv->conversionKind == slang::ast::ConversionKind::Propagated)
+      return conv->operand().type->isSigned();
+  if (const auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
+    switch (unary->op) {
+    case UnaryOperator::Plus:
+    case UnaryOperator::Minus:
+    case UnaryOperator::BitwiseNot:
+      return isSelfDeterminedSigned(unary->operand());
+    default:
+      break;
+    }
+  }
+  if (const auto *binary = expr.as_if<slang::ast::BinaryExpression>()) {
+    switch (binary->op) {
+    case BinaryOperator::Add:
+    case BinaryOperator::Subtract:
+    case BinaryOperator::Multiply:
+    case BinaryOperator::BinaryAnd:
+    case BinaryOperator::BinaryOr:
+    case BinaryOperator::BinaryXor:
+    case BinaryOperator::BinaryXnor:
+      return isSelfDeterminedSigned(binary->left()) &&
+             isSelfDeterminedSigned(binary->right());
+    default:
+      break;
+    }
+  }
+  return expr.type->isSigned();
+}
+
 struct RvalueExprVisitor : public ExprVisitor {
   RvalueExprVisitor(Context &context, Location loc)
       : ExprVisitor(context, loc, /*isLvalue=*/false) {}
@@ -1666,7 +1731,8 @@ struct RvalueExprVisitor : public ExprVisitor {
     // and targets only; a conversion to or from a real keeps the operand's
     // signedness.
     if (expr.conversionKind == slang::ast::ConversionKind::Propagated &&
-        expr.type->isIntegral() && expr.operand().type->isIntegral()) {
+        expr.type->isIntegral() && expr.operand().type->isIntegral() &&
+        !context.propagateWithOperandSign) {
       auto value = context.convertRvalueExpression(expr.operand());
       if (!value)
         return {};
@@ -2211,7 +2277,22 @@ struct RvalueExprVisitor : public ExprVisitor {
     if (rhsIsClass || lhsIsClass || rhsIsChandle || lhsIsChandle)
       return visitHandleBOp(expr);
 
-    auto lhs = context.convertRvalueExpression(expr.left());
+    // The base of `**` keeps its own signedness, also where the expression it
+    // is part of is unsigned: if its self-determined type is signed it is
+    // evaluated and extended as signed, and its sign selects the rules for
+    // negative exponents. This is what the reference simulator (Verilator
+    // 5.054) does: `(-8'sh1 ** -8'sh3) + 16'd0` is 16'hffff there.
+    // (Simulators disagree here.)
+    bool powBaseSigned = expr.type->isSigned();
+    Value lhs;
+    if (expr.op == slang::ast::BinaryOperator::Power && !powBaseSigned &&
+        isSelfDeterminedSigned(expr.left())) {
+      powBaseSigned = true;
+      llvm::SaveAndRestore keepSign(context.propagateWithOperandSign, true);
+      lhs = context.convertRvalueExpression(expr.left());
+    } else {
+      lhs = context.convertRvalueExpression(expr.left());
+    }
     if (!lhs)
       return {};
 
@@ -2249,13 +2330,49 @@ struct RvalueExprVisitor : public ExprVisitor {
     case BinaryOperator::Power: {
       // Slang casts the LHS and result of the `**` operator to a four-valued
       // type, since the operator can return X even for two-valued inputs. To
-      // maintain uniform types across operands and results, cast the RHS to
-      // that four-valued type as well.
-      auto rhsCast = context.materializeConversion(
-          lhs.getType(), rhs, expr.right().type->isSigned(), rhs.getLoc());
-      if (expr.type->isSigned())
-        return createBinary<moore::PowSOp>(lhs, rhsCast);
-      return createBinary<moore::PowUOp>(lhs, rhsCast);
+      // maintain uniform types across operands and results, the exponent is
+      // brought to the type of the base. The exponent is self-determined
+      // (IEEE 1800-2023 § 11.6.1): it keeps its own value and signedness.
+      // Truncating it to a narrower base, or reading a negative signed
+      // exponent of an unsigned base as a large unsigned one, would change
+      // the result. So compute in a width that holds both operands (one bit
+      // wider for an operand that must stay non-negative in a signed
+      // computation) and truncate the result to the base's width: the low
+      // bits of a power do not depend on the higher bits of the base.
+      bool baseSigned = powBaseSigned;
+      bool expSigned = expr.right().type->isSigned();
+      lhs = context.convertToSimpleBitVector(lhs);
+      rhs = context.convertToSimpleBitVector(rhs);
+      if (!lhs || !rhs)
+        return {};
+      auto lhsIntType = dyn_cast<moore::IntType>(lhs.getType());
+      auto rhsIntType = dyn_cast<moore::IntType>(rhs.getType());
+      if (!lhsIntType || !rhsIntType) {
+        auto rhsCast = context.materializeConversion(lhs.getType(), rhs,
+                                                     expSigned, rhs.getLoc());
+        if (baseSigned)
+          return createBinary<moore::PowSOp>(lhs, rhsCast);
+        return createBinary<moore::PowUOp>(lhs, rhsCast);
+      }
+      bool useSigned = baseSigned || expSigned;
+      unsigned baseWidth = lhsIntType.getWidth();
+      unsigned width = std::max(
+          baseWidth + (useSigned && !baseSigned ? 1 : 0),
+          rhsIntType.getWidth() + (useSigned && !expSigned ? 1 : 0));
+      auto wideType =
+          moore::IntType::get(context.getContext(), width,
+                              lhsIntType.getDomain());
+      auto wideLhs =
+          context.materializeConversion(wideType, lhs, baseSigned, loc);
+      auto wideRhs = context.materializeConversion(wideType, rhs, expSigned,
+                                                   rhs.getLoc());
+      Value result;
+      if (useSigned)
+        result = moore::PowSOp::create(builder, loc, wideLhs, wideRhs);
+      else
+        result = moore::PowUOp::create(builder, loc, wideLhs, wideRhs);
+      return context.materializeConversion(lhs.getType(), result, baseSigned,
+                                           loc);
     }
 
     case BinaryOperator::BinaryAnd:
@@ -3491,6 +3608,12 @@ Context::buildHierValueKey(
 Value Context::convertRvalueExpression(const slang::ast::Expression &expr,
                                        Type requiredType) {
   auto loc = convertLocation(expr.sourceRange);
+  // `propagateWithOperandSign` covers only the chain of propagated conversions
+  // and context-determined operators that `isSelfDeterminedSigned` looks
+  // through, not the operands of selects, calls and other expressions.
+  llvm::SaveAndRestore keepSign(propagateWithOperandSign,
+                                propagateWithOperandSign &&
+                                    isSignTransparent(expr));
   auto value = expr.visit(RvalueExprVisitor(*this, loc));
   if (value && requiredType)
     value =

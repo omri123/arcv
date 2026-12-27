@@ -1788,22 +1788,45 @@ func.func @Conversions(%arg0: !moore.i16, %arg1: !moore.l16) {
   return
 }
 
+// `**` is built from comb operations (square and multiply over the bits of
+// the exponent), so that no math dialect is left for the back ends.
 // CHECK-LABEL: func.func @PowUOp
-func.func @PowUOp(%arg0: !moore.l32, %arg1: !moore.l32) {
-  // CHECK: %[[ZEROVAL:.*]] = hw.constant false
-  // CHECK: %[[CONCATA:.*]] = comb.concat %[[ZEROVAL]], %arg0 : i1, i32
-  // CHECK: %[[CONCATB:.*]] = comb.concat %[[ZEROVAL]], %arg1 : i1, i32
-  // CHECK: %[[RES:.*]] = math.ipowi %[[CONCATA]], %[[CONCATB]] : i33
-  // CHECK: comb.extract %[[RES]] from 0 : (i33) -> i32
-  %0 = moore.powu %arg0, %arg1 : l32
-  return
+func.func @PowUOp(%arg0: !moore.l3, %arg1: !moore.l3) -> !moore.l3 {
+  // CHECK: [[ONE:%.+]] = hw.constant 1 : i3
+  // CHECK: [[B0:%.+]] = comb.extract %arg1 from 0 : (i3) -> i1
+  // CHECK: [[M0:%.+]] = comb.mul [[ONE]], %arg0 : i3
+  // CHECK: [[R0:%.+]] = comb.mux [[B0]], [[M0]], [[ONE]] : i3
+  // CHECK: [[SQ1:%.+]] = comb.mul %arg0, %arg0 : i3
+  // CHECK: [[B1:%.+]] = comb.extract %arg1 from 1 : (i3) -> i1
+  // CHECK: [[M1:%.+]] = comb.mul [[R0]], [[SQ1]] : i3
+  // CHECK: [[R1:%.+]] = comb.mux [[B1]], [[M1]], [[R0]] : i3
+  // CHECK: [[SQ2:%.+]] = comb.mul [[SQ1]], [[SQ1]] : i3
+  // CHECK: [[B2:%.+]] = comb.extract %arg1 from 2 : (i3) -> i1
+  // CHECK: [[M2:%.+]] = comb.mul [[R1]], [[SQ2]] : i3
+  // CHECK: [[R2:%.+]] = comb.mux [[B2]], [[M2]], [[R1]] : i3
+  // CHECK: return [[R2]] : i3
+  // CHECK-NOT: math.ipowi
+  %0 = moore.powu %arg0, %arg1 : l3
+  return %0 : !moore.l3
 }
 
+// A negative exponent: 1 for a base of 1, +-1 for -1, otherwise 0.
 // CHECK-LABEL: func.func @PowSOp
-func.func @PowSOp(%arg0: !moore.i32, %arg1: !moore.i32) {
-  // CHECK: %[[RES:.*]] = math.ipowi %arg0, %arg1 : i32
-  %0 = moore.pows %arg0, %arg1 : i32
-  return
+func.func @PowSOp(%arg0: !moore.i3, %arg1: !moore.i3) -> !moore.i3 {
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i3
+  // CHECK-NEXT: [[ONE:%.+]] = hw.constant 1 : i3
+  // CHECK-NEXT: [[M1:%.+]] = hw.constant -1 : i3
+  // CHECK: [[ISONE:%.+]] = comb.icmp eq %arg0, [[ONE]] : i3
+  // CHECK: [[ISM1:%.+]] = comb.icmp eq %arg0, [[M1]] : i3
+  // CHECK: [[ODD:%.+]] = comb.extract %arg1 from 0 : (i3) -> i1
+  // CHECK: [[PM:%.+]] = comb.mux [[ODD]], [[M1]], [[ONE]] : i3
+  // CHECK: [[INNER:%.+]] = comb.mux [[ISM1]], [[PM]], [[ZERO]] : i3
+  // CHECK: [[NEG:%.+]] = comb.mux [[ISONE]], [[ONE]], [[INNER]] : i3
+  // CHECK: [[SIGN:%.+]] = comb.extract %arg1 from 2 : (i3) -> i1
+  // CHECK: [[RES:%.+]] = comb.mux [[SIGN]], [[NEG]], {{%.+}} : i3
+  // CHECK: return [[RES]] : i3
+  %0 = moore.pows %arg0, %arg1 : i3
+  return %0 : !moore.i3
 }
 
 // CHECK-LABEL: func.func @Clog2
