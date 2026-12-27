@@ -5131,8 +5131,13 @@ Value Context::convertSystemCall(
                                "literal",
              Value{};
     auto foundTy = moore::IntType::getInt(getContext(), 1);
-    return moore::PlusArgsTestBIOp::create(
+    Value found = moore::PlusArgsTestBIOp::create(
         builder, loc, foundTy, builder.getStringAttr(strLit->getValue()));
+    // The function returns an `int` that is 1 if found: zero extend, since
+    // the caller sign extends a value of the (signed) `int` type.
+    return moore::ZExtOp::create(builder, loc,
+                                 moore::IntType::getInt(getContext(), 32),
+                                 found);
   }
 
   if (nameId == ksn::ValuePlusArgs) {
@@ -5177,7 +5182,9 @@ Value Context::convertSystemCall(
     }
     moore::BlockingAssignOp::create(builder, loc, lvalue,
                                     conditional.getResult());
-    return op.getFound();
+    return moore::ZExtOp::create(builder, loc,
+                                 moore::IntType::getInt(getContext(), 32),
+                                 op.getFound());
   }
 
   if (nameId == ksn::FScanf) {

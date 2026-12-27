@@ -1310,6 +1310,7 @@ function void PlusArgsBuiltins();
   int val;
 
   // CHECK: [[T:%.+]] = moore.builtin.plusargs_test "FOO" : i1
+  // CHECK: moore.zext [[T]] : i1 -> i32
   rv = $test$plusargs("FOO");
 
   // CHECK: [[FOUND:%.+]], [[RESULT:%.+]] = moore.builtin.plusargs_value "BAR=%d" : i1, i32
@@ -1320,6 +1321,7 @@ function void PlusArgsBuiltins();
   // CHECK:   moore.yield [[OLD]] : i32
   // CHECK: }
   // CHECK: moore.blocking_assign [[VAL]], [[NEW]] : i32
+  // CHECK: moore.zext [[FOUND]] : i1 -> i32
   rv = $value$plusargs("BAR=%d", val);
 endfunction
 
