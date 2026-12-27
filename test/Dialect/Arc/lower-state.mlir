@@ -2325,7 +2325,9 @@ arc.define @IdStruct(%arg0: !hw.struct<a: i1, b: i1>) -> !hw.struct<a: i1, b: i1
 // if its reset was asserted in this evaluation or is active, and without a
 // clock edge it is reset on the reset's assertion edge (detected like a clock
 // edge), in the `else` region. The reset of a state marked `seq.simple_clock`
-// starts its detector at the reset's initial value, like a clock.
+// starts its detector at the reset's initial value, like a clock. A reset level
+// read in the Old phase and the reset condition are computed once, outside the
+// clock edge's `if`.
 // CHECK-LABEL: arc.model @AsyncResetState
 hw.module @AsyncResetState(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
   // CHECK:      arc.initial {
@@ -2337,10 +2339,10 @@ hw.module @AsyncResetState(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: 
   // CHECK-NEXT: arc.state_write [[RSTOLD]] = [[RST2]] : <i1>
   // CHECK-NEXT: [[CHANGED:%.+]] = comb.xor [[RSTPREV]], [[RST2]] : i1
   // CHECK-NEXT: [[RSTEDGE:%.+]] = comb.and [[CHANGED]], [[RST2]] : i1
+  // CHECK-NEXT: [[RST1:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK-NEXT: [[DORESET:%.+]] = comb.or [[RSTEDGE]], [[RST1]] : i1
   // CHECK:      [[CLKEDGE:%.+]] = comb.and {{%.+}}, {{%.+}} : i1
   // CHECK-NEXT: scf.if [[CLKEDGE]] {
-  // CHECK-NEXT:   [[RST1:%.+]] = arc.state_read %in_rst : <i1>
-  // CHECK-NEXT:   [[DORESET:%.+]] = comb.or [[RSTEDGE]], [[RST1]] : i1
   // CHECK-NEXT:   scf.if [[DORESET]] {
   // CHECK-NEXT:     [[ZERO:%.+]] = hw.constant 0 : i42
   // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[ZERO]] : <i42>
@@ -2371,9 +2373,11 @@ hw.module @AsyncResetStateUnmarked(in %clk: !seq.clock, in %rst: i1, in %d: i42,
 // clock without a reset, share the clock edge's `if`.
 // CHECK-LABEL: arc.model @AsyncResetStatesShared
 hw.module @AsyncResetStatesShared(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42, out p: i42, out r: i42) {
+  // CHECK:      comb.xor
+  // CHECK-NEXT: comb.and
+  // CHECK-NEXT: arc.state_read %in_rst
+  // CHECK-NEXT: comb.or
   // CHECK:      scf.if
-  // CHECK-NEXT:   arc.state_read %in_rst
-  // CHECK-NEXT:   comb.or
   // CHECK-NEXT:   scf.if
   // CHECK-COUNT-2: arc.state_write
   // CHECK-NEXT:   } else {

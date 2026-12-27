@@ -217,6 +217,11 @@ struct ModuleLowering {
   /// For states with an asynchronous reset: the condition of a reset at a
   /// clock edge per lowered reset and reset edge value (see `lowerStateful`).
   DenseMap<std::pair<Value, Value>, Value> asyncResetConds;
+  /// For states with an asynchronous reset: the reset level read at a clock
+  /// edge, per reset value and clock rank, reused within one block so that
+  /// consecutive states on the same reset share one condition and `arc-merge-ifs`
+  /// can merge their `if` ops (see `lowerStateful`).
+  DenseMap<std::pair<Value, unsigned>, Value> asyncResetLevels;
 
   /// The update ranks computed so far. See `getUpdateRank`.
   DenseMap<Value, unsigned> updateRanks;
@@ -2016,6 +2021,33 @@ LogicalResult OpLowering::lowerStateful(
     if (!resetEdge)
       return failure();
   }
+  // The level of an asynchronous reset is read at the clock's rank like the
+  // inputs. When it is read in the Old phase only, it does not depend on where
+  // it is read: the level and the reset condition are then computed once per
+  // block outside the clock edge's `if` op, so that all states on the same
+  // reset test the same value and `arc-merge-ifs` can merge their `if` ops.
+  Value sharedResetLevel, sharedResetCond;
+  if (reset && asyncReset) {
+    bool oldOnly = resetRank == 0;
+    if (!oldOnly) {
+      unsigned phases = module.getStateInputPhases(reset, resetRank);
+      oldOnly = (phases & SampleOpaque) || !(phases & SampleNew);
+    }
+    if (oldOnly) {
+      auto &level = module.asyncResetLevels[{reset, resetRank}];
+      if (!level || level.getParentBlock() != module.builder.getBlock()) {
+        level = lowerStateInput(reset, resetRank, mixedValues);
+        if (!level)
+          return failure();
+      }
+      auto &cond = module.asyncResetConds[{level, resetEdge}];
+      if (!cond || cond.getParentBlock() != module.builder.getBlock())
+        cond = comb::OrOp::create(module.builder, reset.getLoc(), resetEdge,
+                                  level);
+      sharedResetLevel = level;
+      sharedResetCond = cond;
+    }
+  }
   auto ifClockOp = createIfClockOp(clock);
   if (!ifClockOp)
     return failure();
@@ -2038,8 +2070,11 @@ LogicalResult OpLowering::lowerStateful(
     // A reset lowered with a nonzero rank depends on the reading state's
     // properties and is not reused.
     auto &[unloweredReset, loweredReset] = module.prevReset;
-    if (unloweredReset != reset || resetRank != 0 ||
-        loweredReset.getParentBlock() != module.builder.getBlock()) {
+    if (sharedResetLevel) {
+      unloweredReset = Value{};
+      loweredReset = sharedResetLevel;
+    } else if (unloweredReset != reset || resetRank != 0 ||
+               loweredReset.getParentBlock() != module.builder.getBlock()) {
       unloweredReset = resetRank == 0 ? reset : Value{};
       loweredReset = lowerStateInput(reset, resetRank, mixedValues);
       if (!loweredReset)
@@ -2050,7 +2085,9 @@ LogicalResult OpLowering::lowerStateful(
     // level is read before the edge (see above): the condition is computed
     // once per reset value read in this block.
     Value resetCond = loweredReset;
-    if (asyncReset) {
+    if (sharedResetCond) {
+      resetCond = sharedResetCond;
+    } else if (asyncReset) {
       auto &cond = module.asyncResetConds[{loweredReset, resetEdge}];
       if (!cond || cond.getParentBlock() != module.builder.getBlock())
         cond = comb::OrOp::create(module.builder, reset.getLoc(), resetEdge,
