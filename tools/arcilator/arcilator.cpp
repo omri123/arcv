@@ -560,16 +560,19 @@ static LogicalResult processBuffer(
   if (shouldAddDataLayoutAttribute && failed(addDataLayoutAttribute(*module)))
     return failure();
 
-  // SystemVerilog tasks (`llhd.coroutine`) are not supported yet. Reject a
-  // call of one before the pipeline: a process that only calls a task looks
-  // free of side effects and would be removed, dropping the task's output, and
-  // a task left over made the LLVM lowering abort.
+  // Calls of SystemVerilog tasks (`llhd.coroutine`) are not supported yet,
+  // except that circt-verilog's `llhd-inline-calls` inlines the tasks that
+  // cannot suspend. Reject a call that is left before the pipeline: a process
+  // that only calls a task looks free of side effects and would be removed,
+  // dropping the task's output, and a task left over made the LLVM lowering
+  // abort.
   {
     bool unsupported = false;
     module->walk([&](llhd::CallCoroutineOp call) {
       call.emitError() << "unsupported call of task `"
                        << call.getCallee()
-                       << "`: arcilator does not support SystemVerilog tasks";
+                       << "`: arcilator supports only SystemVerilog tasks that "
+                          "cannot suspend, inlined by circt-verilog";
       unsupported = true;
     });
     if (unsupported)

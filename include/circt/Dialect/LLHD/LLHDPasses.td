@@ -20,6 +20,11 @@ def InlineCallsPass : Pass<"llhd-inline-calls", "ModuleOp"> {
     may be used to eliminate the function definitions where possible. Recursive
     calls are left unchanged.
 
+    Calls to `llhd.coroutine` ops (SystemVerilog tasks) whose body contains no
+    `llhd.wait` and no `llhd.halt` are inlined in the same way: such a
+    coroutine runs to completion within the caller, like a function. Calls to
+    coroutines that may suspend are left unchanged.
+
     This pass expects the `llhd-wrap-procedural-ops` pass to have already run.
     Otherwise call ops immediately in the module body, a graph region, cannot be
     inlined at all since the graph region cannot accommodate the function's
@@ -30,6 +35,7 @@ def InlineCallsPass : Pass<"llhd-inline-calls", "ModuleOp"> {
       "numInlined", "calls-inlined", "Number of call ops that were inlined"
     >,
   ];
+  let dependentDialects = ["mlir::cf::ControlFlowDialect"];
 }
 
 def Sig2RegPass : Pass<"llhd-sig2reg", "hw::HWModuleOp"> {

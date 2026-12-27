@@ -9,6 +9,7 @@
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/SymbolTable.h"
@@ -35,6 +36,19 @@ using namespace llhd;
 using llvm::SmallSetVector;
 
 namespace {
+/// Check whether a coroutine can never suspend or terminate the calling
+/// process: its body contains no `llhd.wait` and no `llhd.halt`. Calls to other
+/// coroutines are allowed; they are inlined in turn after the body has been
+/// inlined, or left in place if they may suspend.
+static bool isNonSuspendingCoroutine(CoroutineOp op) {
+  return !op.getBody()
+              .walk([](Operation *op) {
+                return isa<WaitOp, HaltOp>(op) ? WalkResult::interrupt()
+                                               : WalkResult::advance();
+              })
+              .wasInterrupted();
+}
+
 /// Implementation of the `InlinerInterface` that allows calls in SSACFG regions
 /// nested within `llhd.process`, `llhd.final`, and `llhd.combinational` ops to
 /// be inlined.
@@ -43,9 +57,13 @@ struct FunctionInliner : public InlinerInterface {
 
   bool isLegalToInline(Operation *call, Operation *callable,
                        bool wouldBeCloned) const override {
-    // Only inline `func.func` ops.
-    if (!isa<func::FuncOp>(callable))
+    // Only inline `func.func` ops and coroutines that never suspend.
+    if (auto coroutine = dyn_cast<CoroutineOp>(callable)) {
+      if (!isNonSuspendingCoroutine(coroutine))
+        return false;
+    } else if (!isa<func::FuncOp>(callable)) {
       return false;
+    }
 
     // Only inline into SSACFG regions embedded within LLHD processes.
     if (!mayHaveSSADominance(*call->getParentRegion()))
@@ -72,14 +90,34 @@ struct FunctionInliner : public InlinerInterface {
   void handleTerminator(Operation *op, Block *newDest) const override {
     if (isa<mlir::ub::UnreachableOp>(op))
       return;
+    // The `llhd.return` of an inlined coroutine continues at the block after
+    // the call, like `func.return`.
+    if (auto returnOp = dyn_cast<ReturnOp>(op)) {
+      OpBuilder builder(op);
+      cf::BranchOp::create(builder, op->getLoc(), newDest,
+                           returnOp.getOperands());
+      op->erase();
+      return;
+    }
     InlinerInterface::handleTerminator(op, newDest);
+  }
+
+  void handleTerminator(Operation *op,
+                        ValueRange valuesToReplace) const override {
+    if (auto returnOp = dyn_cast<ReturnOp>(op)) {
+      for (auto [value, replacement] :
+           llvm::zip_equal(valuesToReplace, returnOp.getOperands()))
+        value.replaceAllUsesWith(replacement);
+      return;
+    }
+    InlinerInterface::handleTerminator(op, valuesToReplace);
   }
 };
 
 /// Pass implementation.
 struct InlineCallsPass
     : public llhd::impl::InlineCallsPassBase<InlineCallsPass> {
-  using CallStack = SmallSetVector<func::FuncOp, 8>;
+  using CallStack = SmallSetVector<Operation *, 8>;
   void runOnOperation() override;
   LogicalResult runOnRegion(Region &region, const SymbolTable &symbolTable,
                             CallStack &callStack);
@@ -103,7 +141,7 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
   FunctionInliner inliner(&getContext());
   InlinerConfig config;
   SmallVector<Operation *> callsToErase;
-  SmallVector<std::pair<Operation *, func::FuncOp>> inlineEndMarkers;
+  SmallVector<std::pair<Operation *, Operation *>> inlineEndMarkers;
 
   // Walk all calls in the HW module and inline each. Emit a diagnostic if a
   // call does not target a `func.func` op or the inliner fails for some reason.
@@ -117,7 +155,9 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
         assert(inlineEndMarkers.back().second == callStack.back());
         LLVM_DEBUG(llvm::dbgs()
                    << "- Finished @"
-                   << inlineEndMarkers.back().second.getSymName() << "\n");
+                   << SymbolTable::getSymbolName(inlineEndMarkers.back().second)
+                          .getValue()
+                   << "\n");
         inlineEndMarkers.pop_back();
         callStack.pop_back();
       }
@@ -127,46 +167,57 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
         if (failed(runOnRegion(nestedRegion, symbolTable, callStack)))
           return failure();
 
-      // We only care about calls.
-      auto callOp = dyn_cast<func::CallOp>(op);
-      if (!callOp)
+      // We only care about function calls and coroutine calls.
+      if (!isa<func::CallOp, CallCoroutineOp>(op))
         continue;
+      auto callOp = cast<CallOpInterface>(op);
+      auto symbol = cast<SymbolRefAttr>(callOp.getCallableForCallee());
+      auto *calledOp = symbolTable.lookup(symbol.getLeafReference());
 
-      // Make sure we're calling a `func.func`.
-      auto symbol = callOp.getCalleeAttr();
-      auto *calledOp = symbolTable.lookup(symbol.getAttr());
-      auto funcOp = dyn_cast<func::FuncOp>(calledOp);
-      if (!funcOp) {
-        auto d = callOp.emitError("function call cannot be inlined: call "
-                                  "target is not a regular function");
+      // A coroutine (SystemVerilog task) whose body cannot suspend runs to
+      // completion within the calling process, exactly like a function, so it
+      // is inlined like one. Calls to coroutines that may suspend are left in
+      // place for a later lowering to deal with.
+      Region *body = nullptr;
+      if (auto coroutineOp = dyn_cast<CoroutineOp>(calledOp)) {
+        if (!isNonSuspendingCoroutine(coroutineOp)) {
+          LLVM_DEBUG(llvm::dbgs()
+                     << "- Skipping suspending coroutine " << op << "\n");
+          continue;
+        }
+        body = coroutineOp.getCallableRegion();
+      } else if (auto funcOp = dyn_cast<func::FuncOp>(calledOp)) {
+        // Skip extern declarations (e.g. DPI-C imports) — nothing to inline.
+        if (funcOp.isDeclaration())
+          continue;
+        body = funcOp.getCallableRegion();
+      } else {
+        // Make sure we're calling a `func.func`.
+        auto d = op.emitError("function call cannot be inlined: call "
+                              "target is not a regular function");
         d.attachNote(calledOp->getLoc()) << "call target defined here";
         return failure();
       }
-
-      // Skip extern declarations (e.g. DPI-C imports) — nothing to inline.
-      if (funcOp.isDeclaration())
-        continue;
 
       // Ensure that we are not recursively inlining a function, which would
       // just expand infinitely in the IR. Recursive functions can't be fully
       // inlined, so leave this particular call as-is and keep inlining the
       // rest of the module.
-      if (!callStack.insert(funcOp)) {
-        LLVM_DEBUG(llvm::dbgs()
-                   << "- Skipping recursive call " << callOp << "\n");
+      if (!callStack.insert(calledOp)) {
+        LLVM_DEBUG(llvm::dbgs() << "- Skipping recursive call " << op << "\n");
         continue;
       }
-      inlineEndMarkers.push_back({op.getNextNode(), funcOp});
+      inlineEndMarkers.push_back({op.getNextNode(), calledOp});
 
       // Inline the function body and remember the call for later removal. The
       // `inlineCall` function will inline the function body *after* the call
       // op, which allows the loop to immediately visit the inlined ops and
       // handling nested calls.
-      LLVM_DEBUG(llvm::dbgs() << "- Inlining " << callOp << "\n");
-      if (failed(inlineCall(inliner, config.getCloneCallback(), callOp, funcOp,
-                            funcOp.getCallableRegion())))
-        return callOp.emitError("function call cannot be inlined");
-      callsToErase.push_back(callOp);
+      LLVM_DEBUG(llvm::dbgs() << "- Inlining " << op << "\n");
+      if (failed(inlineCall(inliner, config.getCloneCallback(), callOp,
+                            cast<CallableOpInterface>(calledOp), body)))
+        return op.emitError("function call cannot be inlined");
+      callsToErase.push_back(&op);
       ++numInlined;
     }
   }

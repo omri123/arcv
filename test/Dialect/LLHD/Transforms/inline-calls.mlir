@@ -135,3 +135,102 @@ func.func private @recSelf() {
   call @recSelf() : () -> ()
   return
 }
+
+// A coroutine (SystemVerilog task) that cannot suspend runs to completion
+// within the caller and is inlined like a function. Its `llhd.return`
+// continues after the call. Coroutines called from it are inlined in turn.
+// CHECK-LABEL: @NonSuspendingCoroutine
+hw.module @NonSuspendingCoroutine(in %a: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %sig = llhd.sig %c0_i42 : <i42>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.call_coroutine
+    // CHECK:        cf.cond_br %true, [[BB1:\^.+]], [[BB2:\^.+]]
+    // CHECK-NEXT: [[BB1]]:
+    // CHECK-NEXT:   llhd.drv %sig, %a after
+    // CHECK-NEXT:   cf.br [[BB2]]
+    // CHECK-NEXT: [[BB2]]:
+    // CHECK-NOT:    llhd.call_coroutine
+    // CHECK:        [[TMP:%.+]] = llhd.prb %sig
+    // CHECK-NEXT:   llhd.drv %sig, [[TMP]] after
+    // CHECK-NEXT:   cf.br [[BB3:\^.+]]
+    // CHECK-NEXT: [[BB3]]:
+    // CHECK-NEXT:   llhd.halt
+    %cond = hw.constant true
+    llhd.call_coroutine @maybeDrive(%cond, %a, %sig) : (i1, i42, !llhd.ref<i42>) -> ()
+    llhd.halt
+  }
+}
+
+// CHECK-DCE-NOT: @maybeDrive
+llhd.coroutine private @maybeDrive(%cond: i1, %value: i42, %ref: !llhd.ref<i42>) {
+  %t = llhd.constant_time <0ns, 1d>
+  cf.cond_br %cond, ^bb1, ^bb2
+^bb1:
+  llhd.drv %ref, %value after %t : i42
+  cf.br ^bb2
+^bb2:
+  llhd.call_coroutine @redrive(%ref) : (!llhd.ref<i42>) -> ()
+  llhd.return
+}
+
+// CHECK-DCE-NOT: @redrive
+llhd.coroutine private @redrive(%ref: !llhd.ref<i42>) {
+  %t = llhd.constant_time <0ns, 1d>
+  %0 = llhd.prb %ref : i42
+  llhd.drv %ref, %0 after %t : i42
+  llhd.return
+}
+
+// A coroutine that may suspend (`llhd.wait`) or halt (`llhd.halt`) is left in
+// place, also when it is called from a coroutine that is inlined.
+// CHECK-LABEL: @SuspendingCoroutine
+hw.module @SuspendingCoroutine(in %clk: i1) {
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
+    llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
+    // CHECK-NEXT: llhd.call_coroutine @stop()
+    llhd.call_coroutine @stop() : () -> ()
+    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
+    // CHECK-NEXT: llhd.halt
+    llhd.call_coroutine @callsWaitClk(%clk) : (i1) -> ()
+    llhd.halt
+  }
+}
+
+// CHECK-DCE: llhd.coroutine private @waitClk
+llhd.coroutine private @waitClk(%clk: i1) {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
+// CHECK-DCE: llhd.coroutine private @stop
+llhd.coroutine private @stop() {
+  llhd.halt
+}
+
+// CHECK-DCE-NOT: @callsWaitClk
+llhd.coroutine private @callsWaitClk(%clk: i1) {
+  llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
+  llhd.return
+}
+
+// A recursive coroutine cannot be fully inlined; the call that closes the
+// cycle is left in place.
+// CHECK-LABEL: @RecursiveCoroutine
+hw.module @RecursiveCoroutine() {
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK: llhd.call_coroutine @recCo()
+    llhd.call_coroutine @recCo() : () -> ()
+    llhd.halt
+  }
+}
+
+llhd.coroutine private @recCo() {
+  llhd.call_coroutine @recCo() : () -> ()
+  llhd.return
+}
