@@ -240,6 +240,18 @@ top). The driver therefore runs `opt -passes=internalize` keeping only the descr
 and renames the descriptor to `V<prefix>__arcModel` with `objcopy`. The final driver
 should ask arcilator for a symbol prefix instead.
 
+`$test$plusargs` and `$value$plusargs` become calls of `arcRuntimeIR_plusargsTest` and
+`arcRuntimeIR_plusargsValue` in the model (arcilator lowers `sim.plusargs.test` and
+`sim.plusargs.value` to them; the Arc runtime's own versions search the arguments given
+to `arcRuntimeSetCommandArgs`, or arcilator's `--jit-plusarg` in JIT runs). The same
+`objcopy` step renames the two calls to `V<prefix>__arcPlusargsTest` and
+`V<prefix>__arcPlusargsValue`, which the model class defines with Verilator's
+`VL_TESTPLUSARGS_I` and `VL_VALUEPLUSARGS_INW`: plusargs come from
+`VerilatedContext::commandArgs`, and matching and conversion are Verilator's own (cases
+`plusargs` and `plusargs_none`). Values are passed as 64-bit words, so widths above 64
+bits work; a real target receives the bits of a `double`. A `string` target is not
+supported yet (arcilator rejects the `sim.plusargs.value` of a string).
+
 The same `opt`/`llc` step is where code generation options for the model belong. One is
 known to pay: compiling the model without LLVM's SLP vectorizer was measured 5–11% faster
 on the cores (speed track, 2026-12-24); the driver does not set it yet.

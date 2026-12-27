@@ -599,6 +599,11 @@ ALL_CASES = [
     Case("slang_port_type", "slang_port_type", "pt"),
     # --no-assert leaves out assertion statements, as Verilator does.
     Case("noassert", "noassert", "na", flags=["--no-assert"]),
+    # $test$plusargs / $value$plusargs, without and with plusargs.
+    Case("plusargs_none", "plusargs", "pa"),
+    Case("plusargs", "plusargs", "pa", args=[
+        "+FOO", "+BAR", "+W=0123456789abcdef_fedcba9876543210ff", "+DW=-5", "+D=3",
+        "+D=9", "+B=1x01", "+S=hello_world", "+Q=12abc", "+R=2.25", "+E=3e2"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().

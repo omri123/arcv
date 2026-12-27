@@ -994,12 +994,32 @@ def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=N
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 extern "C" {{
 extern ArcRuntimeModelInfo {sym};
 // Writes out what the model printed (the Arc runtime buffers it apart from
 // stdio); defined in {p}__arcvio.o.
 void {p}__arcvFlushModelOutput();
+
+// `$test$plusargs` and `$value$plusargs` of the model: {p}__arc.o calls these
+// instead of the Arc runtime's versions (see the objcopy step of the driver),
+// so plusargs come from VerilatedContext::commandArgs, as in a Verilator model.
+uint32_t {p}__arcPlusargsTest(const char* prefix) {{
+    return VL_TESTPLUSARGS_I(prefix);
+}}
+uint32_t {p}__arcPlusargsValue(const char* format, uint64_t* words, uint32_t bits) {{
+    // At least two 32-bit words: Verilator's `%d` writes 64 bits.
+    const int nwords = bits > 64 ? VL_WORDS_I(bits) : 2;
+    std::vector<EData> buf(nwords, 0);
+    const IData found = VL_VALUEPLUSARGS_INW(bits, format, WDataOutP::external(buf.data()));
+    const int out = bits > 64 ? (bits + 63) / 64 : 1;
+    for (int i = 0; i < out; ++i) {{
+        words[i] = buf[2 * i];
+        if (2 * i + 1 < nwords) words[i] |= uint64_t(buf[2 * i + 1]) << 32;
+    }}
+    return found;
+}}
 }}
 
 // Layout of the header at the start of every Arc model state.
@@ -2039,7 +2059,11 @@ def main(argv):
             objcopy = shutil.which("objcopy") or shutil.which("llvm-objcopy")
         if not objcopy:
             die("cannot find objcopy or llvm-objcopy on PATH")
-        run_stage("objcopy", [objcopy, f"--redefine-sym={info_sym}={own_sym}", obj], log)
+        # The plusargs calls go to the model class (VerilatedContext's plusargs).
+        run_stage("objcopy", [objcopy, f"--redefine-sym={info_sym}={own_sym}",
+                              f"--redefine-sym=arcRuntimeIR_plusargsTest={prefix}__arcPlusargsTest",
+                              f"--redefine-sym=arcRuntimeIR_plusargsValue={prefix}__arcPlusargsValue",
+                              obj], log)
         # Output helper, compiled here against LLVM's headers.
         io_src = os.path.join(mdir, f"{prefix}__arcvio.cpp")
         io_obj = os.path.join(mdir, f"{prefix}__arcvio.o")
