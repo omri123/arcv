@@ -110,6 +110,12 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Turn mux chains on one value with at least this many "
                      "constants into switches (0 disables)"),
       llvm::cl::init(4)};
+  Option<unsigned> muxToIfMinOps{
+      *this, "mux-to-if-min-ops",
+      llvm::cl::desc("Turn muxes that share a condition into one branch when "
+                     "the logic moved into it costs at least this much (0 "
+                     "disables)"),
+      llvm::cl::init(4)};
   Option<bool> shouldSinkToUses{
       *this, "sink-to-uses",
       llvm::cl::desc("Move state reads next to their first use to shorten "

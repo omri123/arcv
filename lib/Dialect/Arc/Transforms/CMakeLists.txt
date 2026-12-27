@@ -4,6 +4,7 @@ add_circt_dialect_library(CIRCTArcTransforms
   ArcCanonicalizer.cpp
   CacheStableValues.cpp
   MuxChainsToSwitch.cpp
+  MuxGroupsToIf.cpp
   SinkToUses.cpp
   Dedup.cpp
   GroupArrayStates.cpp

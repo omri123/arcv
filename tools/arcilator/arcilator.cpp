@@ -153,6 +153,13 @@ static llvm::cl::opt<unsigned> switchMinCases(
                    "constants into switches (0 disables)"),
     llvm::cl::init(4), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> muxToIfMinOps(
+    "mux-to-if-min-ops",
+    llvm::cl::desc("Turn muxes that share a condition into one branch when "
+                   "the logic moved into it costs at least this much (0 "
+                   "disables)"),
+    llvm::cl::init(4), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldSinkToUses(
     "sink-to-uses",
     llvm::cl::desc("Move state reads next to their first use to shorten "
@@ -499,6 +506,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.switchMinCases = switchMinCases;
   loweringOpt.switchSets = switchSets;
   loweringOpt.shouldSinkToUses = shouldSinkToUses;
+  loweringOpt.muxToIfMinOps = muxToIfMinOps;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;

@@ -584,6 +584,33 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
   ];
 }
 
+def MuxGroupsToIf : Pass<"arc-mux-groups-to-if", "mlir::ModuleOp"> {
+  let summary = "Turn muxes that share a condition into one branch";
+  let description = [{
+    The muxes of one block keyed on the same condition become one `scf.if`
+    that yields all their values, and the operations only one side of those
+    muxes uses move into that side's region, so only the taken side is
+    computed. This rebuilds the `if`/`case` structure of combinational
+    processes that the lowering to Comb flattened into muxes. New regions are
+    processed in turn, which rebuilds nested branches.
+
+    Operations without memory effects move, and state reads that no write to
+    their state separates from the new `scf.if`. A group is converted only if
+    the operations moved into its regions have a cost of at least `min-ops`
+    (constants are free; a call counts the operations of its arc).
+  }];
+  let dependentDialects = ["mlir::scf::SCFDialect"];
+  let options = [
+    Option<"minOps", "min-ops", "unsigned", "4",
+      "Minimum cost of the operations moved into the branch">
+  ];
+  let statistics = [
+    Statistic<"numIfsCreated", "ifs-created", "Branches created">,
+    Statistic<"numMuxesReplaced", "muxes-replaced", "Muxes replaced">,
+    Statistic<"numOpsMoved", "ops-moved", "Operations moved into a branch">,
+  ];
+}
+
 def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
   let summary = "Move state reads next to their first use";
   let description = [{
