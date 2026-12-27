@@ -2009,6 +2009,17 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
           builder, fp.loc,
           moore::RefType::get(cast<moore::UnpackedType>(fp.type)), fp.name,
           Value());
+    } else if (!isa<moore::WrapperType>(fp.type)) {
+      // A modport input arrives as a value. Drive it onto a local net, as a
+      // regular input port does, so that procedures read the net: a
+      // procedure that waits for an edge of the block argument itself
+      // compares the argument with itself and never sees it change.
+      auto netOp = moore::NetOp::create(
+          builder, fp.loc,
+          moore::NetType::get(cast<moore::UnpackedType>(fp.type)), fp.name,
+          moore::NetKind::Wire, Value());
+      moore::ContinuousAssignOp::create(builder, fp.loc, netOp, fp.arg);
+      portValue = netOp;
     } else {
       portValue = fp.arg;
     }

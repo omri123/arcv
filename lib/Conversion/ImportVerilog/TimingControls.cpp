@@ -430,6 +430,20 @@ struct SimpleClockChecker {
                        bool allowUnpacked = false) {
     using slang::analysis::DriverFlags;
     using slang::analysis::DriverKind;
+    // A modport input names a member of the connected interface instance
+    // (ImportVerilog drives it onto a local net of the module, like an input
+    // port): it is simple if that member is.
+    if (auto *mpp = symbol.as_if<slang::ast::ModportPortSymbol>()) {
+      if (mpp->direction != slang::ast::ArgumentDirection::In ||
+          !mpp->internalSymbol)
+        return false;
+      auto *member = mpp->internalSymbol->as_if<slang::ast::ValueSymbol>();
+      if (!member)
+        return false;
+      if (auto *net = member->as_if<slang::ast::NetSymbol>())
+        return isSimpleNet(*net);
+      return isPlainVariable(*member, allowUnpacked);
+    }
     if (isSimpleInputPort(symbol))
       return true;
     if (symbol.kind != slang::ast::SymbolKind::Variable)
@@ -638,6 +652,9 @@ struct SimpleClockChecker {
   bool isVariablePath(const slang::ast::Expression &expr, bool viaNet) {
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>())
       return isPlainVariable(named->symbol, /*allowUnpacked=*/true);
+    if (auto *hier = expr.as_if<slang::ast::HierarchicalValueExpression>())
+      return hier->symbol.kind == slang::ast::SymbolKind::ModportPort &&
+             isPlainVariable(hier->symbol, /*allowUnpacked=*/true);
     if (auto *select = expr.as_if<slang::ast::ElementSelectExpression>()) {
       auto &type = *select->value().type;
       if (type.isIntegral())
@@ -655,6 +672,16 @@ struct SimpleClockChecker {
     return false;
   }
 
+  /// A net that is a simple input port, or an alias net of a simple value
+  /// that Verilator inlines into the events reading it.
+  bool isSimpleNet(const slang::ast::NetSymbol &net) {
+    if (isSimpleInputPort(net))
+      return true;
+    auto *driver = getAliasDriver(net);
+    return driver && isInlinedDriver(net, *driver) &&
+           isSimple(*driver, /*viaNet=*/true);
+  }
+
   bool isSimple(const slang::ast::Expression &expr, bool viaNet = false) {
     // An implicit conversion that only changes the value domain (`bit` to
     // `logic` of a net) is a buffer.
@@ -668,15 +695,15 @@ struct SimpleClockChecker {
       return isSimpleLogic(expr, 0, viaNet);
     }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
-      if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>()) {
-        if (isSimpleInputPort(*net))
-          return true;
-        auto *driver = getAliasDriver(*net);
-        return driver && isInlinedDriver(*net, *driver) &&
-               isSimple(*driver, /*viaNet=*/true);
-      }
+      if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>())
+        return isSimpleNet(*net);
       return isPlainVariable(named->symbol);
     }
+    // A member accessed through a modport of an interface port (`bus.clk`):
+    // slang refers to it by a hierarchical value of the modport port.
+    if (auto *hier = expr.as_if<slang::ast::HierarchicalValueExpression>())
+      return hier->symbol.kind == slang::ast::SymbolKind::ModportPort &&
+             isPlainVariable(hier->symbol);
     if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
       using slang::ast::UnaryOperator;
       return (unary->op == UnaryOperator::BitwiseNot ||
