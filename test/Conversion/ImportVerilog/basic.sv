@@ -1919,7 +1919,11 @@ module TimeConversion2;
   // CHECK-DAG: [[TMP:%.+]] = moore.constant_time 123400 fs
   // CHECK-DAG: moore.variable {{.*}} : <time>
   time t = 1234;
-  // CHECK-DAG: [[TMP:%.+]] = moore.constant 123 : i32
+  // 12.34 ps in a 100 fs unit is rounded: (12340 + 50) / 100.
+  // CHECK-DAG: [[T:%.+]] = moore.constant 12340 : l64
+  // CHECK-DAG: [[H:%.+]] = moore.constant 50 : l64
+  // CHECK-DAG: [[A:%.+]] = moore.add [[T]], [[H]] : l64
+  // CHECK-DAG: moore.divu [[A]], {{%.+}} : l64
   // CHECK-DAG: moore.variable {{.*}} : <i32>
   int i = 12.34ps;
 endmodule
@@ -3845,11 +3849,16 @@ endfunction
 
 // CHECK-LABEL: func.func private @TimeFormat(
 function void TimeFormat(time x);
+  // The time in the unit (rounded), printed in the finest precision of the
+  // design.
   // CHECK: [[TMP1:%.+]] = moore.time_to_logic
+  // CHECK: [[HALF:%.+]] = moore.constant
+  // CHECK: [[ADD:%.+]] = moore.add [[TMP1]], [[HALF]]
   // CHECK: [[TMP2:%.+]] = moore.constant
-  // CHECK: [[TMP3:%.+]] = moore.divu [[TMP1]], [[TMP2]]
+  // CHECK: [[TMP3:%.+]] = moore.divu [[ADD]], [[TMP2]]
   // CHECK: [[TMP4:%.+]] = moore.logic_to_int [[TMP3]]
-  // CHECK: moore.fmt.int decimal [[TMP4]], align right, pad space width 20
+  // CHECK: [[TMP5:%.+]] = moore.mul [[TMP4]], {{%.+}} : i64
+  // CHECK: moore.fmt.int decimal [[TMP5]], align right, pad space width 20
   $display("%t", x);
   // CHECK: moore.fmt.int decimal {{%.+}}, align right, pad space width 42
   $display("%42t", x);

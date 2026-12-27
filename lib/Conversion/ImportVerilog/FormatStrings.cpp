@@ -362,11 +362,35 @@ struct FormatStringParser {
   // Verilator does.
   LogicalResult emitTime(const slang::ast::Expression &arg,
                          const FormatOptions &options) {
-    // Handle the time argument and convert it to a 64 bit integer.
-    auto value = context.convertRvalueExpression(
-        arg, moore::IntType::getInt(context.getContext(), 64));
-    if (!value)
-      return failure();
+    // The time argument is a time in the current unit. Print it in the
+    // finest time precision of the design (Verilator's default
+    // `$timeformat` unit), rounded for a real time.
+    auto i64 = moore::IntType::getInt(context.getContext(), 64);
+    uint64_t unit = timeScaleValueInFemtoseconds(context.timeScale.base);
+    uint64_t precision = context.getGlobalTimePrecision();
+    uint64_t factor = unit >= precision ? unit / precision : 1;
+    Value value;
+    if (arg.type->isFloating()) {
+      auto real = context.convertRvalueExpression(
+          arg, moore::RealType::get(context.getContext(), moore::RealWidth::f64));
+      if (!real)
+        return failure();
+      if (factor != 1)
+        real = moore::MulRealOp::create(
+            builder, loc, real,
+            moore::ConstantRealOp::create(
+                builder, loc, real.getType(),
+                builder.getF64FloatAttr(double(factor))));
+      value = moore::RealToIntOp::create(builder, loc, i64, real);
+    } else {
+      value = context.convertRvalueExpression(arg, i64);
+      if (!value)
+        return failure();
+      if (factor != 1)
+        value = moore::MulOp::create(
+            builder, loc, value,
+            moore::ConstantOp::create(builder, loc, i64, factor));
+    }
 
     // Create an integer formatting fragment. `%0t` (slang reports the `0` as
     // zero padding without a width) asks for the minimum width, like `%0d`.

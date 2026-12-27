@@ -126,6 +126,46 @@ Value ImportVerilog::getSelectIndex(Context &context, Location loc, Value index,
   return moore::SubOp::create(builder, loc, offsetConst, index);
 }
 
+/// A time scale value (unit or precision) as a number of femtoseconds.
+uint64_t circt::ImportVerilog::timeScaleValueInFemtoseconds(
+    const slang::TimeScaleValue &value) {
+  auto exp = static_cast<unsigned>(value.unit);
+  assert(exp <= 5);
+  exp = 5 - exp;
+  auto scale = static_cast<uint64_t>(value.magnitude);
+  while (exp-- > 0)
+    scale *= 1000;
+  return scale;
+}
+
+uint64_t Context::getGlobalTimePrecision() {
+  if (globalTimePrecision)
+    return *globalTimePrecision;
+  uint64_t finest = timeScaleValueInFemtoseconds(slang::TimeScale().precision);
+  bool any = false;
+  compilation.getRoot().visit(slang::ast::makeVisitor(
+      [&](auto &visitor, const slang::ast::InstanceBodySymbol &body) {
+        if (auto scale = body.getTimeScale()) {
+          auto precision = timeScaleValueInFemtoseconds(scale->precision);
+          finest = any ? std::min(finest, precision) : precision;
+          any = true;
+        }
+        visitor.visitDefault(body);
+      }));
+  globalTimePrecision = finest;
+  return finest;
+}
+
+/// The precision delays are rounded to, as a number of femtoseconds: the
+/// finest time precision of the design. This is what Verilator does (it
+/// schedules in one global precision), not the precision of the current
+/// module that IEEE 1800-2023 § 3.14.1 describes: with `timeunit 1ns;
+/// timeprecision 100ps;` next to a module with a 1 ps precision, `#1.26` is
+/// 1.26 ns there.
+static uint64_t getTimePrecisionInFemtoseconds(Context &context) {
+  return context.getGlobalTimePrecision();
+}
+
 /// Get the currently active timescale as an integer number of femtoseconds.
 static uint64_t getTimeScaleInFemtoseconds(Context &context) {
   static_assert(int(slang::TimeUnit::Seconds) == 0);
@@ -2497,11 +2537,13 @@ struct RvalueExprVisitor : public ExprVisitor {
 
   // Handle time literals.
   Value visit(const slang::ast::TimeLiteral &expr) {
-    // The time literal is expressed in the current time scale. Determine the
-    // conversion factor to convert the literal from the current time scale into
-    // femtoseconds, and round the scaled value to femtoseconds.
+    // The time literal is expressed in the current time unit. It is rounded
+    // to the time precision of delays (see `getTimePrecisionInFemtoseconds`),
+    // as Verilator does, and expressed in femtoseconds.
     double scale = getTimeScaleInFemtoseconds(context);
-    double value = std::round(expr.getValue() * scale);
+    double precision = getTimePrecisionInFemtoseconds(context);
+    double value =
+        std::round(expr.getValue() * (scale / precision)) * precision;
     assert(value >= 0.0);
 
     // Check that the value does not exceed what we can represent in the IR.
@@ -3959,9 +4001,15 @@ Value Context::materializePackedToSBVConversion(Value value, Location loc,
   // timescale.
   if (isa<moore::TimeType>(packedType) &&
       moore::isIntType(intType, 64, moore::Domain::FourValued)) {
+    // The time in the current unit, rounded (`$time` of 2.6 ns in a 1 ns unit
+    // is 3, as in Verilator), not truncated.
     value = builder.createOrFold<moore::TimeToLogicOp>(loc, value);
-    auto scale = moore::ConstantOp::create(builder, loc, intType,
-                                           getTimeScaleInFemtoseconds(*this));
+    uint64_t unit = getTimeScaleInFemtoseconds(*this);
+    if (unit > 1) {
+      auto half = moore::ConstantOp::create(builder, loc, intType, unit / 2);
+      value = builder.createOrFold<moore::AddOp>(loc, value, half);
+    }
+    auto scale = moore::ConstantOp::create(builder, loc, intType, unit);
     return builder.createOrFold<moore::DivUOp>(loc, value, scale);
   }
 
@@ -4158,8 +4206,9 @@ Value Context::materializeConversion(Type type, Value value, bool isSigned,
       return builder.createOrFold<moore::OpenUArrayFromUnpackedArrayOp>(
           loc, type, value);
   }
-  // Handle Real To Int conversion
-  if (dstInt && isa<moore::RealType>(value.getType())) {
+  // Handle Real To Int conversion (a real time is handled below).
+  if (dstInt && isa<moore::RealType>(value.getType()) &&
+      !isa<moore::TimeType>(type)) {
     auto twoValInt = builder.createOrFold<moore::RealToIntOp>(
         loc, dstInt.getTwoValued(), value);
     return materializeConversion(type, twoValInt, true, loc, fallible);
@@ -4191,15 +4240,23 @@ Value Context::materializeConversion(Type type, Value value, bool isSigned,
 
   // Handle f64/f32 to time conversion
   if (isa<moore::TimeType>(type) && isa<moore::RealType>(value.getType())) {
+    // A real time in the current unit is rounded to the time precision of
+    // delays (see `getTimePrecisionInFemtoseconds`), as Verilator does, and
+    // expressed in femtoseconds.
     auto intType =
         moore::IntType::get(builder.getContext(), 64, Domain::TwoValued);
     Type floatType =
         getBuiltinFloatType(cast<moore::RealType>(value.getType()));
+    uint64_t unit = getTimeScaleInFemtoseconds(*this);
+    uint64_t precision = getTimePrecisionInFemtoseconds(*this);
     auto scale = moore::ConstantRealOp::create(
         builder, loc, value.getType(),
-        FloatAttr::get(floatType, getTimeScaleInFemtoseconds(*this)));
+        FloatAttr::get(floatType, double(unit) / double(precision)));
     auto scaled = builder.createOrFold<moore::MulRealOp>(loc, value, scale);
-    auto asInt = moore::RealToIntOp::create(builder, loc, intType, scaled);
+    Value asInt = moore::RealToIntOp::create(builder, loc, intType, scaled);
+    if (precision != 1)
+      asInt = builder.createOrFold<moore::MulOp>(
+          loc, asInt, moore::ConstantOp::create(builder, loc, intType, precision));
     auto asLogic = moore::IntToLogicOp::create(builder, loc, asInt);
     return moore::LogicToTimeOp::create(builder, loc, asLogic);
   }

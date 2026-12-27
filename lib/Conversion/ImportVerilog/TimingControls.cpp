@@ -108,8 +108,15 @@ struct DelayControlVisitor {
 
   // Handle delays.
   LogicalResult visit(const slang::ast::DelayControl &ctrl) {
+    // slang converts a real delay to the integral `time` type, which would
+    // round it to the time unit; convert the real itself instead, so that it
+    // is rounded to the time precision.
+    const slang::ast::Expression *expr = &ctrl.expr;
+    if (auto *conv = expr->as_if<slang::ast::ConversionExpression>();
+        conv && conv->operand().type->isFloating())
+      expr = &conv->operand();
     auto delay = context.convertRvalueExpression(
-        ctrl.expr, moore::TimeType::get(builder.getContext()));
+        *expr, moore::TimeType::get(builder.getContext()));
     if (!delay)
       return failure();
     moore::WaitDelayOp::create(builder, loc, delay);

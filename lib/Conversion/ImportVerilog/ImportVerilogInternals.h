@@ -45,6 +45,9 @@ getCanonicalBody(const slang::ast::InstanceSymbol &inst) {
   return body == nullptr ? &inst.body : body;
 }
 
+/// A time scale value (unit or precision) as a number of femtoseconds.
+uint64_t timeScaleValueInFemtoseconds(const slang::TimeScaleValue &value);
+
 /// Port lowering information.
 struct PortLowering {
   const slang::ast::PortSymbol &ast;
@@ -864,6 +867,11 @@ struct Context {
 
   /// The time scale currently in effect.
   slang::TimeScale timeScale;
+  /// The finest time precision of the design in femtoseconds: the unit in
+  /// which `%t` prints times (Verilator's default `$timeformat`). Computed on
+  /// first use (see `getGlobalTimePrecision`).
+  std::optional<uint64_t> globalTimePrecision;
+  uint64_t getGlobalTimePrecision();
 
   /// The innermost slang scope of the statement being converted (a block, a
   /// subroutine, or the scope of a procedure), from which `%m` and the scope
