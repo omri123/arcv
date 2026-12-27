@@ -564,8 +564,9 @@ static LogicalResult processBuffer(
   // except that circt-verilog's `llhd-inline-calls` inlines the tasks that
   // cannot suspend. Reject a call that is left before the pipeline: a process
   // that only calls a task looks free of side effects and would be removed,
-  // dropping the task's output, and a task left over made the LLVM lowering
-  // abort.
+  // dropping the task's output. A task left over without a call (one exported
+  // through DPI, or one whose callers were removed as dead after circt-verilog
+  // inlined calls) is rejected too: it made the LLVM lowering abort.
   {
     bool unsupported = false;
     module->walk([&](llhd::CallCoroutineOp call) {
@@ -575,6 +576,14 @@ static LogicalResult processBuffer(
                           "cannot suspend, inlined by circt-verilog";
       unsupported = true;
     });
+    if (!unsupported)
+      module->walk([&](llhd::CoroutineOp coroutine) {
+        coroutine.emitError()
+            << "unsupported task `" << coroutine.getSymName()
+            << "`: arcilator supports only SystemVerilog tasks that cannot "
+               "suspend, inlined by circt-verilog";
+        unsupported = true;
+      });
     if (unsupported)
       return failure();
   }

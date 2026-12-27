@@ -1,4 +1,4 @@
-// RUN: arcilator %s --verify-diagnostics
+// RUN: arcilator %s --verify-diagnostics --split-input-file
 
 // A call of a SystemVerilog task (`llhd.coroutine`) that is left in the input
 // is rejected with an error naming the task. circt-verilog inlines the tasks
@@ -31,5 +31,22 @@ hw.module @top() {
     llhd.call_coroutine @wait() : () -> ()
     llhd.halt
   }
+  hw.output
+}
+
+// -----
+
+// A task left over without a call (here one exported through DPI) is rejected
+// too. Before, it made the LLVM lowering abort.
+
+// expected-error @below {{unsupported task `exported`: arcilator supports only SystemVerilog tasks that cannot suspend, inlined by circt-verilog}}
+llhd.coroutine @exported() {
+  %0 = llhd.constant_time <1000000fs, 0d>
+  llhd.wait delay %0, ^bb1
+^bb1:
+  llhd.return
+}
+
+hw.module @top() {
   hw.output
 }
