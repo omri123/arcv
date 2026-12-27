@@ -166,6 +166,13 @@ struct FormatStringParser {
 
     case 's':
       return emitString(arg, options);
+    case 'p': {
+      auto value = context.convertRvalueExpression(arg);
+      if (!value)
+        return failure();
+      return emitPattern(value, *arg.type, /*topLevel=*/true,
+                         options.zeroPad);
+    }
     case 'c':
       return emitChar(arg, options);
 
@@ -173,6 +180,102 @@ struct FormatStringParser {
       return mlir::emitError(loc)
              << "unsupported format specifier `" << fullSpecifier << "`";
     }
+  }
+
+  /// Emit a value with `%p` (IEEE 1800-2023 § 21.2.1.7, "assignment pattern
+  /// format"), as the reference simulator (Verilator 5.054) prints it:
+  /// - an integral value on its own in decimal, minimal width, signed if its
+  ///   type is (`%0p`: `'h` and minimal hexadecimal);
+  /// - an element of an unpacked array or struct as `'h` and minimal
+  ///   hexadecimal;
+  /// - an unpacked struct as `'{name:value, ...}`, a fixed-size unpacked
+  ///   array as `'{value, ...}` from the lowest index to the highest;
+  /// - a string in double quotes, a real as `%g`.
+  /// Enums and dynamic types (queues, dynamic and associative arrays,
+  /// classes) are rejected.
+  LogicalResult emitPattern(Value value, const slang::ast::Type &type,
+                            bool topLevel, bool zeroPad) {
+    const auto &ct = type.getCanonicalType();
+    if (ct.isEnum())
+      return mlir::emitError(loc) << "unsupported `%p` of an enum value";
+    if (ct.isIntegral()) {
+      auto bits = context.convertToSimpleBitVector(value);
+      if (!bits)
+        return failure();
+      if (topLevel && !zeroPad) {
+        fragments.push_back(moore::FormatIntOp::create(
+            builder, loc, bits, IntFormat::Decimal, IntAlign::Right,
+            IntPadding::Space, builder.getI32IntegerAttr(0), ct.isSigned()));
+        return success();
+      }
+      emitLiteral("'h");
+      fragments.push_back(moore::FormatIntOp::create(
+          builder, loc, bits, IntFormat::HexLower, IntAlign::Right,
+          IntPadding::Zero, builder.getI32IntegerAttr(0), false));
+      return success();
+    }
+    if (ct.isFloating()) {
+      auto real = context.materializeConversion(
+          moore::RealType::get(context.getContext(), moore::RealWidth::f64),
+          value, false, loc);
+      if (!real)
+        return failure();
+      fragments.push_back(moore::FormatRealOp::create(
+          builder, loc, real, RealFormat::General, IntAlign::Right, nullptr,
+          nullptr));
+      return success();
+    }
+    if (ct.isString()) {
+      emitLiteral("\"");
+      auto fmt = context.materializeConversion(
+          builder.getType<moore::FormatStringType>(), value, false, loc);
+      if (!fmt)
+        return failure();
+      fragments.push_back(fmt);
+      emitLiteral("\"");
+      return success();
+    }
+    if (const auto *st = ct.as_if<slang::ast::UnpackedStructType>()) {
+      emitLiteral("'{");
+      bool first = true;
+      for (const auto *field : st->fields) {
+        if (!first)
+          emitLiteral(", ");
+        first = false;
+        emitLiteral((Twine(field->name) + ":").str());
+        auto fieldType = context.convertType(field->getType());
+        if (!fieldType)
+          return failure();
+        Value fieldValue = moore::StructExtractOp::create(
+            builder, loc, fieldType, builder.getStringAttr(field->name),
+            value);
+        if (failed(emitPattern(fieldValue, field->getType(),
+                               /*topLevel=*/false, zeroPad)))
+          return failure();
+      }
+      emitLiteral("}");
+      return success();
+    }
+    if (const auto *arr = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+      auto elementType = context.convertType(arr->elementType);
+      if (!elementType)
+        return failure();
+      emitLiteral("'{");
+      auto range = arr->range;
+      for (int32_t i = range.lower(); i <= range.upper(); ++i) {
+        if (i != range.lower())
+          emitLiteral(", ");
+        Value element = moore::ExtractOp::create(
+            builder, loc, elementType, value, range.translateIndex(i));
+        if (failed(emitPattern(element, arr->elementType, /*topLevel=*/false,
+                               zeroPad)))
+          return failure();
+      }
+      emitLiteral("}");
+      return success();
+    }
+    return mlir::emitError(loc)
+           << "unsupported `%p` of a value of type " << type.toString();
   }
 
   /// Emit an integer value with the given format.
