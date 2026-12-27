@@ -279,13 +279,40 @@ struct PackageVisitor : public BaseVisitor {
 
 namespace {
 /// Find anything in a statement that may suspend the process: a timing
-/// control, a wait, a fork, an intra-assignment delay, or a task call (tasks
-/// may wait).
+/// control, a wait, a fork, an intra-assignment delay, or a call of a task that
+/// may suspend. A task is looked into: one whose body cannot suspend runs to
+/// completion within the caller, like a function, and is inlined like one
+/// (see LLHD's InlineCalls). DPI-imported tasks, class methods (which may be
+/// overridden) and recursive tasks count as suspending.
 struct SuspensionFinder
     : public slang::ast::ASTVisitor<SuspensionFinder,
                                     slang::ast::VisitFlags::Statements |
                                         slang::ast::VisitFlags::Expressions> {
   bool found = false;
+  /// The tasks whose bodies are being searched, to detect recursion.
+  SmallVector<const slang::ast::SubroutineSymbol *> activeTasks;
+  /// Results for tasks already searched, shared with nested finders. A result
+  /// that is pessimistic because of recursion is still a safe answer.
+  std::shared_ptr<DenseMap<const slang::ast::SubroutineSymbol *, bool>>
+      taskCache = std::make_shared<
+          DenseMap<const slang::ast::SubroutineSymbol *, bool>>();
+
+  bool taskMaySuspend(const slang::ast::SubroutineSymbol &task) {
+    if (task.flags.has(slang::ast::MethodFlags::DPIImport) || task.thisVar)
+      return true;
+    if (llvm::is_contained(activeTasks, &task))
+      return true;
+    if (auto it = taskCache->find(&task); it != taskCache->end())
+      return it->second;
+    SuspensionFinder inner;
+    inner.activeTasks = activeTasks;
+    inner.activeTasks.push_back(&task);
+    inner.taskCache = taskCache;
+    task.getBody().visit(inner);
+    (*taskCache)[&task] = inner.found;
+    return inner.found;
+  }
+
   void handle(const slang::ast::TimedStatement &) { found = true; }
   void handle(const slang::ast::WaitStatement &) { found = true; }
   void handle(const slang::ast::WaitForkStatement &) { found = true; }
@@ -309,7 +336,8 @@ struct SuspensionFinder
     if (!expr.isSystemCall()) {
       auto *subroutine =
           std::get<const slang::ast::SubroutineSymbol *>(expr.subroutine);
-      if (subroutine->subroutineKind == slang::ast::SubroutineKind::Task)
+      if (subroutine->subroutineKind == slang::ast::SubroutineKind::Task &&
+          taskMaySuspend(*subroutine))
         found = true;
     }
     visitDefault(expr);

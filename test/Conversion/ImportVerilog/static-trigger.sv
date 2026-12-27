@@ -20,6 +20,20 @@ module StaticTrigger;
   task automatic waitATick;
     #1;
   endtask
+  task automatic show(input logic [3:0] v);
+    $display("v=%0d", v);
+  endtask
+  task automatic showTwice(input logic [3:0] v);
+    show(v);
+    show(v);
+  endtask
+  task automatic showThenWait(input logic [3:0] v);
+    show(v);
+    waitATick();
+  endtask
+  task automatic recurse(input int n);
+    if (n > 0) recurse(n - 1);
+  endtask
 
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
   always @(a) $display("a=%0d", a);
@@ -38,9 +52,15 @@ module StaticTrigger;
   // A function call cannot suspend.
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
   always @(a) $display("%0d", f(a));
+  // A call of a task whose body cannot suspend, also through other tasks,
+  // runs to completion like a function call.
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(a) show(a);
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger}
+  always @(a) showTwice(a);
 
-  // A delay, a wait, an event control or a fork in the body, a task call, an
-  // intra-assignment delay: the procedure waits elsewhere.
+  // A delay, a wait, an event control or a fork in the body, a call of a task
+  // that waits, an intra-assignment delay: the procedure waits elsewhere.
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a) begin $display("a"); #1 $display("later"); end
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
@@ -51,6 +71,11 @@ module StaticTrigger;
   always @(a) fork $display("f"); join
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a) waitATick();
+  // A task that calls a task that waits; a recursive task.
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) showThenWait(a);
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  always @(a) recurse(idx);
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a) y = #1 a;
 
