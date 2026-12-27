@@ -10,7 +10,13 @@ this directory to that source, in name order, with `apply-patches.cmake`
   (`CIRCT_SLANG_BUILD_FROM_SOURCE=OFF`) is refused while this directory has
   patches, since they could not be applied to it;
 - a change to a patch re-runs the patch step (the patches' hash is part of
-  the command line).
+  the command line);
+- after `FetchContent_MakeAvailable(slang)` the configuration checks that
+  every patch is applied to the sources that are built (`git apply --reverse
+  --check` in `slang_SOURCE_DIR`), and stops otherwise. This catches the ways
+  around the patch step: `FETCHCONTENT_SOURCE_DIR_SLANG` pointing at
+  unpatched sources, and `FETCHCONTENT_FULLY_DISCONNECTED=ON` over stale
+  unpatched sources in `_deps`.
 
 Each patch relaxes a rule where slang rejects a construct that Verilator 5.054
 (the reference of the arcv project) accepts, and is kept minimal. Each has a

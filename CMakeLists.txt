@@ -601,6 +601,30 @@ if(CIRCT_SLANG_FRONTEND_ENABLED)
     set(SLANG_USE_THREADS OFF)  # avoid race condition in BS::thread_pool
     FetchContent_MakeAvailable(slang)
 
+    # arcv: the patch step does not run for every way of providing the
+    # sources (FETCHCONTENT_SOURCE_DIR_SLANG skips it; FETCHCONTENT_FULLY_
+    # DISCONNECTED reuses whatever is in _deps). Check that every patch is
+    # applied to the sources that are built, and stop otherwise.
+    find_program(ARCV_GIT_EXECUTABLE git)
+    foreach(patch IN LISTS ARCV_SLANG_PATCHES)
+      get_filename_component(patch_name "${patch}" NAME)
+      if(NOT ARCV_GIT_EXECUTABLE)
+        message(FATAL_ERROR "arcv: git is needed to check the slang patches")
+      endif()
+      execute_process(
+        COMMAND "${ARCV_GIT_EXECUTABLE}" apply --reverse --check "${patch}"
+        WORKING_DIRECTORY "${slang_SOURCE_DIR}"
+        RESULT_VARIABLE patch_applied OUTPUT_QUIET ERROR_QUIET)
+      if(NOT patch_applied EQUAL 0)
+        message(FATAL_ERROR
+          "arcv: slang patch ${patch_name} is not applied to the slang "
+          "sources in ${slang_SOURCE_DIR}. Do not point "
+          "FETCHCONTENT_SOURCE_DIR_SLANG at unpatched sources, and do not "
+          "reuse unpatched fetched sources with FETCHCONTENT_FULLY_"
+          "DISCONNECTED; see arcv/patches/slang/README.md.")
+      endif()
+    endforeach()
+
     # The vendored Boost.Regex headers can otherwise discover an unrelated
     # system Boost installation through the global include paths.  Force the
     # header-only fallback into standalone mode so it does not require a
