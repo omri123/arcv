@@ -27,6 +27,7 @@
 #include "circt/Dialect/Emit/EmitPasses.h"
 #include "circt/Dialect/HW/HWPasses.h"
 #include "circt/Dialect/LLHD/LLHDDialect.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LTL/LTLDialect.h"
 #include "circt/Dialect/OM/OMDialect.h"
 #include "circt/Dialect/OM/OMPasses.h"
@@ -548,6 +549,22 @@ static LogicalResult processBuffer(
     return failure();
   if (shouldAddDataLayoutAttribute && failed(addDataLayoutAttribute(*module)))
     return failure();
+
+  // SystemVerilog tasks (`llhd.coroutine`) are not supported yet. Reject a
+  // call of one before the pipeline: a process that only calls a task looks
+  // free of side effects and would be removed, dropping the task's output, and
+  // a task left over made the LLVM lowering abort.
+  {
+    bool unsupported = false;
+    module->walk([&](llhd::CallCoroutineOp call) {
+      call.emitError() << "unsupported call of task `"
+                       << call.getCallee()
+                       << "`: arcilator does not support SystemVerilog tasks";
+      unsupported = true;
+    });
+    if (unsupported)
+      return failure();
+  }
 
   // Lower HwModule to Arc model.
   PassManager pmArc(&context);
