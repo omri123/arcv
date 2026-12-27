@@ -538,7 +538,22 @@ struct ModuleVisitor : public BaseVisitor {
   // a separate op, named with the instance name as a prefix.
   LogicalResult
   expandInterfaceInstance(const slang::ast::InstanceSymbol &instNode) {
-    auto prefix = (Twine(blockNamePrefix) + instNode.name + "_").str();
+    // Slang clears the name of the elements of an interface instance array;
+    // name them after the array and their indices (`ifs_0_`), as for module
+    // instance arrays.
+    SmallString<64> instName;
+    if (instNode.arrayPath.empty()) {
+      instName += instNode.name;
+    } else {
+      instName += instNode.getArrayName();
+      slang::SmallVector<slang::ConstantRange, 4> dims;
+      instNode.getArrayDimensions(dims);
+      for (auto [dim, index] : llvm::zip(dims, instNode.arrayPath)) {
+        instName += '_';
+        Twine(dim.lower() + int32_t(index)).toVector(instName);
+      }
+    }
+    auto prefix = (Twine(blockNamePrefix) + instName + "_").str();
     auto lowering = std::make_unique<InterfaceLowering>();
     Context::ValueSymbolScope scope(context.valueSymbols);
 
@@ -1537,9 +1552,19 @@ struct ModulePredeclaration {
     auto loc = context.convertLocation(member.location);
     if (const auto *instNode = member.as_if<slang::ast::InstanceSymbol>()) {
       if (instNode->body.getDefinition().definitionKind ==
-          slang::ast::DefinitionKind::Interface)
+              slang::ast::DefinitionKind::Interface &&
+          !context.interfaceInstances.lookup(instNode))
         return ModuleVisitor(context, loc, blockNamePrefix)
             .expandInterfaceInstance(*instNode);
+      return success();
+    }
+
+    // Expand the elements of interface instance arrays up front too, so that
+    // module instances can connect them to their interface ports.
+    if (const auto *arrNode = member.as_if<slang::ast::InstanceArraySymbol>()) {
+      for (const auto *element : arrNode->elements)
+        if (failed(predeclareInterfaceMember(*element, blockNamePrefix)))
+          return failure();
       return success();
     }
 

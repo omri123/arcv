@@ -393,7 +393,9 @@ struct SimpleClockChecker {
       return true;
     if (!visitedNets.insert(&symbol).second)
       return false;
-    auto it = instances.find(body);
+    // The instances are listed by canonical body; an element of an instance
+    // array (or any instance sharing a canonical body) has a body of its own.
+    auto it = instances.find(getCanonicalBody(*body->parentInstance));
     if (it == instances.end() || it->second.empty())
       return false;
     for (auto *instance : it->second) {
