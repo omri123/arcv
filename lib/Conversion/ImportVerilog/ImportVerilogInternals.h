@@ -80,6 +80,10 @@ struct FlattenedIfacePort {
   /// Slot index in the module signature; see `PortLowering::outputIdx`.
   std::optional<unsigned> outputIdx;
   std::optional<unsigned> inputIdx;
+  /// For an interface port connected to an interface instance array, the
+  /// position of the element in declaration order (see
+  /// `collectInterfaceElements`); 0 otherwise.
+  unsigned elementIndex = 0;
 };
 
 /// Lowering information for an expanded interface instance. Maps each interface

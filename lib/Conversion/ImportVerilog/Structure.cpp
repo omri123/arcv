@@ -79,6 +79,28 @@ static void guessNamespacePrefix(const slang::ast::Symbol &symbol,
 // Base Visitor
 //===----------------------------------------------------------------------===//
 
+/// The interface instances connected to an interface port: the instance
+/// itself, or the elements of an interface instance array (of any number of
+/// dimensions) in declaration order, each with an index suffix (`_0_1`) to
+/// name its members.
+static void collectInterfaceElements(
+    const slang::ast::Symbol *conn,
+    SmallVectorImpl<std::pair<const slang::ast::InstanceSymbol *,
+                              std::string>> &elements,
+    const std::string &suffix = "") {
+  if (!conn)
+    return;
+  if (const auto *inst = conn->as_if<slang::ast::InstanceSymbol>()) {
+    elements.push_back({inst, suffix});
+    return;
+  }
+  if (const auto *arr = conn->as_if<slang::ast::InstanceArraySymbol>()) {
+    for (auto [index, element] : llvm::enumerate(arr->elements))
+      collectInterfaceElements(element, elements,
+                               suffix + "_" + std::to_string(index));
+  }
+}
+
 namespace {
 /// Base visitor which ignores AST nodes that are handled by Slang's name
 /// resolution and type checking.
@@ -799,7 +821,8 @@ struct ModuleVisitor : public BaseVisitor {
     // body: when the instance has a body of its own (a second instance of the
     // same module), its `InterfacePortSymbol`s differ from the ones recorded
     // in `moduleLowering->ifacePorts`.
-    llvm::StringMap<const slang::ast::InstanceSymbol *> ifaceConnMap;
+    llvm::StringMap<SmallVector<const slang::ast::InstanceSymbol *>>
+        ifaceConnMap;
 
     for (const auto *con : instNode.getPortConnections()) {
       const auto *expr = con->getExpression();
@@ -947,11 +970,14 @@ struct ModuleVisitor : public BaseVisitor {
       // resolution via InterfaceLowering.
       if (const auto *ifacePort =
               con->port.as_if<slang::ast::InterfacePortSymbol>()) {
-        auto ifaceConn = con->getIfaceConn();
-        const auto *connInst =
-            ifaceConn.first->as_if<slang::ast::InstanceSymbol>();
-        if (connInst)
-          ifaceConnMap[ifacePort->name] = connInst;
+        // An interface instance, or the elements of an interface instance
+        // array, in the order `convertModuleHeader` flattened them.
+        SmallVector<std::pair<const slang::ast::InstanceSymbol *, std::string>>
+            elements;
+        collectInterfaceElements(con->getIfaceConn().first, elements);
+        auto &connected = ifaceConnMap[ifacePort->name];
+        for (auto &element : elements)
+          connected.push_back(element.first);
         continue;
       }
 
@@ -983,12 +1009,12 @@ struct ModuleVisitor : public BaseVisitor {
         continue;
       // Find which interface instance is connected to this port.
       auto it = ifaceConnMap.find(fp.origin->name);
-      if (it == ifaceConnMap.end()) {
+      if (it == ifaceConnMap.end() || fp.elementIndex >= it->second.size()) {
         mlir::emitError(loc)
             << "no interface connection for port `" << fp.name << "`";
         return failure();
       }
-      const auto *connInst = it->second;
+      const auto *connInst = it->second[fp.elementIndex];
       // Look up the InterfaceLowering for that instance.
       auto *ifaceLowering = context.interfaceInstances.lookup(connInst);
       if (!ifaceLowering) {
@@ -1951,14 +1977,15 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
     // Lambda to handle interface ports by flattening them into individual
     // signal ports. Uses modport directions if a modport is specified,
     // otherwise treats all signals as inout (ref type)
-    auto handleIfacePort = [&](const slang::ast::InterfacePortSymbol
-                                   &ifacePort) {
+    // Flatten one interface instance connected to an interface port (the
+    // instance, or one element of an interface instance array).
+    auto flattenIfaceInstance =
+        [&](const slang::ast::InterfacePortSymbol &ifacePort,
+            const slang::ast::InstanceSymbol *ifaceInst,
+            const slang::ast::ModportSymbol *modportSym,
+            const std::string &portPrefix,
+            unsigned elementIndex) -> LogicalResult {
       auto portLoc = convertLocation(ifacePort.location);
-      auto [connSym, modportSym] = ifacePort.getConnection();
-      const auto *ifaceInst =
-          connSym ? connSym->as_if<slang::ast::InstanceSymbol>() : nullptr;
-      auto portPrefix = (Twine(ifacePort.name) + "_").str();
-
       if (modportSym) {
         // Modport specified: iterate modport members for signal directions.
         for (const auto &member : modportSym->members()) {
@@ -1989,18 +2016,12 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
           }
           lowering.ifacePorts.push_back(
               {name, dir, type, portLoc, arg, &ifacePort, mpp->internalSymbol,
-               ifaceInst, mpp, ifaceOutputIdx, ifaceInputIdx});
+               ifaceInst, mpp, ifaceOutputIdx, ifaceInputIdx, elementIndex});
         }
       } else {
         // No modport: iterate interface body for all variables and nets.
         // Treat them all as inout (input with ref or net type).
-        const auto *instSym = connSym->as_if<slang::ast::InstanceSymbol>();
-        if (!instSym) {
-          mlir::emitError(portLoc)
-              << "unsupported interface port connection for `" << ifacePort.name
-              << "`";
-          return failure();
-        }
+        const auto *instSym = ifaceInst;
         bool portUsedAsValue = false;
         module->visit(slang::ast::makeVisitor(
             [&](auto &visitor,
@@ -2066,9 +2087,15 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
                           : nullptr;
             const slang::ast::InstanceSymbol *otherInst = nullptr;
             if (otherIfacePort)
-              if (auto *conn = inst->getPortConnection(*otherIfacePort))
-                if (auto *connSymbol = conn->getIfaceConn().first)
-                  otherInst = connSymbol->as_if<slang::ast::InstanceSymbol>();
+              if (auto *conn = inst->getPortConnection(*otherIfacePort)) {
+                SmallVector<std::pair<const slang::ast::InstanceSymbol *,
+                                      std::string>>
+                    otherElements;
+                collectInterfaceElements(conn->getIfaceConn().first,
+                                         otherElements);
+                if (elementIndex < otherElements.size())
+                  otherInst = otherElements[elementIndex].first;
+              }
             const slang::ast::Symbol *otherMember =
                 otherInst ? otherInst->body.find(bodySym->name) : nullptr;
             if (!otherMember) {
@@ -2092,7 +2119,7 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
             lowering.ifacePorts.push_back(
                 {name, hw::ModulePort::Output, type, portLoc, BlockArgument(),
                  &ifacePort, bodySym, instSym, nullptr, outputIdx++,
-                 std::nullopt});
+                 std::nullopt, elementIndex});
             continue;
           }
           if (writers == MemberWriters::None) {
@@ -2101,7 +2128,7 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
             lowering.ifacePorts.push_back({name, hw::ModulePort::Input, type,
                                            portLoc, arg, &ifacePort, bodySym,
                                            instSym, nullptr, std::nullopt,
-                                           inputIdx++});
+                                           inputIdx++, elementIndex});
             continue;
           }
           auto storageType =
@@ -2111,8 +2138,47 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
           lowering.ifacePorts.push_back({name, hw::ModulePort::Input,
                                          storageType, portLoc, arg, &ifacePort,
                                          bodySym, instSym, nullptr,
-                                         std::nullopt, inputIdx++});
+                                         std::nullopt, inputIdx++,
+                                         elementIndex});
         }
+      }
+      return success();
+    };
+
+    // An interface port is connected to an interface instance, or to an
+    // interface instance array (`ifc i[2]`); each element is flattened like
+    // an instance, its members named `i_0_member`.
+    auto handleIfacePort = [&](const slang::ast::InterfacePortSymbol
+                                   &ifacePort) -> LogicalResult {
+      auto portLoc = convertLocation(ifacePort.location);
+      auto [connSym, modportSym] = ifacePort.getConnection();
+      SmallVector<std::pair<const slang::ast::InstanceSymbol *, std::string>>
+          elements;
+      collectInterfaceElements(connSym, elements);
+      if (elements.empty()) {
+        mlir::emitError(portLoc)
+            << "unsupported interface port connection for `" << ifacePort.name
+            << "`";
+        return failure();
+      }
+      bool isArray = !connSym->as_if<slang::ast::InstanceSymbol>();
+      for (auto [index, element] : llvm::enumerate(elements)) {
+        const slang::ast::ModportSymbol *elementModport = modportSym;
+        if (isArray && !ifacePort.modport.empty()) {
+          const auto *found = element.first->body.find(ifacePort.modport);
+          elementModport =
+              found ? found->as_if<slang::ast::ModportSymbol>() : nullptr;
+          if (!elementModport) {
+            mlir::emitError(portLoc)
+                << "no modport `" << ifacePort.modport << "` in an element "
+                << "connected to interface port `" << ifacePort.name << "`";
+            return failure();
+          }
+        }
+        auto prefix = (Twine(ifacePort.name) + element.second + "_").str();
+        if (failed(flattenIfaceInstance(ifacePort, element.first,
+                                        elementModport, prefix, index)))
+          return failure();
       }
       return success();
     };
