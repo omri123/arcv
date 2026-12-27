@@ -2638,6 +2638,23 @@ struct RvalueExprVisitor : public ExprVisitor {
         return value;
     }
 
+    // `$bits` of an expression of a fixed-size type is a constant, also where
+    // slang does not evaluate the expression as a constant (a hierarchical
+    // name, `$bits(ifc.member)`): the width only depends on the type.
+    if (expr.isSystemCall() && expr.getSubroutineName() == "$bits" &&
+        expr.arguments().size() == 1) {
+      const auto &argType = *expr.arguments()[0]->type;
+      if (argType.isFixedSize()) {
+        auto type = context.convertType(*expr.type);
+        if (!type)
+          return {};
+        auto width = moore::ConstantOp::create(
+            builder, loc, moore::IntType::getInt(context.getContext(), 32),
+            argType.getBitstreamWidth());
+        return context.materializeConversion(type, width, true, loc);
+      }
+    }
+
     return std::visit(
         [&](auto &subroutine) { return visitCall(expr, subroutine); },
         expr.subroutine);
