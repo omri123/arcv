@@ -828,6 +828,7 @@ void DriveHoister::hoistDrives() {
 namespace {
 struct HoistSignalsPass
     : public llhd::impl::HoistSignalsPassBase<HoistSignalsPass> {
+  using HoistSignalsPassBase::HoistSignalsPassBase;
   void runOnOperation() override;
 };
 } // namespace
@@ -835,7 +836,9 @@ struct HoistSignalsPass
 void HoistSignalsPass::runOnOperation() {
   SmallVector<Region *> regions;
   getOperation()->walk([&](Operation *op) {
-    if (isa<ProcessOp, FinalOp, CombinationalOp, scf::IfOp>(op))
+    if (combinationalOnly ? isa<CombinationalOp>(op)
+                          : isa<ProcessOp, FinalOp, CombinationalOp, scf::IfOp>(
+                                op))
       for (auto &region : op->getRegions())
         if (!region.empty())
           regions.push_back(&region);

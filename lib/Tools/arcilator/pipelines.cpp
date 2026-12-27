@@ -19,6 +19,7 @@
 #include "circt/Conversion/SeqToSV.h"
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Emit/EmitPasses.h"
 #include "circt/Dialect/HW/HWPasses.h"
 #include "circt/Dialect/OM/OMPasses.h"
@@ -69,6 +70,16 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
     sim::SquashSimTriggeredOptions opts;
     opts.convertToHW = true;
     pm.addNestedPass<hw::HWModuleOp>(sim::createSquashSimTriggered(opts));
+  }
+  // Probes in combinational processes that read a hierarchically referenced
+  // signal (`always_comb v = c.r;`) are only created after circt-verilog's
+  // probe hoisting; hoist them so that the process reads a value. Processes
+  // with waits keep their probes: a probe there may be part of what the
+  // process waits on.
+  {
+    llhd::HoistSignalsPassOptions opts;
+    opts.combinationalOnly = true;
+    pm.addNestedPass<hw::HWModuleOp>(llhd::createHoistSignalsPass(opts));
   }
   // On the whole design: a failure in a function also stops its callers.
   pm.addPass(arc::createLowerContextOpsPass());

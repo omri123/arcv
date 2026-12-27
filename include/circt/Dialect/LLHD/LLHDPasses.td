@@ -64,6 +64,10 @@ def Mem2RegPass : Pass<"llhd-mem2reg"> {
 def HoistSignalsPass : Pass<"llhd-hoist-signals"> {
   let summary = "Hoist probes and promote drives to process results";
   let dependentDialects = ["mlir::arith::ArithDialect"];
+  let options = [
+    Option<"combinationalOnly", "combinational-only", "bool", "false",
+           "Only hoist probes out of `llhd.combinational` ops">,
+  ];
 }
 
 def HoistNetsPass : Pass<"llhd-hoist-nets", "hw::HWModuleOp"> {
