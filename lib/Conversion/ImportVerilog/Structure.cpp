@@ -628,6 +628,46 @@ struct ModuleVisitor : public BaseVisitor {
       }
     }
 
+    // Give the expanded variables their initial values and drive the nets
+    // that have one, as a module does for its own variables and nets. Done
+    // after all members exist, since an initializer may refer to another one.
+    for (const auto &member : instNode.body.members()) {
+      if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+        auto varOp = lowering->expandedMembers.lookup(var)
+                         .getDefiningOp<moore::VariableOp>();
+        if (!varOp)
+          continue;
+        auto nestedType = cast<moore::RefType>(varOp.getType()).getNestedType();
+        if (const auto *init = var->getInitializer()) {
+          auto initial = context.convertRvalueExpression(*init, nestedType);
+          if (!initial)
+            return failure();
+          varOp.getInitialMutable().assign(initial);
+        } else {
+          auto initial = context.convertDefaultMemberValues(var->getType(), loc);
+          if (failed(initial))
+            return failure();
+          if (*initial)
+            varOp.getInitialMutable().assign(*initial);
+        }
+        continue;
+      }
+      if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
+        const auto *init = net->getInitializer();
+        if (!init)
+          continue;
+        auto netValue = lowering->expandedMembers.lookup(net);
+        if (!netValue)
+          continue;
+        auto nestedType =
+            cast<moore::WrapperType>(netValue.getType()).getNestedType();
+        auto value = context.convertRvalueExpression(*init, nestedType);
+        if (!value)
+          return failure();
+        moore::ContinuousAssignOp::create(builder, loc, netValue, value);
+      }
+    }
+
     // Lower executable interface body members now that all interface signals
     // and port bindings are available in the scoped `valueSymbols` table.
     for (const auto &member : instNode.body.members()) {

@@ -682,6 +682,29 @@ struct SimpleClockChecker {
            isSimple(*driver, /*viaNet=*/true);
   }
 
+  /// A variable or net declared directly in the body of an interface
+  /// instance.
+  static bool isInterfaceMember(const slang::ast::Symbol &symbol) {
+    if (symbol.kind != slang::ast::SymbolKind::Variable &&
+        symbol.kind != slang::ast::SymbolKind::Net)
+      return false;
+    auto *body = symbol.getParentScope()
+                     ->asSymbol()
+                     .as_if<slang::ast::InstanceBodySymbol>();
+    return body && body->getDefinition().definitionKind ==
+                       slang::ast::DefinitionKind::Interface;
+  }
+
+  /// A simple variable or net (see `isSimple` for a named value).
+  bool isSimpleValue(const slang::ast::Symbol &symbol) {
+    auto *value = symbol.as_if<slang::ast::ValueSymbol>();
+    if (!value)
+      return false;
+    if (auto *net = value->as_if<slang::ast::NetSymbol>())
+      return isSimpleNet(*net);
+    return isPlainVariable(*value);
+  }
+
   bool isSimple(const slang::ast::Expression &expr, bool viaNet = false) {
     // An implicit conversion that only changes the value domain (`bit` to
     // `logic` of a net) is a buffer.
@@ -694,16 +717,22 @@ struct SimpleClockChecker {
         return true;
       return isSimpleLogic(expr, 0, viaNet);
     }
+    // A member of an interface instance accessed by name (`ifc.clk`), or
+    // through a modport of an interface port (`bus.clk`): slang refers to it
+    // by a hierarchical value of the member or of the modport port.
+    // ImportVerilog expands the member into a variable or net of the
+    // enclosing module (or drives a modport input onto a local net), so it is
+    // judged like one.
+    if (auto *hier = expr.as_if<slang::ast::HierarchicalValueExpression>()) {
+      if (hier->symbol.kind == slang::ast::SymbolKind::ModportPort)
+        return isPlainVariable(hier->symbol);
+      return isInterfaceMember(hier->symbol) && isSimpleValue(hier->symbol);
+    }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
       if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>())
         return isSimpleNet(*net);
       return isPlainVariable(named->symbol);
     }
-    // A member accessed through a modport of an interface port (`bus.clk`):
-    // slang refers to it by a hierarchical value of the modport port.
-    if (auto *hier = expr.as_if<slang::ast::HierarchicalValueExpression>())
-      return hier->symbol.kind == slang::ast::SymbolKind::ModportPort &&
-             isPlainVariable(hier->symbol);
     if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
       using slang::ast::UnaryOperator;
       return (unary->op == UnaryOperator::BitwiseNot ||
