@@ -472,9 +472,10 @@ void InferStatePropertiesPass::runOnStateOp(
     }
   }
 
-  // An enable inferred for a state with an asynchronous reset would be
-  // correct (the reset bypasses the enable), but keep such states as they are.
-  if (detectEnables && !stateOp->hasAttr("arc.async_reset_edge")) {
+  // An enable is inferred for a state with an asynchronous reset too: it only
+  // gates the update at a clock edge, and the reset bypasses it (see
+  // LowerState).
+  if (detectEnables) {
     // Check for enable patterns.
     SmallVector<EnableInfo> enableInfos;
     int numEnables = 0;

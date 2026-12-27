@@ -115,6 +115,7 @@ struct OpLowering {
   LogicalResult lower(sim::ClockedTerminateOp op);
 
   scf::IfOp createIfClockOp(Value clock);
+  Value getPosedge(Value clock);
   void writeResetValue(Value state, Attribute value, Location loc);
   Value lowerClock(Value clock);
   bool startsAtInitialClock(Value clock);
@@ -213,6 +214,9 @@ struct ModuleLowering {
   /// The previous reset and the value it was lowered to. This is used to reuse
   /// previous if ops for the same reset value.
   std::pair<Value, Value> prevReset;
+  /// For states with an asynchronous reset: the condition of a reset at a
+  /// clock edge per lowered reset and reset edge value (see `lowerStateful`).
+  DenseMap<std::pair<Value, Value>, Value> asyncResetConds;
 
   /// The update ranks computed so far. See `getUpdateRank`.
   DenseMap<Value, unsigned> updateRanks;
@@ -1991,6 +1995,27 @@ LogicalResult OpLowering::lowerStateful(
 
   // Check if we're inserting right after an `if` op for the same clock edge, in
   // which case we can reuse that op. Otherwise, create the new `if` op.
+  //
+  // A state with an asynchronous reset is reset on its reset's assertion edge
+  // too. It shares the clock edge's `if` op with the other states on the same
+  // clock, and consecutive states on the same reset share the `if` ops inside:
+  //
+  //   if (clockEdge) {
+  //     if (resetEdge | reset) write reset values
+  //     else [if (enable)] write new values
+  //   } else {
+  //     if (resetEdge) write reset values
+  //   }
+  //
+  // At a clock edge the reset is read like the inputs (a reset released by a
+  // nonblocking assignment at the same edge is still active); a reset asserted
+  // in the evaluation of a clock edge wins.
+  Value resetEdge;
+  if (reset && asyncReset) {
+    resetEdge = getPosedge(reset);
+    if (!resetEdge)
+      return failure();
+  }
   auto ifClockOp = createIfClockOp(clock);
   if (!ifClockOp)
     return failure();
@@ -2021,9 +2046,21 @@ LogicalResult OpLowering::lowerStateful(
         return failure();
     }
 
+    // An asynchronous reset asserted in this evaluation applies even if its
+    // level is read before the edge (see above): the condition is computed
+    // once per reset value read in this block.
+    Value resetCond = loweredReset;
+    if (asyncReset) {
+      auto &cond = module.asyncResetConds[{loweredReset, resetEdge}];
+      if (!cond || cond.getParentBlock() != module.builder.getBlock())
+        cond = comb::OrOp::create(module.builder, reset.getLoc(), resetEdge,
+                                  loweredReset);
+      resetCond = cond;
+    }
+
     // Check if we're inserting right after an if op for the same reset, in
     // which case we can reuse that op. Otherwise create the new if op.
-    auto ifResetOp = createOrReuseIf(module.builder, loweredReset, true);
+    auto ifResetOp = createOrReuseIf(module.builder, resetCond, true);
     module.builder.setInsertionPoint(ifResetOp.thenYield());
 
     // Generate the reset value writes.
@@ -2065,17 +2102,17 @@ LogicalResult OpLowering::lowerStateful(
   for (auto [state, value] : llvm::zip(states, loweredResults))
     StateWriteOp::create(module.builder, value.getLoc(), state, value);
 
-  // An asynchronous reset also resets the state on its assertion edge, which
-  // is detected like a clock edge on the active-high reset (with the same
-  // initial value of its detector, see `decideInitialClocks`). The write comes
-  // after the clock edge's, so a reset asserted in the same evaluation as a
-  // clock edge wins.
+  // Without a clock edge, an asynchronous reset applies on its edge (see
+  // above), in the `else` region of the clock edge's `if` op.
   if (reset && asyncReset) {
-    module.builder.setInsertionPointAfter(ifClockOp);
-    auto ifResetOp = createIfClockOp(reset);
-    if (!ifResetOp)
-      return failure();
-    module.builder.setInsertionPoint(ifResetOp.thenYield());
+    if (ifClockOp.getElseRegion().empty()) {
+      module.builder.setInsertionPointToEnd(
+          &ifClockOp.getElseRegion().emplaceBlock());
+      scf::YieldOp::create(module.builder, ifClockOp.getLoc());
+    }
+    module.builder.setInsertionPoint(ifClockOp.elseYield());
+    auto ifResetEdgeOp = createOrReuseIf(module.builder, resetEdge, false);
+    module.builder.setInsertionPoint(ifResetEdgeOp.thenYield());
     for (auto [i, state] : llvm::enumerate(states))
       writeResetValue(state, resetValues ? resetValues[i] : Attribute{},
                       reset.getLoc());
@@ -2851,6 +2888,15 @@ LogicalResult OpLowering::lower(sim::ClockedTerminateOp op) {
 /// operation for that posedge. This also tries to reuse an `scf.if` operation
 /// immediately before the builder's insertion point if possible.
 scf::IfOp OpLowering::createIfClockOp(Value clock) {
+  auto posedge = getPosedge(clock);
+  if (!posedge)
+    return {};
+  return createOrReuseIf(module.builder, posedge, false);
+}
+
+/// The value indicating a posedge of a clock in this evaluation, detected once
+/// per clock (see `detectPosedge`).
+Value OpLowering::getPosedge(Value clock) {
   auto &posedge = module.loweredPosedges[clock];
   if (!posedge) {
     auto loweredClock = lowerValue(clock, Phase::New);
@@ -2864,7 +2910,7 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
     }
     posedge = module.detectPosedge(loweredClock, initialClock);
   }
-  return createOrReuseIf(module.builder, posedge, false);
+  return posedge;
 }
 
 /// Whether the edge detectors of a clock start at the clock's initial value:

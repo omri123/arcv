@@ -2320,34 +2320,38 @@ arc.define @IdStruct(%arg0: !hw.struct<a: i1, b: i1>) -> !hw.struct<a: i1, b: i1
   arc.output %arg0 : !hw.struct<a: i1, b: i1>
 }
 
-// An asynchronous reset (`arc.async_reset_edge`): at a clock edge the state is
-// reset while the reset is active, and it is also reset on the reset's
-// assertion edge, detected like a clock edge after the clock edge's write.
-// The reset of a state marked `seq.simple_clock` starts its detector at the
-// reset's initial value, like a clock.
+// An asynchronous reset (`arc.async_reset_edge`): the state shares the clock
+// edge's `if` with the other states on its clock; at a clock edge it is reset
+// if its reset was asserted in this evaluation or is active, and without a
+// clock edge it is reset on the reset's assertion edge (detected like a clock
+// edge), in the `else` region. The reset of a state marked `seq.simple_clock`
+// starts its detector at the reset's initial value, like a clock.
 // CHECK-LABEL: arc.model @AsyncResetState
 hw.module @AsyncResetState(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
   // CHECK:      arc.initial {
   // CHECK:        [[RST0:%.+]] = arc.state_read %in_rst : <i1>
   // CHECK-NEXT:   arc.state_write [[RSTOLD:%.+]] = [[RST0]] : <i1>
-  // CHECK-NEXT: }
-  // CHECK:      scf.if {{%.+}} {
-  // CHECK-NEXT:   [[RST1:%.+]] = arc.state_read %in_rst : <i1>
-  // CHECK-NEXT:   scf.if [[RST1]] {
-  // CHECK-NEXT:     [[ZERO1:%.+]] = hw.constant 0 : i42
-  // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[ZERO1]] : <i42>
-  // CHECK-NEXT:   } else {
-  // CHECK:          arc.state_write [[Q]] = {{%.+}} : <i42>
-  // CHECK-NEXT:   }
-  // CHECK-NEXT: }
-  // CHECK-NEXT: [[RST2:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK:      }
+  // CHECK:      [[RST2:%.+]] = arc.state_read %in_rst : <i1>
   // CHECK-NEXT: [[RSTPREV:%.+]] = arc.state_read [[RSTOLD]] : <i1>
   // CHECK-NEXT: arc.state_write [[RSTOLD]] = [[RST2]] : <i1>
   // CHECK-NEXT: [[CHANGED:%.+]] = comb.xor [[RSTPREV]], [[RST2]] : i1
-  // CHECK-NEXT: [[ASSERTED:%.+]] = comb.and [[CHANGED]], [[RST2]] : i1
-  // CHECK-NEXT: scf.if [[ASSERTED]] {
-  // CHECK-NEXT:   [[ZERO2:%.+]] = hw.constant 0 : i42
-  // CHECK-NEXT:   arc.state_write [[Q]] = [[ZERO2]] : <i42>
+  // CHECK-NEXT: [[RSTEDGE:%.+]] = comb.and [[CHANGED]], [[RST2]] : i1
+  // CHECK:      [[CLKEDGE:%.+]] = comb.and {{%.+}}, {{%.+}} : i1
+  // CHECK-NEXT: scf.if [[CLKEDGE]] {
+  // CHECK-NEXT:   [[RST1:%.+]] = arc.state_read %in_rst : <i1>
+  // CHECK-NEXT:   [[DORESET:%.+]] = comb.or [[RSTEDGE]], [[RST1]] : i1
+  // CHECK-NEXT:   scf.if [[DORESET]] {
+  // CHECK-NEXT:     [[ZERO:%.+]] = hw.constant 0 : i42
+  // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[ZERO]] : <i42>
+  // CHECK-NEXT:   } else {
+  // CHECK:          arc.state_write [[Q]] = {{%.+}} : <i42>
+  // CHECK-NEXT:   }
+  // CHECK-NEXT: } else {
+  // CHECK-NEXT:   scf.if [[RSTEDGE]] {
+  // CHECK-NEXT:     [[ZERO2:%.+]] = hw.constant 0 : i42
+  // CHECK-NEXT:     arc.state_write [[Q]] = [[ZERO2]] : <i42>
+  // CHECK-NEXT:   }
   // CHECK-NEXT: }
   %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking, seq.simple_clock} : (i42) -> i42
   hw.output %q : i42
@@ -2358,27 +2362,45 @@ hw.module @AsyncResetState(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: 
 // CHECK-LABEL: arc.model @AsyncResetStateUnmarked
 hw.module @AsyncResetStateUnmarked(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
   // CHECK-NOT:  arc.initial
-  // CHECK:      } else {
-  // CHECK:      [[RSTEDGE:%.+]] = comb.and {{%.+}}, {{%.+}} : i1
-  // CHECK-NEXT: scf.if [[RSTEDGE]] {
-  // CHECK-NEXT:   hw.constant 0 : i42
-  // CHECK-NEXT:   arc.state_write
+  // CHECK:      scf.if
   %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking} : (i42) -> i42
   hw.output %q : i42
 }
 
+// Two states on the same clock and asynchronous reset, and a state on the same
+// clock without a reset, share the clock edge's `if`.
+// CHECK-LABEL: arc.model @AsyncResetStatesShared
+hw.module @AsyncResetStatesShared(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42, out p: i42, out r: i42) {
+  // CHECK:      scf.if
+  // CHECK-NEXT:   arc.state_read %in_rst
+  // CHECK-NEXT:   comb.or
+  // CHECK-NEXT:   scf.if
+  // CHECK-COUNT-2: arc.state_write
+  // CHECK-NEXT:   } else {
+  // CHECK-COUNT-2: arc.state_write
+  // CHECK-NEXT:   }
+  // CHECK:        arc.state_write
+  // CHECK-NEXT: } else {
+  // CHECK-NEXT:   scf.if
+  // CHECK-COUNT-2: arc.state_write
+  // CHECK-NEXT:   }
+  // CHECK-NEXT: }
+  // CHECK-NOT:  scf.if
+  %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking, seq.simple_clock} : (i42) -> i42
+  %p = arc.state @IdI42Arc(%q) clock %clk reset %rst latency 1 {arc.async_reset_edge, seq.nonblocking, seq.simple_clock} : (i42) -> i42
+  %r = arc.state @IdI42Arc(%d) clock %clk latency 1 {seq.nonblocking, seq.simple_clock} : (i42) -> i42
+  hw.output %q, %p, %r : i42, i42, i42
+}
+
 // An asynchronous reset to a non-zero constant (`arc.reset_values`) writes it
-// at a clock edge while the reset is active and on the reset's edge.
+// when the state is reset.
 // CHECK-LABEL: arc.model @AsyncResetValues
 hw.module @AsyncResetValues(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q: i42) {
   // CHECK:      scf.if {{%.+}} {
   // CHECK:        scf.if {{%.+}} {
-  // CHECK-NEXT:     [[V1:%.+]] = hw.constant 7 : i42
-  // CHECK-NEXT:     arc.state_write [[Q:%.+]] = [[V1]] : <i42>
-  // CHECK:      scf.if {{%.+}} {
-  // CHECK-NEXT:   [[V2:%.+]] = hw.constant 7 : i42
-  // CHECK-NEXT:   arc.state_write [[Q]] = [[V2]] : <i42>
-  // CHECK-NEXT: }
+  // CHECK-NEXT:     [[V:%.+]] = hw.constant 7 : i42
+  // CHECK-NEXT:     arc.state_write {{%.+}} = [[V]] : <i42>
+  // CHECK-NEXT:   } else {
   %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [7 : i42], seq.nonblocking, seq.simple_clock} : (i42) -> i42
   hw.output %q : i42
 }
