@@ -1,0 +1,20 @@
+A packed array of a named (typedef) element type is unsigned as a whole,
+even if the element type is signed (IEEE 1800-2023 7.4.1), as in Verilator.
+Applies to slang 44dc55f99.
+
+--- a/source/ast/types/AllTypes.cpp
++++ b/source/ast/types/AllTypes.cpp
+@@ -673,8 +673,12 @@
+ 
+ PackedArrayType::PackedArrayType(const Type& elementType, ConstantRange range,
+                                  bitwidth_t fullWidth) :
++    // arcv patch: a packed array of a named (typedef) element type is
++    // unsigned as a whole, even if the element type is signed (IEEE
++    // 1800-2023 7.4.1), as in Verilator.
+     IntegralType(SymbolKind::PackedArrayType, "", SourceLocation(), fullWidth,
+-                 elementType.isSigned(), elementType.isFourState()),
++                 elementType.isSigned() && !elementType.isAlias(),
++                 elementType.isFourState()),
+     elementType(elementType), range(range) {
+ }
+ 
