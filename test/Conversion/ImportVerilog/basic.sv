@@ -5286,7 +5286,8 @@ interface IfaceNoModport;
   logic [7:0] addr;
 endinterface
 
-// CHECK-LABEL: moore.module private @HasNoModport(in %bus_req : !moore.ref<l1>, in %bus_addr : !moore.ref<l8>) {
+// Members that the module does not write are inputs (as with a modport).
+// CHECK-LABEL: moore.module private @HasNoModport(in %bus_req : !moore.l1, in %bus_addr : !moore.l8) {
 // CHECK:         moore.output
 // CHECK:       }
 module HasNoModport(IfaceNoModport bus);
@@ -5295,7 +5296,7 @@ endmodule
 // CHECK-LABEL: moore.module @TopNoModport() {
 // CHECK:         %ifc_req = moore.variable : <l1>
 // CHECK:         %ifc_addr = moore.variable : <l8>
-// CHECK:         moore.instance "sub" @HasNoModport(bus_req: [[REQ:%.+]]: !moore.ref<l1>, bus_addr: [[ADDR:%.+]]: !moore.ref<l8>) -> ()
+// CHECK:         moore.instance "sub" @HasNoModport(bus_req: [[REQ:%.+]]: !moore.l1, bus_addr: [[ADDR:%.+]]: !moore.l8) -> ()
 // CHECK:         moore.output
 // CHECK:       }
 module TopNoModport;
@@ -5402,7 +5403,7 @@ interface test_bus;
   logic test_pad;
 endinterface: test_bus
 
-// CHECK-LABEL: moore.module private @sub(in %iface_test_pad : !moore.ref<l1>) {
+// CHECK-LABEL: moore.module private @sub(in %iface_test_pad : !moore.l1) {
 // CHECK:         moore.output
 // CHECK:       }
 module sub(test_bus iface);
@@ -5410,7 +5411,8 @@ endmodule
 
 // CHECK-LABEL: moore.module @top() {
 // CHECK:         %iface_test_pad = moore.variable : <l1>
-// CHECK:         moore.instance "sub" @sub(iface_test_pad: %iface_test_pad: !moore.ref<l1>) -> ()
+// CHECK:         [[PAD:%.+]] = moore.read %iface_test_pad : ref<l1>
+// CHECK:         moore.instance "sub" @sub(iface_test_pad: [[PAD]]: !moore.l1) -> ()
 // CHECK:         moore.output
 // CHECK:       }
 module top;

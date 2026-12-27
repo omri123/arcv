@@ -622,6 +622,12 @@ struct Context {
   /// Check whether a case statement has a `full_case` attribute.
   bool hasFullCaseAttribute(const slang::ast::CaseStatement &stmt);
 
+  /// How the instances of a module's definition write a member of an
+  /// interface instance (see `convertModuleHeader`).
+  enum class MemberWriters { None, OnlyModule, Others };
+  MemberWriters getMemberWriters(const slang::ast::Symbol &member,
+                                 const slang::ast::InstanceBodySymbol &module);
+
   /// Convert the inside/set-membership expression. If `insideLhsSigned` is
   /// given (the `inside` operator), each item or range bound is extended and
   /// compared as a pair with the left operand: signed only if the left

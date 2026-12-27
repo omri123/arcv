@@ -11,6 +11,7 @@
 #include "circt/Support/FVInt.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "llvm/ADT/StringMap.h"
+#include "slang/analysis/ValueDriver.h"
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/ClassSymbols.h"
@@ -301,6 +302,29 @@ struct SuspensionFinder
 /// conversions between them. Anything else (concatenations, replications,
 /// streaming, conditional operators, casts, calls, members, real values,
 /// variable indexes) is not.
+/// Whether an expression names a whole value the way a named value does: a
+/// named value, or a member of an interface instance (accessed through the
+/// instance or through an interface port, a hierarchical value of the member
+/// or of a modport port), which ImportVerilog turns into a variable or net
+/// of the module.
+static bool isWholeValueRef(const slang::ast::Expression &expr) {
+  if (expr.kind == slang::ast::ExpressionKind::NamedValue)
+    return true;
+  auto *hier = expr.as_if<slang::ast::HierarchicalValueExpression>();
+  if (!hier)
+    return false;
+  if (hier->symbol.kind == slang::ast::SymbolKind::ModportPort)
+    return true;
+  if (hier->symbol.kind != slang::ast::SymbolKind::Variable &&
+      hier->symbol.kind != slang::ast::SymbolKind::Net)
+    return false;
+  auto *body = hier->symbol.getParentScope()
+                   ->asSymbol()
+                   .as_if<slang::ast::InstanceBodySymbol>();
+  return body && body->getDefinition().definitionKind ==
+                     slang::ast::DefinitionKind::Interface;
+}
+
 static bool isCheckedEdgeExpr(const slang::ast::Expression &expr) {
   using slang::ast::BinaryOperator;
   using slang::ast::ExpressionKind;
@@ -312,9 +336,11 @@ static bool isCheckedEdgeExpr(const slang::ast::Expression &expr) {
   case ExpressionKind::UnbasedUnsizedIntegerLiteral:
     return true;
   case ExpressionKind::NamedValue:
+  case ExpressionKind::HierarchicalValue:
     // Packed structs, unions and multi-dimensional packed arrays were not
     // checked.
-    return expr.type->isSimpleBitVector() || expr.type->isEnum();
+    return isWholeValueRef(expr) &&
+           (expr.type->isSimpleBitVector() || expr.type->isEnum());
   case ExpressionKind::ElementSelect: {
     auto &select = expr.as<slang::ast::ElementSelectExpression>();
     // A variable index may be out of range, which reads differently here and
@@ -394,7 +420,7 @@ isStaticTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
       return false;
     if (event->edge != slang::ast::EdgeKind::None)
       return isCheckedEdgeExpr(event->expr);
-    return event->expr.kind == slang::ast::ExpressionKind::NamedValue;
+    return isWholeValueRef(event->expr);
   };
   if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
     for (auto *event : list->events)
@@ -1746,6 +1772,46 @@ static Type getHandleType(Type type, const slang::ast::ValueSymbol &sym) {
   return moore::RefType::get(unpacked);
 }
 
+/// How the instances of a module's definition, and the instances nested in
+/// them, write a variable or net of an interface instance (as seen by slang's
+/// driver analysis): not at all, as its only writers, or together with other
+/// writers.
+Context::MemberWriters
+Context::getMemberWriters(const slang::ast::Symbol &member,
+                          const slang::ast::InstanceBodySymbol &module) {
+  if (!analysisManager)
+    return MemberWriters::Others;
+  auto *value = member.as_if<slang::ast::ValueSymbol>();
+  if (!value)
+    return MemberWriters::Others;
+  bool byModule = false, byOthers = false;
+  for (auto *driver : analysisManager->getDrivers(*value)) {
+    if (driver->flags.has(slang::analysis::DriverFlags::Initializer))
+      continue;
+    // A write in an instance nested in the module (the interface port passed
+    // further down) counts as a write of the module.
+    auto *scope = driver->containingSymbol->getParentScope();
+    const slang::ast::InstanceBodySymbol *body =
+        scope ? scope->getContainingInstance() : nullptr;
+    bool inModule = false;
+    while (body && !inModule) {
+      if (&body->getDefinition() == &module.getDefinition())
+        inModule = true;
+      else if (body->parentInstance && body->parentInstance->getParentScope())
+        body = body->parentInstance->getParentScope()->getContainingInstance();
+      else
+        body = nullptr;
+    }
+    if (inModule)
+      byModule = true;
+    else
+      byOthers = true;
+  }
+  if (!byModule)
+    return MemberWriters::None;
+  return byOthers ? MemberWriters::Others : MemberWriters::OnlyModule;
+}
+
 ModuleLowering *
 Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
   using slang::ast::ArgumentDirection;
@@ -1868,6 +1934,18 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
               << "`";
           return failure();
         }
+        bool portUsedAsValue = false;
+        module->visit(slang::ast::makeVisitor(
+            [&](auto &visitor,
+                const slang::ast::ArbitrarySymbolExpression &expr) {
+              // Conservatively any interface the module turns into a
+              // virtual interface value.
+              if (expr.symbol.get() == &ifacePort ||
+                  expr.type->getCanonicalType()
+                      .as_if<slang::ast::VirtualInterfaceType>())
+                portUsedAsValue = true;
+              visitor.visitDefault(expr);
+            }));
         for (const auto &member : instSym->body.members()) {
           const slang::ast::Type *slangType = nullptr;
           const slang::ast::Symbol *bodySym = nullptr;
@@ -1885,6 +1963,80 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
             return failure();
           auto name = builder.getStringAttr(Twine(portPrefix) +
                                             StringRef(bodySym->name));
+          // Without a modport, give each member the direction the module uses
+          // it in, as if the port had a modport. Through a reference instead,
+          // a register in the module would drive a signal of the parent from
+          // a process, and a process would wait on a signal of the parent;
+          // the back end can turn neither into a register.
+          // - A variable that only this module writes is an `output`: the
+          //   module keeps it in a variable of its own (with the member's
+          //   constant initial value), and the instance drives the member.
+          // - A member that the module does not write is an `input`: the
+          //   module reads it from a local net (see `convertModuleBody`).
+          // - Anything else (a net the module drives, a member that others
+          //   write too, an initializer that is not constant) keeps the
+          //   reference.
+          // The module is lowered once for all its instances: combine the
+          // writers of the member of the same name of every interface
+          // instance connected to this port.
+          auto writers = getMemberWriters(*bodySym, *module);
+          // A port the module uses as a whole (as a virtual interface)
+          // keeps references to all its members.
+          if (portUsedAsValue)
+            writers = MemberWriters::Others;
+          if (!instancesByBody) {
+            instancesByBody.emplace();
+            compilation.getRoot().visit(slang::ast::makeVisitor(
+                [&](auto &visitor, const slang::ast::InstanceSymbol &inst) {
+                  (*instancesByBody)[getCanonicalBody(inst)].push_back(&inst);
+                  visitor.visitDefault(inst);
+                }));
+          }
+          for (const auto *inst : (*instancesByBody)[module]) {
+            const slang::ast::Symbol *otherPort = inst->body.find(ifacePort.name);
+            const auto *otherIfacePort =
+                otherPort ? otherPort->as_if<slang::ast::InterfacePortSymbol>()
+                          : nullptr;
+            const slang::ast::InstanceSymbol *otherInst = nullptr;
+            if (otherIfacePort)
+              if (auto *conn = inst->getPortConnection(*otherIfacePort))
+                if (auto *connSymbol = conn->getIfaceConn().first)
+                  otherInst = connSymbol->as_if<slang::ast::InstanceSymbol>();
+            const slang::ast::Symbol *otherMember =
+                otherInst ? otherInst->body.find(bodySym->name) : nullptr;
+            if (!otherMember) {
+              writers = MemberWriters::Others;
+              break;
+            }
+            auto otherWriters = getMemberWriters(*otherMember, *module);
+            if (otherWriters != writers) {
+              writers = MemberWriters::Others;
+              break;
+            }
+          }
+          bool constantInit = true;
+          if (const auto *var = bodySym->as_if<slang::ast::VariableSymbol>())
+            if (auto *init = var->getInitializer())
+              constantInit = !evaluateConstant(*init).bad();
+          if (writers == MemberWriters::OnlyModule &&
+              bodySym->kind == slang::ast::SymbolKind::Variable &&
+              constantInit) {
+            modulePorts.push_back({name, type, hw::ModulePort::Output});
+            lowering.ifacePorts.push_back(
+                {name, hw::ModulePort::Output, type, portLoc, BlockArgument(),
+                 &ifacePort, bodySym, instSym, nullptr, outputIdx++,
+                 std::nullopt});
+            continue;
+          }
+          if (writers == MemberWriters::None) {
+            modulePorts.push_back({name, type, hw::ModulePort::Input});
+            auto arg = block->addArgument(type, portLoc);
+            lowering.ifacePorts.push_back({name, hw::ModulePort::Input, type,
+                                           portLoc, arg, &ifacePort, bodySym,
+                                           instSym, nullptr, std::nullopt,
+                                           inputIdx++});
+            continue;
+          }
           auto storageType =
               getStorageType(bodySym, cast<moore::UnpackedType>(type));
           modulePorts.push_back({name, storageType, hw::ModulePort::Input});
@@ -2045,14 +2197,27 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
       // Output interface ports are not referenceable within the module body.
       // Create internal variables for them and return their value through the
       // module terminator.
+      // The variable starts with the interface variable's constant initial
+      // value, if it has one.
+      Value initial;
+      if (auto *var = fp.bodySym->as_if<slang::ast::VariableSymbol>())
+        if (auto *init = var->getInitializer()) {
+          auto constant = evaluateConstant(*init);
+          if (!constant.bad())
+            initial = materializeConstant(constant, var->getType(), fp.loc);
+          if (initial)
+            initial = materializeConversion(fp.type, initial,
+                                            var->getType().isSigned(), fp.loc);
+        }
       portValue = moore::VariableOp::create(
           builder, fp.loc,
           moore::RefType::get(cast<moore::UnpackedType>(fp.type)), fp.name,
-          Value());
+          initial);
     } else if (!isa<moore::WrapperType>(fp.type)) {
-      // A modport input arrives as a value. Drive it onto a local net, as a
-      // regular input port does, so that procedures read the net: a
-      // procedure that waits for an edge of the block argument itself
+      // A modport input (or a member that a port without modport only reads,
+      // see `convertModuleHeader`) arrives as a value. Drive it onto a local
+      // net, as a regular input port does, so that procedures read the net:
+      // a procedure that waits for an edge of the block argument itself
       // compares the argument with itself and never sees it change.
       auto netOp = moore::NetOp::create(
           builder, fp.loc,
