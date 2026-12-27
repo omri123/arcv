@@ -128,12 +128,47 @@ void ProbeHoister::hoistProbes() {
     return ProbeOp{};
   };
 
-  for (auto &block : region) {
-    // We can only hoist probes in blocks where all predecessors have wait
-    // terminators.
-    if (!llvm::all_of(block.getPredecessors(), [](auto *predecessor) {
+  // The blocks in which a probe reads the same value as at the resumption of
+  // the process: blocks where all predecessors have wait terminators (and the
+  // entry block), and blocks that are only entered from such blocks through
+  // branches, with no op with side effects other than reads on the way
+  // (`always @(posedge clk) if (cnt < 3 || c.it == 15) ...`: the probe of
+  // `c.it` sits behind the edge check). The process runs atomically between
+  // waits, so the signal cannot change on the way.
+  DenseSet<Block *> cleanEntry;
+  auto onlyReads = [](Block &block) {
+    for (auto &op : block.without_terminator()) {
+      if (isMemoryEffectFree(&op))
+        continue;
+      auto effects = dyn_cast<MemoryEffectOpInterface>(&op);
+      if (!effects || !effects.onlyHasEffect<MemoryEffects::Read>())
+        return false;
+    }
+    return isa<cf::BranchOp, cf::CondBranchOp>(block.getTerminator());
+  };
+  for (auto &block : region)
+    if (llvm::all_of(block.getPredecessors(), [](auto *predecessor) {
           return isa<WaitOp>(predecessor->getTerminator());
         }))
+      cleanEntry.insert(&block);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto &block : region) {
+      if (cleanEntry.contains(&block) || block.hasNoPredecessors())
+        continue;
+      if (llvm::all_of(block.getPredecessors(), [&](Block *predecessor) {
+            return cleanEntry.contains(predecessor) && onlyReads(*predecessor);
+          })) {
+        cleanEntry.insert(&block);
+        changed = true;
+      }
+    }
+  }
+
+  for (auto &block : region) {
+    // We can only hoist probes in blocks entered from waits without side
+    // effects on the way.
+    if (!cleanEntry.contains(&block))
       continue;
 
     for (auto &op : llvm::make_early_inc_range(block)) {
