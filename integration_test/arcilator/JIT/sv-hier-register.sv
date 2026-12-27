@@ -1,5 +1,7 @@
 // RUN: circt-verilog %s --top=initialread | arcilator --run --jit-entry=initialread_main | FileCheck --check-prefix=INIT --match-full-lines %s
 // RUN: circt-verilog %s --top=clockedread | arcilator --run --jit-entry=clockedread_main | FileCheck --check-prefix=CLOCKED --match-full-lines %s
+// RUN: circt-verilog %s --top=combread | arcilator --run --jit-entry=combread_main | FileCheck --check-prefix=COMB --match-full-lines %s
+// RUN: circt-verilog %s --top=dispread | arcilator --run --jit-entry=dispread_main | FileCheck --check-prefix=DISP --match-full-lines %s
 // REQUIRES: slang
 // REQUIRES: arcilator-jit
 
@@ -34,3 +36,35 @@ module clockedread;
 endmodule
 
 // CLOCKED: done 3
+
+// A combinational read: before the edge's update at the edge, after it later.
+
+module combread;
+  bit clk = 0;
+  initial begin repeat (2) begin #5 clk = 1; #5 clk = 0; end $finish; end
+  child c (clk);
+  logic [3:0] v;
+  always_comb v = c.it + 4'd10;
+  always @(posedge clk) $display("pos v=%0d", v);
+  always @(negedge clk) $display("neg v=%0d", v);
+endmodule
+
+// COMB:      pos v=10
+// COMB-NEXT: neg v=11
+// COMB-NEXT: pos v=11
+// COMB-NEXT: neg v=12
+
+// A clocked process that updates a register and prints the child's register:
+// the value before the edge.
+
+module dispread;
+  bit clk = 0;
+  logic [3:0] q = 0;
+  initial begin repeat (3) begin #5 clk = 1; #5 clk = 0; end $finish; end
+  child c (clk);
+  always @(posedge clk) begin q <= q + 1; $display("it=%0d", c.it); end
+endmodule
+
+// DISP:      it=0
+// DISP-NEXT: it=1
+// DISP-NEXT: it=2
