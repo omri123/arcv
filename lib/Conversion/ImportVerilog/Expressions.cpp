@@ -1657,6 +1657,23 @@ struct RvalueExprVisitor : public ExprVisitor {
                                            loc);
     }
 
+    // An operand converted to the type of the expression it is part of (a
+    // "propagated" conversion) is sign-extended only if that type is signed,
+    // not if the operand is: in `s2 == u3` with a signed 2-bit `s2` and an
+    // unsigned 3-bit `u3`, `s2` is zero-extended. See IEEE 1800-2023
+    // § 11.8.2 "Steps for evaluating an expression", last step. Slang's own
+    // constant evaluation does the same. This applies to integral operands
+    // and targets only; a conversion to or from a real keeps the operand's
+    // signedness.
+    if (expr.conversionKind == slang::ast::ConversionKind::Propagated &&
+        expr.type->isIntegral() && expr.operand().type->isIntegral()) {
+      auto value = context.convertRvalueExpression(expr.operand());
+      if (!value)
+        return {};
+      return context.materializeConversion(type, value, expr.type->isSigned(),
+                                           loc);
+    }
+
     return context.convertRvalueExpression(expr.operand(), type);
   }
 
@@ -2397,8 +2414,27 @@ struct RvalueExprVisitor : public ExprVisitor {
 
   // Handle set membership operator.
   Value visit(const slang::ast::InsideExpression &expr) {
-    auto lhs = context.convertToSimpleBitVector(
-        context.convertRvalueExpression(expr.left()));
+    // The left operand of `inside` is extended to the common type by its own
+    // signedness, not by the signedness of that type: this is what the
+    // reference simulator (Verilator 5.054) does, where `2'sb11 inside
+    // {3'b111}` is true. Each item is then compared with it as a pair (see
+    // `convertInsideCheck`). The operands nested in the left operand follow
+    // the usual rule (see the `ConversionExpression` visitor).
+    Value lhsValue;
+    bool lhsSigned = expr.left().type->isSigned();
+    auto *leftConv = expr.left().as_if<slang::ast::ConversionExpression>();
+    if (leftConv &&
+        leftConv->conversionKind == slang::ast::ConversionKind::Propagated &&
+        leftConv->type->isIntegral() && leftConv->operand().type->isIntegral()) {
+      auto leftType = context.convertType(*leftConv->type);
+      if (!leftType)
+        return {};
+      lhsSigned = leftConv->operand().type->isSigned();
+      lhsValue = context.convertRvalueExpression(leftConv->operand(), leftType);
+    } else {
+      lhsValue = context.convertRvalueExpression(expr.left());
+    }
+    auto lhs = context.convertToSimpleBitVector(lhsValue);
     if (!lhs)
       return {};
 
@@ -2407,7 +2443,7 @@ struct RvalueExprVisitor : public ExprVisitor {
 
     // Traverse open range list.
     for (const auto *listExpr : expr.rangeList()) {
-      auto cond = context.convertInsideCheck(lhs, loc, *listExpr);
+      auto cond = context.convertInsideCheck(lhs, loc, *listExpr, lhsSigned);
       if (!cond)
         return {};
 
@@ -5171,33 +5207,70 @@ Context::getAncestorClassWithProperty(const moore::ClassHandleType &actualTy,
 //===--------------------------------------------------------------------===//
 
 Value Context::convertInsideCheck(Value insideLhs, Location loc,
-                                  const slang::ast::Expression &expr) {
+                                  const slang::ast::Expression &expr,
+                                  std::optional<bool> insideLhsSigned) {
+  // For the `inside` operator, a single item is extended to the common type
+  // and compared with the left operand as a pair: signed only if both are
+  // signed.
+  // This is what the reference simulator (Verilator 5.054) does; slang's
+  // propagated conversion would make every item unsigned as soon as one
+  // operand of the set is unsigned. `ownSigned` is set to the item's own
+  // signedness.
+  auto convertItem = [&](const slang::ast::Expression &item, bool &ownSigned,
+                         bool isRangeBound) -> Value {
+    if (insideLhsSigned) {
+      if (const auto *conv = item.as_if<slang::ast::ConversionExpression>();
+          conv &&
+          conv->conversionKind == slang::ast::ConversionKind::Propagated &&
+          conv->type->isIntegral() && conv->operand().type->isIntegral()) {
+        ownSigned = conv->operand().type->isSigned();
+        auto type = convertType(*conv->type);
+        if (!type)
+          return {};
+        auto value = convertRvalueExpression(conv->operand());
+        if (!value)
+          return {};
+        // Range bounds are extended by their own signedness and compared
+        // as before this change (Verilator's results for ranges with bounds
+        // of other signedness or width than the left operand follow neither
+        // rule; keep the previous behaviour there).
+        bool extendSigned =
+            isRangeBound ? ownSigned : (*insideLhsSigned && ownSigned);
+        return materializeConversion(type, value, extendSigned, loc);
+      }
+    }
+    ownSigned = item.type->isSigned();
+    return convertRvalueExpression(item);
+  };
+
   // The value range list on the right-hand side of the inside operator is a
   // comma-separated list of expressions or ranges.
   if (const auto *valueRange = expr.as_if<slang::ast::ValueRangeExpression>()) {
-    auto lowBound =
-        convertToSimpleBitVector(convertRvalueExpression(valueRange->left()));
-    auto highBound =
-        convertToSimpleBitVector(convertRvalueExpression(valueRange->right()));
+    bool lowSigned = false, highSigned = false;
+    auto lowBound = convertToSimpleBitVector(
+        convertItem(valueRange->left(), lowSigned, /*isRangeBound=*/true));
+    auto highBound = convertToSimpleBitVector(
+        convertItem(valueRange->right(), highSigned, /*isRangeBound=*/true));
     if (!insideLhs || !lowBound || !highBound)
       return {};
+
+    bool lowCmpSigned = valueRange->left().type->isSigned() ||
+                        insideLhs.getType().isSignedInteger();
+    bool highCmpSigned = valueRange->right().type->isSigned() ||
+                         insideLhs.getType().isSignedInteger();
 
     Value rangeLhs, rangeRhs;
     // Determine if the insideLhs on the left-hand side is inclusively
     // within the range.
-    if (valueRange->left().type->isSigned() ||
-        insideLhs.getType().isSignedInteger()) {
+    if (lowCmpSigned)
       rangeLhs = moore::SgeOp::create(builder, loc, insideLhs, lowBound);
-    } else {
+    else
       rangeLhs = moore::UgeOp::create(builder, loc, insideLhs, lowBound);
-    }
 
-    if (valueRange->right().type->isSigned() ||
-        insideLhs.getType().isSignedInteger()) {
+    if (highCmpSigned)
       rangeRhs = moore::SleOp::create(builder, loc, insideLhs, highBound);
-    } else {
+    else
       rangeRhs = moore::UleOp::create(builder, loc, insideLhs, highBound);
-    }
 
     return moore::AndOp::create(builder, loc, rangeLhs, rangeRhs);
   }
@@ -5214,7 +5287,9 @@ Value Context::convertInsideCheck(Value insideLhs, Location loc,
     return {};
   }
 
-  auto value = convertToSimpleBitVector(convertRvalueExpression(expr));
+  bool itemSigned = false;
+  auto value = convertToSimpleBitVector(
+      convertItem(expr, itemSigned, /*isRangeBound=*/false));
   if (!value)
     return {};
   return moore::WildcardEqOp::create(builder, loc, insideLhs, value);

@@ -622,9 +622,13 @@ struct Context {
   /// Check whether a case statement has a `full_case` attribute.
   bool hasFullCaseAttribute(const slang::ast::CaseStatement &stmt);
 
-  /// Convert the inside/set-membership expression.
+  /// Convert the inside/set-membership expression. If `insideLhsSigned` is
+  /// given (the `inside` operator), each item or range bound is extended and
+  /// compared as a pair with the left operand: signed only if the left
+  /// operand (signedness `insideLhsSigned`) and the item are both signed.
   Value convertInsideCheck(Value insideLhs, Location loc,
-                           const slang::ast::Expression &expr);
+                           const slang::ast::Expression &expr,
+                           std::optional<bool> insideLhsSigned = std::nullopt);
 
   const ImportVerilogOptions &options;
   slang::ast::Compilation &compilation;
