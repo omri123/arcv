@@ -3208,8 +3208,41 @@ Value OpLowering::lowerValue(llhd::SignalOp op, OpResult result, Phase phase) {
 
 /// Handle probes of a signal as reads of its storage. All non-probe users of
 /// the signal are marked as to be lowered first.
+/// If the signal probed by `op` is only assigned, unconditionally, the result
+/// of one state element, return that result: the signal is then just a name
+/// for the state, as for a register that a hierarchical reference keeps as a
+/// signal (`c.it` read from another module).
+static Value getAssigningState(llhd::ProbeOp op) {
+  auto signalOp = op.getSignal().getDefiningOp<llhd::SignalOp>();
+  if (!signalOp)
+    return {};
+  Value stateResult;
+  for (auto *user : signalOp->getUsers()) {
+    if (isa<llhd::ProbeOp>(user))
+      continue;
+    auto assignOp = dyn_cast<llhd::AssignOp>(user);
+    if (!assignOp || assignOp.getSignal() != signalOp.getResult() ||
+        assignOp.getEnable())
+      return {};
+    auto value = assignOp.getValue();
+    if (!value.getDefiningOp<StateOp>() || (stateResult && stateResult != value))
+      return {};
+    stateResult = value;
+  }
+  return stateResult;
+}
+
 Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   auto ref = op.getSignal();
+
+  // A signal that only one state element assigns reads as that state, in
+  // every phase but the initial one (where the signal's own initial value
+  // applies, below). Reading the signal's storage instead would make the
+  // state depend on itself through the signal ("combinational loop").
+  if (phase != Phase::Initial)
+    if (auto stateResult = getAssigningState(op))
+      return lowerValue(stateResult, phase);
+
   auto state = lowerValue(ref, phase);
 
   // The Initial value of a probe is the signal's initial value, which the
