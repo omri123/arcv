@@ -537,3 +537,28 @@ hw.module @ConstantDriveOfSignalWithInit() {
   // CHECK: llhd.drv %c, %c3_i42{{.*}} after
   %0 = llhd.constant_time <0ns, 1d>
 }
+
+// A probe behind the edge check of a clocked process, with no other effects
+// than reads on the way from the resumption, is hoisted too.
+// CHECK-LABEL: @HoistProbesBehindEdgeCheck
+hw.module @HoistProbesBehindEdgeCheck(in %clk: i1) {
+  %c0_i42 = hw.constant 0 : i42
+  %true = hw.constant true
+  %a = llhd.sig %c0_i42 : <i42>
+  // CHECK: [[A:%.+]] = llhd.prb %a
+  // CHECK-NEXT: llhd.process
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%clk : i1), ^bb2
+  ^bb2:
+    cf.cond_br %clk, ^bb3, ^bb1
+  ^bb3:
+    // CHECK: ^bb3:
+    // CHECK-NOT: llhd.prb
+    %0 = llhd.prb %a : i42
+    // CHECK-NEXT: call @use_i42([[A]])
+    func.call @use_i42(%0) : (i42) -> ()
+    cf.br ^bb1
+  }
+}

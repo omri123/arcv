@@ -2408,3 +2408,24 @@ hw.module @AsyncResetValues(in %clk: !seq.clock, in %rst: i1, in %d: i42, out q:
   %q = arc.state @IdI42Arc(%d) clock %clk reset %rst latency 1 {arc.async_reset_edge, arc.reset_values = [7 : i42], seq.nonblocking, seq.simple_clock} : (i42) -> i42
   hw.output %q : i42
 }
+
+// A signal that only one state assigns (a register kept as a signal for a
+// hierarchical reference) reads as that state: the state's input is its own
+// old value, not a read of the signal it writes.
+// CHECK-LABEL: arc.model @SignalOfState
+hw.module @SignalOfState(in %clk: !seq.clock, out o: i42) {
+  %c0 = hw.constant 0 : i42
+  %it = llhd.sig %c0 : <i42>
+  %0 = llhd.prb %it : i42
+  // CHECK: scf.if
+  // CHECK-NEXT: [[OLD:%.+]] = arc.state_read [[STATE:%[0-9]+]] : <i42>
+  // CHECK: arc.call @IdI42Arc([[OLD]])
+  // The signal and the output take the state's value.
+  // CHECK: [[V:%.+]] = arc.state_read [[STATE]] : <i42>
+  // CHECK-NEXT: arc.state_write {{%.+}} = [[V]] : <i42>
+  // CHECK-NEXT: [[O:%.+]] = arc.state_read [[STATE]] : <i42>
+  // CHECK-NEXT: arc.state_write %out_o = [[O]]
+  %1 = arc.state @IdI42Arc(%0) clock %clk latency 1 : (i42) -> i42
+  llhd.assign %it, %1 : i42
+  hw.output %0 : i42
+}
