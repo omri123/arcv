@@ -10,6 +10,7 @@
 #include "circt/Dialect/SV/SVAttributes.h"
 #include "circt/Support/FVInt.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "llvm/ADT/StringMap.h"
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/ClassSymbols.h"
@@ -692,10 +693,12 @@ struct ModuleVisitor : public BaseVisitor {
     SmallDenseMap<const PortSymbol *, Value> portValues;
     portValues.reserve(moduleType.getNumPorts());
 
-    // Map each InterfacePortSymbol to the connected interface instance.
-    SmallDenseMap<const slang::ast::InterfacePortSymbol *,
-                  const slang::ast::InstanceSymbol *>
-        ifaceConnMap;
+    // Map each interface port, by name, to the connected interface instance.
+    // The name is the key because the module was lowered from its canonical
+    // body: when the instance has a body of its own (a second instance of the
+    // same module), its `InterfacePortSymbol`s differ from the ones recorded
+    // in `moduleLowering->ifacePorts`.
+    llvm::StringMap<const slang::ast::InstanceSymbol *> ifaceConnMap;
 
     for (const auto *con : instNode.getPortConnections()) {
       const auto *expr = con->getExpression();
@@ -847,7 +850,7 @@ struct ModuleVisitor : public BaseVisitor {
         const auto *connInst =
             ifaceConn.first->as_if<slang::ast::InstanceSymbol>();
         if (connInst)
-          ifaceConnMap[ifacePort] = connInst;
+          ifaceConnMap[ifacePort->name] = connInst;
         continue;
       }
 
@@ -878,7 +881,7 @@ struct ModuleVisitor : public BaseVisitor {
       if (!fp.bodySym || !fp.origin)
         continue;
       // Find which interface instance is connected to this port.
-      auto it = ifaceConnMap.find(fp.origin);
+      auto it = ifaceConnMap.find(fp.origin->name);
       if (it == ifaceConnMap.end()) {
         mlir::emitError(loc)
             << "no interface connection for port `" << fp.name << "`";
@@ -892,14 +895,29 @@ struct ModuleVisitor : public BaseVisitor {
             << "interface instance `" << connInst->name << "` was not expanded";
         return failure();
       }
-      // Find the expanded SSA value for this body member.
-      auto valIt = ifaceLowering->expandedMembers.find(fp.bodySym);
-      if (valIt == ifaceLowering->expandedMembers.end()) {
+      // Find the expanded SSA value for this body member. `fp.bodySym` is a
+      // member of the interface instance that the canonical body was lowered
+      // against; another instance of the same interface has its own member
+      // symbols, so fall back to the member's name.
+      Value val = ifaceLowering->expandedMembers.lookup(fp.bodySym);
+      if (!val) {
+        // Only take the member of the same name if its type matches the one
+        // the port was lowered with; otherwise the port would silently
+        // convert the value.
+        const auto *member = connInst->body.find(fp.bodySym->name);
+        const auto *memberVal =
+            member ? member->as_if<slang::ast::ValueSymbol>() : nullptr;
+        const auto *portVal = fp.bodySym->as_if<slang::ast::ValueSymbol>();
+        if (memberVal && portVal &&
+            memberVal->getType().isMatching(portVal->getType()))
+          val = ifaceLowering->expandedMembersByName.lookup(
+              builder.getStringAttr(fp.bodySym->name));
+      }
+      if (!val) {
         mlir::emitError(loc)
             << "unresolved interface port signal `" << fp.name << "`";
         return failure();
       }
-      Value val = valIt->second;
       if (fp.direction == hw::ModulePort::Output) {
         outputValues[*fp.outputIdx] = val;
       } else {
