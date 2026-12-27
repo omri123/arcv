@@ -710,7 +710,9 @@ function void RepeatLoopStatements(int x, bit y);
   // CHECK: cf.br ^[[BB_CHECK:.+]](%arg0 : !moore.i32)
   repeat (x) begin
     // CHECK: ^[[BB_CHECK]]([[COUNT:%.+]]: !moore.i32):
-    // CHECK: [[TMP1:%.+]] = moore.bool_cast [[COUNT]] : i32 -> i1
+    // A signed count runs the body only while it is positive.
+    // CHECK: [[ZERO:%.+]] = moore.constant 0 : i32
+    // CHECK: [[TMP1:%.+]] = moore.sgt [[COUNT]], [[ZERO]] : i32 -> i1
     // CHECK: [[TMP2:%.+]] = moore.to_builtin_int [[TMP1]] : i1
     // CHECK: cf.cond_br [[TMP2]], ^[[BB_BODY:.+]], ^[[BB_EXIT:.+]]
     // CHECK: ^[[BB_BODY]]:

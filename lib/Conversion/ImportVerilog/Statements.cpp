@@ -963,6 +963,11 @@ struct StmtVisitor {
 
   // Handle `repeat` loops.
   LogicalResult visit(const slang::ast::RepeatLoopStatement &stmt) {
+    // The count is the low 32 bits of the count expression, read as a signed
+    // `int`, and the body runs while it is positive. This is what the
+    // reference simulator (Verilator 5.054) does: a negative count runs the
+    // body zero times (IEEE 1800-2023 § 12.7.2), and so does an unsigned
+    // count whose low 32 bits are all ones.
     auto intType = moore::IntType::getInt(context.getContext(), 32);
     auto count = context.convertRvalueExpression(stmt.count, intType);
     if (!count)
@@ -988,7 +993,8 @@ struct StmtVisitor {
 
     // Generate the loop condition check.
     builder.setInsertionPointToEnd(&checkBlock);
-    auto cond = builder.createOrFold<moore::BoolCastOp>(loc, currentCount);
+    auto zero = moore::ConstantOp::create(builder, loc, intType, 0);
+    Value cond = moore::SgtOp::create(builder, loc, currentCount, zero);
     if (auto ty = dyn_cast<moore::IntType>(cond.getType());
         ty && ty.getDomain() == Domain::FourValued) {
       cond = moore::LogicToIntOp::create(builder, loc, cond);
