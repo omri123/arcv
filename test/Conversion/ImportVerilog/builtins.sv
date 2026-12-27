@@ -429,7 +429,8 @@ function void MathBuiltins(int x, logic [41:0] y, real r, real s);
   dummyB($pow(r, s));
   // CHECK: moore.sint_to_real [[X]] : i32 -> f64
   dummyB($itor(x));
-  // CHECK: moore.real_to_int [[R]] : f64 -> i32
+  // `$rtoi` truncates.
+  // CHECK: moore.real_to_int [[R]] {truncate} : f64 -> i32
   dummyA($rtoi(r));
 
 endfunction

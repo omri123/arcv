@@ -185,29 +185,18 @@ struct FormatStringParser {
     // To infer whether or not the value is signed while printing as a decimal
     // Since it only matters if it's a decimal, we add `format ==
     // IntFormat::Decimal`
-    bool isSigned = arg.type->isSigned() && format == IntFormat::Decimal;
+    // A real printed in decimal is printed as a signed integer.
+    bool isSigned = (arg.type->isSigned() || arg.type->isFloating()) &&
+                    format == IntFormat::Decimal;
     if (!rVal)
       return failure();
 
-    // An IEEE 754 float number is represented using a sign bit s, n mantissa,
-    // and m exponent bits, representing (-1)**s * 1.fraction * 2**(E-bias).
-    // This means that the largest finite value is (2-2**(-n) * 2**(2**m-1)),
-    // just slightly less than ((2**(2**(m)))-1).
-    // Since we need signed value representation, we need integers that can
-    // represent values between [-(2**(2**(m))) ... (2**(2**(m)))-1], which
-    // requires an m+1 bit signed integer.
-    if (auto realTy = dyn_cast<moore::RealType>(rVal.getType())) {
-      if (realTy.getWidth() == moore::RealWidth::f32) {
-        // A 32 Bit IEEE 754 float number needs at most 129 integer bits
-        // (signed).
-        intTy = moore::IntType::getInt(context.getContext(), 129);
-      } else if (realTy.getWidth() == moore::RealWidth::f64) {
-        // A 64 Bit IEEE 754 float number needs at most 1025 integer bits
-        // (signed).
-        intTy = moore::IntType::getInt(context.getContext(), 1025);
-      } else
-        return failure();
-
+    // A real printed with an integer format is converted (rounded) to a
+    // 64-bit integer first, as the reference simulator (Verilator 5.054)
+    // does: `$display("%d", 2.6)` prints `3` in a field of 20 characters and
+    // `%b` prints 64 digits.
+    if (isa<moore::RealType>(rVal.getType())) {
+      intTy = moore::IntType::getInt(context.getContext(), 64);
       val = moore::RealToIntOp::create(builder, loc, intTy, rVal);
     } else {
       val = rVal;

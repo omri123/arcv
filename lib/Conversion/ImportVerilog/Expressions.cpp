@@ -4745,7 +4745,14 @@ Value Context::convertSystemCall(
   if (nameId == ksn::Rtoi) {
     assert(numArgs == 1 && "`$rtoi` takes 1 argument");
     auto intType = moore::IntType::get(getContext(), 32, Domain::TwoValued);
-    return convertRvalueExpression(*args[0], intType);
+    // `$rtoi` truncates towards zero, while a conversion of a real to an
+    // integer rounds (`moore.real_to_int`).
+    auto value = convertRvalueExpression(
+        *args[0], moore::RealType::get(getContext(), moore::RealWidth::f64));
+    if (!value)
+      return {};
+    return moore::RealToIntOp::create(builder, loc, intType, value,
+                                      /*truncate=*/true);
   }
 
   if (nameId == ksn::Signed || nameId == ksn::Unsigned) {

@@ -1069,9 +1069,12 @@ def RealToIntOp : MooreOp<"real_to_int", [
   let description = [{
     See IEEE 1800-2023 Section 6.24.1: "Cast operator" and 6.12:
     "Real, shortreal and realtime data types". Accordingly,
-    output values are rounded.
+    output values are rounded, halves away from zero, and the result keeps
+    the low bits of the integer value. With `truncate`, the value is
+    truncated towards zero instead, as `$rtoi` does (IEEE 1800-2023 Section
+    20.5).
   }];
-  let arguments = (ins RealType:$input);
+  let arguments = (ins RealType:$input, UnitAttr:$truncate);
   let results = (outs TwoValuedIntType:$result);
   let assemblyFormat = [{
     $input attr-dict `:` type($input) `->` type($result)

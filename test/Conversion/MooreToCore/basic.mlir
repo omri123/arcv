@@ -2024,13 +2024,45 @@ func.func @IntToRealLowering(%arg0: !moore.i32, %arg1: !moore.i42) {
   return
 }
 
+// A real is rounded to the nearest integer, halves away from zero, and the
+// mantissa of the rounded value is placed in a 64-bit (or wider) integer, as
+// Verilator's `VL_RTOIROUND_*` do; the result keeps the low bits.
 // CHECK-LABEL: func.func @RealToIntLowering
-func.func @RealToIntLowering(%arg0: !moore.f32, %arg1: !moore.f64) {
-  // CHECK-NEXT: arith.fptosi %arg0 : f32 to i42
-  // CHECK-NEXT: arith.fptosi %arg1 : f64 to i42
+func.func @RealToIntLowering(%arg0: !moore.f32, %arg1: !moore.f64) -> (!moore.i42, !moore.i80) {
+  // CHECK: [[X:%.+]] = arith.extf %arg0 : f32 to f64
+  // CHECK: [[T:%.+]] = arith.fptosi {{%.+}} : f64 to i64
+  // CHECK: arith.cmpf oge, {{%.+}}, {{%.+}} : f64
+  // CHECK: arith.cmpf ole, {{%.+}}, {{%.+}} : f64
+  // CHECK: [[R:%.+]] = arith.addi [[T]], {{%.+}} : i64
+  // CHECK: [[RF:%.+]] = arith.sitofp [[R]] : i64 to f64
+  // CHECK: [[Y:%.+]] = arith.select {{%.+}}, [[X]], [[RF]] : f64
+  // CHECK: [[BITS:%.+]] = arith.bitcast [[Y]] : f64 to i64
+  // CHECK: arith.shrui [[BITS]], {{%.+}} : i64
+  // CHECK: arith.shrui {{%.+}}, {{%.+}} : i64
+  // CHECK: arith.shli {{%.+}}, {{%.+}} : i64
+  // CHECK: [[O0:%.+]] = arith.trunci {{%.+}} : i64 to i42
   %0 = moore.real_to_int %arg0 : f32 -> i42
-  %1 = moore.real_to_int %arg1 : f64 -> i42
-  return
+  // A wider result places the mantissa in an integer of its own width.
+  // CHECK: arith.extui {{%.+}} : i64 to i80
+  // CHECK: arith.shli {{%.+}}, {{%.+}} : i80
+  %1 = moore.real_to_int %arg1 : f64 -> i80
+  // CHECK: return [[O0]], {{%.+}} : i42, i80
+  return %0, %1 : !moore.i42, !moore.i80
+}
+
+// `$rtoi` truncates; out of range it gives the most negative value.
+// CHECK-LABEL: func.func @RealToIntTruncate
+func.func @RealToIntTruncate(%arg0: !moore.f64) -> !moore.i32 {
+  // CHECK: [[LO:%.+]] = arith.cmpf oge, %arg0, {{%.+}} : f64
+  // CHECK: [[HI:%.+]] = arith.cmpf olt, %arg0, {{%.+}} : f64
+  // CHECK: [[IN:%.+]] = arith.andi [[LO]], [[HI]] : i1
+  // CHECK: [[SAFE:%.+]] = arith.select [[IN]], %arg0, {{%.+}} : f64
+  // CHECK: [[C:%.+]] = arith.fptosi [[SAFE]] : f64 to i32
+  // CHECK: [[MIN:%.+]] = arith.constant -2147483648 : i32
+  // CHECK: [[RES:%.+]] = arith.select [[IN]], [[C]], [[MIN]] : i32
+  // CHECK: return [[RES]] : i32
+  %0 = moore.real_to_int %arg0 {truncate} : f64 -> i32
+  return %0 : !moore.i32
 }
 
 // CHECK-LABEL: func.func @CurrentTime

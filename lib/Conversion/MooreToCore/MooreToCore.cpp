@@ -2431,8 +2431,158 @@ struct RealToIntOpConversion : public OpConversionPattern<RealToIntOp> {
   LogicalResult
   matchAndRewrite(RealToIntOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    rewriter.replaceOpWithNewOp<arith::FPToSIOp>(
-        op, typeConverter->convertType(op.getType()), adaptor.getInput());
+    Location loc = op.getLoc();
+    auto resultType =
+        cast<IntegerType>(typeConverter->convertType(op.getType()));
+    Value x = adaptor.getInput();
+
+    // `$rtoi`: truncate towards zero. A value outside the range of the
+    // result (or a NaN) gives the most negative value, as Verilator's
+    // `static_cast<int32_t>(trunc(x))` does on x86 (`cvttsd2si`); a plain
+    // `arith.fptosi` would be poison there.
+    if (op.getTruncate()) {
+      unsigned width = resultType.getWidth();
+      auto floatType = cast<FloatType>(x.getType());
+      auto bound = [&](bool upper) -> Value {
+        llvm::APFloat value(std::ldexp(upper ? 1.0 : -1.0, width - 1));
+        bool lost;
+        value.convert(floatType.getFloatSemantics(),
+                      llvm::APFloat::rmNearestTiesToEven, &lost);
+        return arith::ConstantOp::create(
+            rewriter, loc, floatType, rewriter.getFloatAttr(floatType, value));
+      };
+      Value inRange = arith::AndIOp::create(
+          rewriter, loc,
+          arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OGE, x,
+                                bound(false)),
+          arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OLT, x,
+                                bound(true)));
+      Value safe = arith::SelectOp::create(
+          rewriter, loc, inRange, x,
+          arith::ConstantOp::create(rewriter, loc, floatType,
+                                    rewriter.getFloatAttr(floatType, 0.0)));
+      Value converted =
+          arith::FPToSIOp::create(rewriter, loc, resultType, safe);
+      Value minValue = arith::ConstantOp::create(
+          rewriter, loc, resultType,
+          rewriter.getIntegerAttr(resultType,
+                                  APInt::getSignedMinValue(width)));
+      rewriter.replaceOpWithNewOp<arith::SelectOp>(op, inRange, converted,
+                                                   minValue);
+      return success();
+    }
+
+    // Round to the nearest integer, halves away from zero (IEEE 1800-2023
+    // § 6.12.2), and keep the low bits of the integer value, as Verilator's
+    // `VL_RTOIROUND_*` do: the rounded value's mantissa is shifted into
+    // place in an integer of max(64, width) bits and negated if the value
+    // is negative, then truncated to the width. Values too large for that
+    // integer (and infinities and NaNs) give 0. Built from arith operations
+    // only: the back ends have no math dialect.
+    auto f64 = rewriter.getF64Type();
+    auto i64 = rewriter.getI64Type();
+    if (cast<FloatType>(x.getType()).getWidth() != 64)
+      x = arith::ExtFOp::create(rewriter, loc, f64, x);
+    auto fconst = [&](double v) -> Value {
+      return arith::ConstantOp::create(rewriter, loc, f64,
+                                       rewriter.getF64FloatAttr(v));
+    };
+    auto iconst = [&](Type type, int64_t v) -> Value {
+      return arith::ConstantOp::create(rewriter, loc, type,
+                                       rewriter.getIntegerAttr(type, v));
+    };
+
+    // Rounded value `y` (exact: from 2^52 on, every double is an integer).
+    Value big = arith::OrIOp::create(
+        rewriter, loc,
+        arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::UGE, x,
+                              fconst(4503599627370496.0)),
+        arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::ULE, x,
+                              fconst(-4503599627370496.0)));
+    Value small =
+        arith::SelectOp::create(rewriter, loc, big, fconst(0.0), x);
+    Value truncated = arith::FPToSIOp::create(rewriter, loc, i64, small);
+    Value fraction = arith::SubFOp::create(
+        rewriter, loc, small,
+        arith::SIToFPOp::create(rewriter, loc, f64, truncated));
+    Value up = arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OGE,
+                                     fraction, fconst(0.5));
+    Value down = arith::CmpFOp::create(rewriter, loc, arith::CmpFPredicate::OLE,
+                                       fraction, fconst(-0.5));
+    Value adjust = arith::SelectOp::create(
+        rewriter, loc, up, iconst(i64, 1),
+        arith::SelectOp::create(rewriter, loc, down, iconst(i64, -1),
+                                iconst(i64, 0)));
+    Value rounded = arith::SIToFPOp::create(
+        rewriter, loc, f64,
+        arith::AddIOp::create(rewriter, loc, truncated, adjust));
+    Value y = arith::SelectOp::create(rewriter, loc, big, x, rounded);
+
+    // Place the mantissa of `y`.
+    unsigned width = std::max(64u, resultType.getWidth());
+    auto wideType = rewriter.getIntegerType(width);
+    Value bits = arith::BitcastOp::create(rewriter, loc, i64, y);
+    Value exponent = arith::AndIOp::create(
+        rewriter, loc,
+        arith::ShRUIOp::create(rewriter, loc, bits, iconst(i64, 52)),
+        iconst(i64, 0x7ff));
+    Value lsb = arith::SubIOp::create(rewriter, loc, exponent,
+                                      iconst(i64, 1023 + 52));
+    Value mantissa = arith::OrIOp::create(
+        rewriter, loc,
+        arith::AndIOp::create(rewriter, loc, bits,
+                              iconst(i64, (int64_t(1) << 52) - 1)),
+        iconst(i64, int64_t(1) << 52));
+    Value wideMantissa = mantissa;
+    Value wideLsb = lsb;
+    if (width > 64) {
+      wideMantissa = arith::ExtUIOp::create(rewriter, loc, wideType, mantissa);
+      wideLsb = arith::ExtSIOp::create(rewriter, loc, wideType, lsb);
+    }
+    Value zero = iconst(wideType, 0);
+    Value lsbNegative = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::slt, wideLsb, zero);
+    Value rightAmount = arith::SubIOp::create(rewriter, loc, zero, wideLsb);
+    Value fitsRight = arith::CmpIOp::create(
+        rewriter, loc, arith::CmpIPredicate::slt, rightAmount,
+        iconst(wideType, 64));
+    Value fitsLeft = arith::CmpIOp::create(rewriter, loc,
+                                           arith::CmpIPredicate::slt, wideLsb,
+                                           iconst(wideType, width));
+    // Keep the shift amounts in range; out-of-range shifts are selected away.
+    Value safeRight = arith::SelectOp::create(rewriter, loc, fitsRight,
+                                              rightAmount, zero);
+    Value safeLeft = arith::SelectOp::create(
+        rewriter, loc,
+        arith::AndIOp::create(rewriter, loc, fitsLeft,
+                              arith::XOrIOp::create(
+                                  rewriter, loc, lsbNegative,
+                                  arith::ConstantOp::create(
+                                      rewriter, loc,
+                                      rewriter.getBoolAttr(true)))),
+        wideLsb, zero);
+    Value shiftedRight =
+        arith::ShRUIOp::create(rewriter, loc, wideMantissa, safeRight);
+    Value shiftedLeft =
+        arith::ShLIOp::create(rewriter, loc, wideMantissa, safeLeft);
+    Value magnitude = arith::SelectOp::create(
+        rewriter, loc, lsbNegative,
+        arith::SelectOp::create(rewriter, loc, fitsRight, shiftedRight, zero),
+        arith::SelectOp::create(rewriter, loc, fitsLeft, shiftedLeft, zero));
+    // Zero (and values that round to zero) give 0.
+    Value isZero = arith::CmpFOp::create(rewriter, loc,
+                                         arith::CmpFPredicate::OEQ, y,
+                                         fconst(0.0));
+    magnitude = arith::SelectOp::create(rewriter, loc, isZero, zero, magnitude);
+    Value negative = arith::CmpFOp::create(rewriter, loc,
+                                           arith::CmpFPredicate::OLT, y,
+                                           fconst(0.0));
+    Value value = arith::SelectOp::create(
+        rewriter, loc, negative,
+        arith::SubIOp::create(rewriter, loc, zero, magnitude), magnitude);
+    if (resultType.getWidth() < width)
+      value = arith::TruncIOp::create(rewriter, loc, resultType, value);
+    rewriter.replaceOp(op, value);
     return success();
   }
 };
