@@ -81,6 +81,9 @@ IGNORED_FLAGS = {
     "autoflush": "output is not buffered by the model",
     # Verilator-internal checks, optimizer and reporting switches
     "debug-check": "Verilator internal checks",
+    "no-debug-check": "Verilator internal checks",
+    "quiet-build": "the build's output goes to a log file, not to the console",
+    "no-unlimited-stack": "the model does not change the stack limit",
     "fdedup": "Verilator optimizer switch",
     "debug-partition": "Verilator internal checks",
     "stats": "Verilator statistics file is not produced",
@@ -109,6 +112,7 @@ IGNORED_VALUED = {
     "future0": "", "future1": "",
     "error-limit": "",
     "reloop-limit": "", "instr-count-dpi": "",
+    "threads-max-mtasks": "",
 }
 
 IGNORED_PREFIXES = ("Wno-", "Wwarn-", "Werror-", "Wfuture-")
@@ -137,7 +141,17 @@ def is_optimizer_switch(name):
 
 # Coverage options: accepted with a warning (no coverage points are collected).
 COVERAGE_FLAGS = frozenset("""coverage coverage-line coverage-toggle coverage-user coverage-expr
-coverage-underscore""".split())
+coverage-underscore coverage-branch coverage-fsm coverage-per-instance""".split())
+COVERAGE_VALUED = frozenset(("coverage-max-width", "coverage-max-bins"))
+
+# Verilator's debugging options: dumps and messages of Verilator's own passes.
+DEBUG_FLAGS = frozenset("""debug debug-emitv no-debug-leak dump-tree dump-tree-dot dump-tree-json
+dump-graph dump-dfg""".split())
+
+
+def is_debug_valued(name):
+    """`--debugi <n>`, `--debugi-<srcfile> <n>`, `--dumpi-<srcfile>|graph|tree <n>`."""
+    return name == "debugi" or name.startswith(("debugi-", "dumpi-"))
 
 # Options that are accepted but whose Verilator behaviour is NOT provided.
 # Each use prints a warning, because the simulation can differ from Verilator's.
@@ -161,11 +175,15 @@ Accepted and ignored (no effect, and no difference in the simulation):
   -Wno-<x>  -Wwarn-<x>  -Werror-<x>  -Wfuture-<x>  -O<letter>
   -fno-<x>  -f<x>  for Verilator's documented optimizer switches
   --x-assign 0|fast   --x-initial 0|fast   --language 1800-2023
-  +librescan  +notimingchecks
+  +librescan  +notimingchecks  +systemverilogext+<e>  +1800-<year>ext+<e>
 
 Accepted with a warning (Verilator's behaviour is not provided):
   --x-assign 1|unique  --x-initial unique  --x-initial-edge
-  --coverage  --coverage-line|toggle|user|expr|underscore  --coverage-max-width <n>
+  --coverage  --coverage-line|toggle|user|expr|underscore|branch|fsm|per-instance
+  --coverage-max-width <n>  --coverage-max-bins <n>
+  --debug  --debugi[-<src>] <n>  --dumpi-<x> <n>  --debug-emitv  (no Verilator dumps)
+  --runtime-debug  --prof-c  --prof-cfuncs  --bbox-sys
+  +verilog1995ext+<e>  +verilog2001ext+<e>  +1364-<year>ext+<e>
   --language <other>  --threads <n> with n > 1
 
 Rejected when the design has delays: --no-timing, and neither --timing nor
@@ -274,6 +292,11 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.libexts += [e for e in a[8:].split("+") if e]
             elif a in ("+librescan", "+notimingchecks"):
                 pass
+            elif re.fullmatch(r"\+(systemverilog|1800-20(05|09|12|17|23))ext\+.*", a):
+                pass  # every source is read as SystemVerilog (IEEE 1800-2023)
+            elif re.fullmatch(r"\+(verilog1995|verilog2001|1364-(1995|2001|2005))ext\+.*", a):
+                opts.no_effect.append(
+                    f"{a}: not implemented; sources are read as IEEE 1800-2023")
             else:
                 opts.unsupported.append(a)
         elif a.startswith("-") and len(a) > 1:
@@ -370,8 +393,8 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.no_effect.append(
                     f"{a}: not implemented; no edge is generated when an initial value is "
                     "assigned, so processes Verilator triggers at time zero do not run")
-            elif name in COVERAGE_FLAGS or name == "coverage-max-width":
-                if name == "coverage-max-width":
+            elif name in COVERAGE_FLAGS or name in COVERAGE_VALUED:
+                if name in COVERAGE_VALUED:
                     value(a)
                 opts.no_effect.append(
                     f"{a}: coverage is not collected; the model is built with VM_COVERAGE=0 and "
@@ -401,6 +424,20 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 if v not in LANGUAGES_OK:
                     opts.no_effect.append(
                         f"{a} {v}: not implemented; sources are read as IEEE 1800-2023")
+            elif name in DEBUG_FLAGS or is_debug_valued(name):
+                if is_debug_valued(name):
+                    value(a)
+                opts.no_effect.append(
+                    f"{a}: Verilator's debugging output and dumps are not produced")
+            elif name == "runtime-debug":
+                opts.no_effect.append(
+                    f"{a}: the model is not built with Verilator's runtime debug checks (VL_DEBUG)")
+            elif name in ("prof-c", "prof-cfuncs"):
+                opts.no_effect.append(f"{a}: the model is not built for gprof profiling")
+            elif name == "bbox-sys":
+                opts.no_effect.append(
+                    f"{a}: unknown system tasks and functions are not black-boxed; the front end "
+                    "rejects them")
             elif name in ("getenv", "get-supported"):
                 opts.queries.append((name, value(a)))
             elif name == "version":

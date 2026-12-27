@@ -142,6 +142,22 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(len(o.no_effect), 3)
         self.assertIn("coverage is not collected", o.no_effect[0])
 
+    def test_more_coverage_and_debug_options_warn(self):
+        o = parse("--coverage-branch", "--coverage-fsm", "--coverage-per-instance",
+                  "--coverage-max-bins", "1048576", "--debug", "--debugi", "0",
+                  "--debugi-V3LinkDot", "9", "--dumpi-graph", "3", "--debug-emitv",
+                  "--runtime-debug", "--prof-c", "--bbox-sys", "+verilog2001ext+v", "t.v")
+        self.assertEqual(o.unsupported, [])
+        self.assertEqual(o.vfiles, ["t.v"])
+        self.assertEqual(len(o.no_effect), 13)
+        self.assertIn("coverage is not collected", o.no_effect[3])
+        self.assertIn("debugging output", o.no_effect[4])
+
+    def test_build_and_language_options_ignored(self):
+        o = parse("--quiet-build", "--no-debug-check", "--no-unlimited-stack",
+                  "--threads-max-mtasks", "1", "+systemverilogext+v", "+1800-2017ext+sv", "t.v")
+        self.assertEqual((o.vfiles, o.unsupported, o.no_effect), (["t.v"], [], []))
+
     def test_timing_option(self):
         self.assertIsNone(parse("t.v").timing)
         self.assertTrue(parse("--no-timing", "--timing").timing)
