@@ -253,3 +253,28 @@ hw.module @ArrayMux(in %s: i2, in %a: !hw.array<2xi8>, in %b: !hw.array<2xi8>, o
   %m0 = comb.mux %c0, %b, %m1 : !hw.array<2xi8>
   hw.output %m0 : !hw.array<2xi8>
 }
+
+// A guard of several terms is built in the order the terms first appear in
+// the condition, independent of where the values live in memory.
+// CHECK-LABEL: hw.module @GuardOrder
+// CHECK: [[G:%.+]] = comb.and bin %h, %g : i1
+// CHECK: comb.mux bin [[G]]
+hw.module @GuardOrder(in %s: i2, in %g: i1, in %h: i1, in %a: i8, in %b: i8, out o: i8) {
+  %k0 = hw.constant 0 : i2
+  %k1 = hw.constant 1 : i2
+  %k2 = hw.constant 2 : i2
+  %k3 = hw.constant 3 : i2
+  %e0 = comb.icmp eq %s, %k0 : i2
+  %e1 = comb.icmp eq %s, %k1 : i2
+  %e2 = comb.icmp eq %s, %k2 : i2
+  %e3 = comb.icmp eq %s, %k3 : i2
+  %c0 = comb.and %h, %g, %e0 : i1
+  %c1 = comb.and %g, %e1, %h : i1
+  %c2 = comb.and %e2, %h, %g : i1
+  %c3 = comb.and %h, %e3, %g : i1
+  %m3 = comb.mux %c3, %a, %b : i8
+  %m2 = comb.mux %c2, %b, %m3 : i8
+  %m1 = comb.mux %c1, %a, %m2 : i8
+  %m0 = comb.mux %c0, %b, %m1 : i8
+  hw.output %m0 : i8
+}

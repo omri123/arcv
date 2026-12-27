@@ -173,7 +173,11 @@ namespace {
 struct Item {
   enum Kind { NotOnSelector, Dead, Live } kind;
   uint64_t key = 0;
-  SmallVector<Value> guard; // sorted, unique
+  /// The guard terms in the order they first appear in the condition. This
+  /// order only depends on the IR and is used to build the guard.
+  SmallVector<Value> guard;
+  /// The same terms sorted by address, only to compare guards as sets.
+  SmallVector<Value> guardKey;
 };
 } // namespace
 
@@ -193,6 +197,7 @@ static Item analyze(const Conjunction &conj, Value sel) {
     item.kind = Item::NotOnSelector;
     return item;
   }
+  DenseSet<Value> seen;
   for (const Term &t : conj) {
     if (t.sel == sel) {
       if (!t.positive && t.key == *key) {
@@ -201,12 +206,13 @@ static Item analyze(const Conjunction &conj, Value sel) {
       }
       continue;
     }
-    item.guard.push_back(t.value);
+    if (seen.insert(t.value).second)
+      item.guard.push_back(t.value);
   }
-  llvm::sort(item.guard, [](Value a, Value b) {
+  item.guardKey = item.guard;
+  llvm::sort(item.guardKey, [](Value a, Value b) {
     return a.getAsOpaquePointer() < b.getAsOpaquePointer();
   });
-  item.guard.erase(llvm::unique(item.guard), item.guard.end());
   item.kind = Item::Live;
   item.key = key->getZExtValue();
   return item;
@@ -217,7 +223,8 @@ struct Chain {
   Value selector;
   SmallVector<comb::MuxOp> links;
   llvm::MapVector<uint64_t, Value> cases; // first occurrence wins
-  SmallVector<Value> guard;
+  SmallVector<Value> guard;               // in the order of the first live item
+  SmallVector<Value> guardKey;            // sorted by address, for comparison
   Value defaultValue;
 };
 } // namespace
@@ -252,8 +259,9 @@ static Chain collectChain(comb::MuxOp head, Value sel, Block &block,
         continue;
       if (!haveGuard) {
         chain.guard = item.guard;
+        chain.guardKey = item.guardKey;
         haveGuard = true;
-      } else if (item.guard != chain.guard) {
+      } else if (item.guardKey != chain.guardKey) {
         ok = false;
         break;
       }

@@ -13,6 +13,20 @@ It transforms hardware descriptions from the HW, Seq, and Comb dialects into a f
 The Arc dialect is used by the *arcilator* simulation tool, which compiles Arc IR to a binary object via LLVM for fast simulation.
 
 
+## Compiling the Output
+
+Without `--run`, arcilator writes LLVM IR, which is compiled with `llc` (or
+`clang`) and linked against the C++ driver and the header from
+`arcilator-header-cpp.py`. The IR can contain read-only tables, for example
+the jump tables and lookup tables LLVM makes for the switches of
+`arc-mux-chains-to-switch`. Code that addresses them in the static relocation
+model, which is what `llc` uses on Linux unless told otherwise, cannot be linked
+into a position-independent executable, the default of most Linux compilers:
+the linker reports `relocation R_X86_64_32S against '.rodata' can not be used
+when making a PIE object`. Either compile the IR as position-independent code
+(`llc --relocation-model=pic`, or `clang -fPIE`), or link the executable with
+`-no-pie`. The JIT (`--run`) is not affected.
+
 ## Process and Coroutine Lowering
 
 LLHD distinguishes two suspendable constructs.
