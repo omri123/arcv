@@ -14,10 +14,14 @@
 // CHECK-NEXT: sim.fmt.literal "Top"
 // ROOT: sim.fmt.literal "top.Top"
 // ROOT: sim.fmt.literal "top.Top.m1.a"
-// With runtime-root every name starts with the marker \01 that the runtime
-// replaces with the instance name.
-// RT: sim.fmt.literal "\01Top"
-// RT: sim.fmt.literal "\01Top.m1.a"
+// With runtime-root a sim.fmt.hier_root, which the runtime prints as the
+// instance name, goes in front of every name; the literals are unchanged.
+// RT-LABEL: hw.module @Top()
+// RT:      [[LIT:%.+]] = sim.fmt.literal "Top"
+// RT-NEXT: [[HR:%.+]] = sim.fmt.hier_root
+// RT-NEXT: sim.fmt.concat ([[HR]], [[LIT]])
+// RT-NOT:  \01
+// RT:      sim.fmt.literal "Top.m1.a"
 hw.module @Top() {
   hw.instance "m1" @Mid() -> ()
   hw.instance "m2" @Mid() -> ()
@@ -68,6 +72,14 @@ hw.module @Leaf() {
 // CHECK-NEXT: ^[[BB]]:
 // CHECK-NEXT: [[LIT:%.+]] = sim.fmt.literal "AcrossWait"
 // CHECK-NEXT: sim.proc.print [[LIT]]
+// The same with runtime-root: the root and the literal are recreated.
+// RT-LABEL: hw.module @AcrossWait()
+// RT:      llhd.wait delay {{%.+}}, ^[[BB:.+]]{{$}}
+// RT-NEXT: ^[[BB]]:
+// RT-NEXT: [[LIT:%.+]] = sim.fmt.literal "AcrossWait"
+// RT-NEXT: [[HR:%.+]] = sim.fmt.hier_root
+// RT-NEXT: [[NAME:%.+]] = sim.fmt.concat ([[HR]], [[LIT]])
+// RT-NEXT: sim.proc.print [[NAME]]
 hw.module @AcrossWait() {
   %t = llhd.constant_time <1ns, 0d>
   llhd.process {

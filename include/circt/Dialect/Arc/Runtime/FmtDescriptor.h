@@ -99,6 +99,13 @@ struct FmtDescriptor {
     return d;
   }
 
+  /// Prints the root of hierarchical names; takes no variadic argument.
+  static FmtDescriptor createHierRoot() {
+    FmtDescriptor d;
+    d.action = Action_HierRoot;
+    return d;
+  }
+
   /// The action to take for this descriptor.
   ///
   /// We use uint64_t to ensure that the descriptor is always 16 bytes in size
@@ -114,6 +121,9 @@ struct FmtDescriptor {
     Action_Int,
     /// Prints a character (%c).
     Action_Char,
+    /// Prints the root of hierarchical names: the running model instance's
+    /// name followed by a dot, or nothing (`sim.fmt.hier_root`).
+    Action_HierRoot,
   };
   Action action;
 

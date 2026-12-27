@@ -391,11 +391,15 @@ cycle there is one write per `eval()` instead of stdio's batching.
 `%m` and the instance name. A Verilator model names `%m` from the name given to its
 constructor (`TOP` by default, `top` in the mains of `test_regress`) followed by the path
 from the top module, e.g. `TOP.e.u`. arcilator resolves `%m` at compile time; with
-`--hier-path-runtime-root`, which the driver passes, every such name starts with a marker
+`--hier-path-runtime-root`, which the driver passes, every such name is preceded by a
+format fragment of its own (`sim.fmt.hier_root`, runtime format action `Action_HierRoot`)
 that the Arc runtime prints as the instance name given at allocation (runtime argument
-`hierRoot`) and a dot. The model class passes its `name()`, so `%m`, `$error`/`$fatal`
-messages and assertion reports name the instance as Verilator does (cases `errors`,
-`fatal`, `hier_name`).
+`hierRoot`) and a dot. The text of literals is never changed, so user text with any bytes
+prints as before (cases `hier_name_bytes`, `hier_name_bytes_dut`, `hier_name_bytes_empty`). The model class passes its `name()`, so `%m`,
+`$error`/`$fatal` messages and assertion reports name the instance as Verilator does
+(cases `errors`, `fatal`, `hier_name`, `hier_name_dut`). The runtime's argument syntax
+(`key="value";…`) has no escapes, so the class leaves out `"` and `;` of the name: a
+model named `x;y"z` prints `xyz.top` where Verilator prints `x;y"z.top`.
 
 `--main` / `--binary` generate a program that behaves like Verilator's: evaluate until
 `gotFinish()`; with `--timing` stop when no event is pending and otherwise advance to

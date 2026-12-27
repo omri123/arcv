@@ -34,9 +34,12 @@ Operation *SimDialect::materializeConstant(::mlir::OpBuilder &builder,
                                            ::mlir::Type type,
                                            ::mlir::Location loc) {
 
-  if (auto fmtStrType = llvm::dyn_cast<FormatStringType>(type))
+  if (auto fmtStrType = llvm::dyn_cast<FormatStringType>(type)) {
+    if (isa<UnitAttr>(value))
+      return FormatHierRootOp::create(builder, loc, fmtStrType);
     return FormatLiteralOp::create(builder, loc, fmtStrType,
                                    llvm::cast<StringAttr>(value));
+  }
   if (auto dynStrType = llvm::dyn_cast<DynamicStringType>(type))
     return StringConstantOp::create(builder, loc, dynStrType,
                                     llvm::cast<StringAttr>(value));

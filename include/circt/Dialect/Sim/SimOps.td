@@ -542,6 +542,22 @@ def FormatHierPathOp : SimOp<"fmt.hier_path", [Pure]> {
   let assemblyFormat = "(`escaped` $useEscapes^)? attr-dict";
 }
 
+def FormatHierRootOp : SimOp<"fmt.hier_root", [Pure, ConstantLike]> {
+  let summary = "Root of hierarchical names, supplied by the simulator";
+  let description = [{
+    Format string fragment that prints the name of the simulation model
+    instance followed by a dot, or nothing if the instance has no name. It
+    stands in front of hierarchical names that were resolved at compile time
+    (see arcilator's `arc-resolve-hier-paths` with `runtime-root`), so that
+    they start with the instance name a simulator gives at run time, as
+    Verilator's `TOP.top.u` does. Unlike a marker inside a literal, it never
+    changes the text of a literal.
+  }];
+  let results = (outs FormatStringType:$result);
+  let assemblyFormat = "attr-dict";
+  let hasFolder = true;
+}
+
 def FormatStringConcatOp : SimOp<"fmt.concat", [Pure]> {
   let summary = "Concatenate format strings";
   let description = [{

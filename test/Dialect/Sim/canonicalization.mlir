@@ -73,3 +73,21 @@ func.func @string_get_special_chars() -> i8 {
   // CHECK: return [[TMP]]
   return %char : i8
 }
+
+// `sim.fmt.hier_root` is constant-like but never folds into a literal: the
+// literals around it are merged, the root stays in between.
+// CHECK-LABEL: func.func @HierRootNotFolded
+func.func @HierRootNotFolded() -> !sim.fstring {
+  // CHECK-DAG: [[ROOT:%.+]] = sim.fmt.hier_root
+  // CHECK-DAG: [[A:%.+]] = sim.fmt.literal "a: "
+  // CHECK-DAG: [[B:%.+]] = sim.fmt.literal "top.u!"
+  // CHECK: [[CAT:%.+]] = sim.fmt.concat ([[A]], [[ROOT]], [[B]])
+  // CHECK: return [[CAT]]
+  %a = sim.fmt.literal "a"
+  %c = sim.fmt.literal ": "
+  %root = sim.fmt.hier_root
+  %p = sim.fmt.literal "top.u"
+  %e = sim.fmt.literal "!"
+  %0 = sim.fmt.concat (%a, %c, %root, %p, %e)
+  return %0 : !sim.fstring
+}

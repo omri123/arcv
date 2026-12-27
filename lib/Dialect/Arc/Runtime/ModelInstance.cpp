@@ -123,11 +123,11 @@ ModelInstance::getTraceFilePath(const std::string &suffix) {
   return workDir / std::filesystem::path(saneName);
 }
 
+thread_local const std::string *currentHierRoot = nullptr;
+
 // The model's `arc.terminate` ops set a termination flag in the model state.
 // Since the flag may be overwritten by later terminations, we pick it up after
 // every model function call to keep the status of the first termination.
-thread_local const std::string *currentHierRoot = nullptr;
-
 void ModelInstance::callModelFn(ArcModelFunction fn) {
   if (!fn)
     return;

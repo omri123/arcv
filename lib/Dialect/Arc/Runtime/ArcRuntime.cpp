@@ -129,31 +129,18 @@ void arcRuntimeIR_deleteInstance(uint8_t *modelState) {
   arcRuntimeDeleteInstance(arcRuntimeGetStateFromModelState(modelState, 0));
 }
 
-/// Print a literal of the format string, replacing the `%m` marker with the
-/// running instance's `hierRoot` prefix.
-static void printLiteral(llvm::raw_ostream &os, std::string_view s) {
-  for (size_t pos = s.find(impl::kHierRootMarker); pos != std::string_view::npos;
-       pos = s.find(impl::kHierRootMarker)) {
-    os << s.substr(0, pos);
-    if (impl::currentHierRoot)
-      os << *impl::currentHierRoot;
-    s.remove_prefix(pos + 1);
-  }
-  os << s;
-}
-
 static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
                            va_list args) {
   while (fmt->action != FmtDescriptor::Action_End) {
     switch (fmt->action) {
     case FmtDescriptor::Action_Literal: {
       std::string_view s(va_arg(args, const char *), fmt->literal.width);
-      printLiteral(os, s);
+      os << s;
       break;
     }
     case FmtDescriptor::Action_LiteralSmall: {
       std::string_view s(fmt->smallLiteral.data);
-      printLiteral(os, s);
+      os << s;
       break;
     }
     case FmtDescriptor::Action_Int: {
@@ -171,6 +158,10 @@ static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
     }
     case FmtDescriptor::Action_Char:
       os << static_cast<char>(va_arg(args, int));
+      break;
+    case FmtDescriptor::Action_HierRoot:
+      if (impl::currentHierRoot)
+        os << *impl::currentHierRoot;
       break;
     case FmtDescriptor::Action_End:
       break;

@@ -608,6 +608,9 @@ ALL_CASES = [
     # %m names the instance from the model's constructor name.
     Case("hier_name", "hier_name", "hn", args=["0"]),
     Case("hier_name_dut", "hier_name", "hn", args=["1"]),
+    Case("hier_name_bytes", "hier_name_bytes", "hb", args=["0"]),
+    Case("hier_name_bytes_dut", "hier_name_bytes", "hb", args=["1"]),
+    Case("hier_name_bytes_empty", "hier_name_bytes", "hb", args=["2"]),
     # make_hello_c's shape: an initial block that finishes, eval() until gotFinish().
     Case("hello", "hello", "top"),
     # Delays driven through eventsPending() / nextTimeSlot().

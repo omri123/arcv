@@ -902,6 +902,10 @@ foldFormatString(ConversionPatternRewriter &rewriter, Value fstringValue,
             Value value = cache.getOrCreate(rewriter, op.getLiteral());
             return FormatInfo{{d}, {value}};
           })
+      .Case<sim::FormatHierRootOp>(
+          [&](sim::FormatHierRootOp op) -> FailureOr<FormatInfo> {
+            return FormatInfo{{FmtDescriptor::createHierRoot()}, {}};
+          })
       .Case<sim::FormatStringConcatOp>(
           [&](sim::FormatStringConcatOp op) -> FailureOr<FormatInfo> {
             auto fmt = foldFormatString(rewriter, op.getInputs()[0], cache);
@@ -2029,7 +2033,7 @@ void LowerArcToLLVMPass::runOnOperation() {
   // They are all marked Pure so are removed after the conversion.
   target.addLegalOp<sim::FormatLiteralOp, sim::FormatDecOp, sim::FormatHexOp,
                     sim::FormatBinOp, sim::FormatOctOp, sim::FormatCharOp,
-                    sim::FormatStringConcatOp>();
+                    sim::FormatStringConcatOp, sim::FormatHierRootOp>();
 
   // Setup the arc dialect type conversion.
   LLVMTypeConverter converter(&getContext());

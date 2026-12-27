@@ -86,6 +86,8 @@ func.func @FormatStrings() {
   sim.fmt.hier_path
   // CHECK: sim.fmt.hier_path escaped
   sim.fmt.hier_path escaped
+  // CHECK: sim.fmt.hier_root
+  sim.fmt.hier_root
   return
 }
 

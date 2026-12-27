@@ -17,7 +17,9 @@
 // calls it gets its own copy.
 //
 // The name starts with the name of the top module, as in Verilator's
-// `--binary` models (`top.u.v`), or with `root` if it is given.
+// `--binary` models (`top.u.v`), or with `root` if it is given. With
+// `runtime-root`, a `sim.fmt.hier_root` goes in front of it: the simulator
+// prints the model instance's name there (`TOP.top.u.v`).
 //
 //===----------------------------------------------------------------------===//
 
@@ -31,6 +33,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include <map>
+#include <optional>
 
 namespace circt {
 namespace arc {
@@ -63,6 +66,10 @@ struct ResolveHierPathsPass
   /// that print `path`.
   void specializeCalls(Operation *op, const std::string &path);
 
+  /// The format string of `path`: a literal, after `sim.fmt.hier_root` with
+  /// `runtime-root`.
+  Value createPath(OpBuilder &builder, Location loc, StringRef path);
+
   SymbolTable *symbolTable = nullptr;
   DenseMap<Operation *, bool> funcNeedsPathCache;
   /// The copy of a function for a path.
@@ -73,6 +80,16 @@ struct ResolveHierPathsPass
   DenseMap<Operation *, Operation *> pristine;
 };
 } // namespace
+
+Value ResolveHierPathsPass::createPath(OpBuilder &builder, Location loc,
+                                       StringRef path) {
+  Value literal = sim::FormatLiteralOp::create(builder, loc, path);
+  if (!runtimeRoot)
+    return literal;
+  Value root = sim::FormatHierRootOp::create(builder, loc);
+  return sim::FormatStringConcatOp::create(builder, loc,
+                                           ValueRange{root, literal});
+}
 
 bool ResolveHierPathsPass::funcNeedsPath(func::FuncOp func) {
   if (auto it = funcNeedsPathCache.find(func); it != funcNeedsPathCache.end())
@@ -113,9 +130,7 @@ void ResolveHierPathsPass::specializeCalls(Operation *op,
       funcCopies[key] = copy;
       copy.walk([&](sim::FormatHierPathOp hierOp) {
         OpBuilder builder(hierOp);
-        hierOp.replaceAllUsesWith(
-            sim::FormatLiteralOp::create(builder, hierOp.getLoc(), path)
-                .getResult());
+        hierOp.replaceAllUsesWith(createPath(builder, hierOp.getLoc(), path));
         hierOp.erase();
       });
       specializeCalls(copy, path);
@@ -171,8 +186,7 @@ hw::HWModuleOp ResolveHierPathsPass::specialize(hw::HWModuleOp module,
   }
   module.walk([&](sim::FormatHierPathOp op) {
     OpBuilder builder(op);
-    op.replaceAllUsesWith(
-        sim::FormatLiteralOp::create(builder, op.getLoc(), path).getResult());
+    op.replaceAllUsesWith(createPath(builder, op.getLoc(), path));
     op.erase();
   });
   specializeCalls(module, path);
@@ -218,8 +232,27 @@ static Value getIncomingValue(Operation *term, Block *block, unsigned index) {
   return value;
 }
 
+/// A resolved name: its literal text, and whether a `sim.fmt.hier_root` is in
+/// front of it (`createPath`).
+using PathKey = std::pair<bool, StringRef>;
+static std::optional<PathKey> getPathKey(Value value) {
+  if (!value)
+    return {};
+  if (auto literal = value.getDefiningOp<sim::FormatLiteralOp>())
+    return PathKey{false, literal.getLiteral()};
+  auto concat = value.getDefiningOp<sim::FormatStringConcatOp>();
+  if (!concat || concat.getInputs().size() != 2 ||
+      !concat.getInputs()[0].getDefiningOp<sim::FormatHierRootOp>())
+    return {};
+  if (auto literal =
+          concat.getInputs()[1].getDefiningOp<sim::FormatLiteralOp>())
+    return PathKey{true, literal.getLiteral()};
+  return {};
+}
+
 /// Replace block arguments of format string type that receive the same
-/// literal from every predecessor with that literal. A `sim.fmt.hier_path`
+/// literal (or the same name after `sim.fmt.hier_root`) from every predecessor
+/// with that literal. A `sim.fmt.hier_path`
 /// that CSE merged across the waits of a process reaches the later parts of
 /// the process as such an argument; once it is a literal, it need not be
 /// carried across the wait (a format string has no bit width and cannot be
@@ -234,26 +267,28 @@ static void forwardLiteralArguments(Operation *root) {
       for (auto arg : llvm::make_early_inc_range(block->getArguments())) {
         if (!isa<sim::FormatStringType>(arg.getType()))
           continue;
-        std::optional<StringRef> literal;
+        std::optional<PathKey> key;
         bool same = !block->hasNoPredecessors();
         for (auto *pred : block->getPredecessors()) {
-          auto value =
-              getIncomingValue(pred->getTerminator(), block, arg.getArgNumber());
-          auto literalOp =
-              value ? value.getDefiningOp<sim::FormatLiteralOp>() : nullptr;
-          if (!literalOp ||
-              (literal && *literal != literalOp.getLiteral())) {
+          auto incoming = getPathKey(getIncomingValue(
+              pred->getTerminator(), block, arg.getArgNumber()));
+          if (!incoming || (key && *key != *incoming)) {
             same = false;
             break;
           }
-          literal = literalOp.getLiteral();
+          key = incoming;
         }
-        if (!same || !literal)
+        if (!same || !key)
           continue;
         OpBuilder builder = OpBuilder::atBlockBegin(block);
-        arg.replaceAllUsesWith(
-            sim::FormatLiteralOp::create(builder, arg.getLoc(), *literal)
-                .getResult());
+        Value replacement =
+            sim::FormatLiteralOp::create(builder, arg.getLoc(), key->second);
+        if (key->first)
+          replacement = sim::FormatStringConcatOp::create(
+              builder, arg.getLoc(),
+              ValueRange{sim::FormatHierRootOp::create(builder, arg.getLoc()),
+                         replacement});
+        arg.replaceAllUsesWith(replacement);
         // Drop the argument and the operands that fed it.
         unsigned index = arg.getArgNumber();
         for (auto *pred : block->getPredecessors()) {
@@ -287,9 +322,7 @@ void ResolveHierPathsPass::runOnOperation() {
             node->getModule().getOperation()))
       tops.push_back(module);
   for (auto top : tops)
-    specialize(top, (runtimeRoot ? "\x01" : "") +
-                        (root.empty() ? top.getModuleName().str()
-                                      : root.getValue()));
+    specialize(top, root.empty() ? top.getModuleName().str() : root.getValue());
   for (auto [module, copy] : pristine)
     copy->erase();
   // Hier path ops left in modules no top instantiates: name the module.

@@ -296,6 +296,12 @@ static StringAttr formatFloatsBySpecifier(MLIRContext *ctx, Attribute value,
 // (DPIFuncOp parse/print/verify are now defined above, near the top of the
 // file)
 
+OpFoldResult FormatHierRootOp::fold(FoldAdaptor adaptor) {
+  // A unit attribute: constant-like, so that it can be rematerialized instead
+  // of carried as state, but never folded into a literal.
+  return UnitAttr::get(getContext());
+}
+
 OpFoldResult FormatLiteralOp::fold(FoldAdaptor adaptor) {
   return getLiteralAttr();
 }

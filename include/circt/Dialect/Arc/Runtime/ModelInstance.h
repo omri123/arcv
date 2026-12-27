@@ -80,7 +80,7 @@ private:
   inline static const std::string kArgKeyVcd = "vcd";
   /// Instance's working directory. Absolute or relative to process workdir.
   inline static const std::string kArgKeyWorkDir = "workDir";
-  /// Instance name that replaces the `%m` marker (see kHierRootMarker).
+  /// Instance name printed by `sim.fmt.hier_root` (`Action_HierRoot`).
   inline static const std::string kArgKeyHierRoot = "hierRoot";
 
   /// Parse and initialize the instance settings from the given argument string.
