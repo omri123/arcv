@@ -110,6 +110,11 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Turn mux chains on one value with at least this many "
                      "constants into switches (0 disables)"),
       llvm::cl::init(4)};
+  Option<bool> shouldSinkToUses{
+      *this, "sink-to-uses",
+      llvm::cl::desc("Move state reads next to their first use to shorten "
+                     "live ranges"),
+      llvm::cl::init(true)};
   Option<bool> switchSets{
       *this, "switch-sets",
       llvm::cl::desc(

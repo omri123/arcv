@@ -153,6 +153,12 @@ static llvm::cl::opt<unsigned> switchMinCases(
                    "constants into switches (0 disables)"),
     llvm::cl::init(4), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> shouldSinkToUses(
+    "sink-to-uses",
+    llvm::cl::desc("Move state reads next to their first use to shorten "
+                   "live ranges"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> switchSets(
     "switch-sets",
     llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
@@ -489,6 +495,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
   loweringOpt.switchMinCases = switchMinCases;
   loweringOpt.switchSets = switchSets;
+  loweringOpt.shouldSinkToUses = shouldSinkToUses;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;
   loweringOpt.shouldGroupArrayStates = shouldGroupArrayStates;

@@ -164,6 +164,8 @@ void circt::populateArcStateLoweringPipeline(
     pm.addPass(arc::createMuxChainsToSwitch(
         {options.switchMinCases, options.switchSets}));
   }
+  if (options.shouldSinkToUses)
+    pm.addPass(arc::createSinkToUses());
 }
 
 void circt::populateArcStateAllocationPipeline(

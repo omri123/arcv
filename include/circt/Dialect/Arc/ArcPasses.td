@@ -584,6 +584,19 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
   ];
 }
 
+def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
+  let summary = "Move state reads next to their first use";
+  let description = [{
+    Moves `arc.state_read` ops down to just before their first user in the
+    same block. A read does not move past an operation that may write its
+    state. This shortens live ranges in the large blocks of an `arc.model`,
+    which LLVM otherwise spills.
+  }];
+  let statistics = [
+    Statistic<"numOpsMoved", "reads-moved", "State reads moved">,
+  ];
+}
+
 def GroupArrayStates : Pass<"arc-group-array-states", "mlir::ModuleOp"> {
   let summary = "Keep register files written as separate registers in one "
                 "array state";
