@@ -725,3 +725,58 @@ hw.module @TimingCoroutines(in %x: i1) {
   }
   hw.output
 }
+
+//===----------------------------------------------------------------------===//
+// A probe of a signal defined outside the process is replaced by a probe in
+// front of the process, which is captured like any other outside value. The
+// coroutine takes the probed value, not the signal reference. Two probes of the
+// same signal share the outside probe.
+
+// CHECK-LABEL: arc.coroutine.define @OutsideProbe.llhd.process
+// CHECK-SAME: ({{%.+}}: i1, {{%.+}}: i8) -> (i8, i2, i64)
+// CHECK-NOT: llhd.prb
+// CHECK: ^bb2({{%.+}}: i1, [[V:%.+]]: i8):
+// CHECK-NEXT: comb.add [[V]], [[V]] : i8
+
+// CHECK-LABEL: hw.module @OutsideProbe
+hw.module @OutsideProbe(in %clk: i1, out x: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %sig = llhd.sig %c0_i8 : <i8>
+  // CHECK: [[PRB:%.+]] = llhd.prb %sig : i8
+  // CHECK: arc.coroutine.instance @OutsideProbe.llhd.process(%clk, [[PRB]]) sensitive [true, false]
+  %0 = llhd.process -> i8 {
+    cf.br ^bb1(%c0_i8 : i8)
+  ^bb1(%4: i8):
+    llhd.wait yield (%4 : i8), (%clk : i1), ^bb2
+  ^bb2:
+    %1 = llhd.prb %sig : i8
+    %2 = llhd.prb %sig : i8
+    %3 = comb.add %1, %2 : i8
+    cf.br ^bb1(%3 : i8)
+  }
+  hw.output %0 : i8
+}
+
+// A probe whose value is used in another block may be separated from that use
+// by a wait, where the signal can have changed. It stays in the process.
+
+// CHECK-LABEL: arc.coroutine.define @OutsideProbeOtherBlock.llhd.process
+// CHECK-SAME: !llhd.ref<i8>
+// CHECK: llhd.prb
+
+// CHECK-LABEL: hw.module @OutsideProbeOtherBlock
+hw.module @OutsideProbeOtherBlock(in %clk: i1, out x: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %sig = llhd.sig %c0_i8 : <i8>
+  // CHECK-NOT: llhd.prb
+  // CHECK: arc.coroutine.instance @OutsideProbeOtherBlock.llhd.process(%sig, %clk)
+  %0 = llhd.process -> i8 {
+    %1 = llhd.prb %sig : i8
+    cf.br ^bb1(%1 : i8)
+  ^bb1(%2: i8):
+    llhd.wait yield (%2 : i8), (%clk : i1), ^bb2
+  ^bb2:
+    cf.br ^bb1(%1 : i8)
+  }
+  hw.output %0 : i8
+}

@@ -12,6 +12,9 @@
 //
 // For each process, the lowering:
 //
+// - Replaces probes of signals defined outside the body by probes in front of
+//   the process, so the coroutine reads values instead of signal references.
+//
 // - Captures values defined outside the body that are referenced inside.
 //   Constant-like ops are cloned into the body; all other values are threaded
 //   as coroutine arguments.
@@ -80,6 +83,7 @@ struct ProcessLowering {
 
 private:
   LogicalResult checkMultiEventSampling();
+  void hoistOutsideProbes();
   void rematerializeOutsideValues();
   /// Whether `rematerializeOutsideValues` recomputes a value without a known
   /// bit width that is live across a wait.
@@ -206,6 +210,43 @@ LogicalResult ProcessLowering::checkMultiEventSampling() {
     return WalkResult::advance();
   });
   return failure(result.wasInterrupted());
+}
+
+/// Replace a probe of a signal defined outside the process by a probe in front
+/// of the process, if all uses of the probe are in the probe's own block. The
+/// outside probe is captured as a coroutine argument like any other outside
+/// value, and a use of it sees the argument bound at the coroutine's most
+/// recent re-entry. In the probe's block that is the value the inner probe
+/// reads: the coroutine cannot advance time or change the signal between its
+/// re-entry and the probe, since the process's drives only take effect through
+/// its results after it suspends. A use in another block could be separated
+/// from the probe by a wait and would see a later value, so such a probe is
+/// left alone (and is rejected later on). Values computed from the probe keep
+/// the probe's value across waits, since this runs after
+/// `rematerializeOutsideValues`. Without this, the signal itself would be
+/// captured, and coroutines cannot take signal references as arguments.
+void ProcessLowering::hoistOutsideProbes() {
+  auto &body = processOp.getBody();
+  OpBuilder builder(processOp);
+  DenseMap<Value, Value> outsideProbes;
+  SmallVector<llhd::ProbeOp> probes;
+  body.walk([&](llhd::ProbeOp probeOp) {
+    if (body.isAncestor(probeOp.getSignal().getParentRegion()))
+      return;
+    auto *block = probeOp->getBlock();
+    if (llvm::all_of(probeOp->getUsers(), [&](Operation *user) {
+          return block->findAncestorOpInBlock(*user) != nullptr;
+        }))
+      probes.push_back(probeOp);
+  });
+  for (auto probeOp : probes) {
+    auto &outside = outsideProbes[probeOp.getSignal()];
+    if (!outside)
+      outside = llhd::ProbeOp::create(builder, probeOp.getLoc(),
+                                      probeOp.getSignal());
+    probeOp.replaceAllUsesWith(outside);
+    probeOp.erase();
+  }
 }
 
 /// Recompute side-effect-free values that only depend on values defined outside
@@ -686,6 +727,7 @@ LogicalResult ProcessLowering::run() {
   if (failed(checkMultiEventSampling()))
     return failure();
   rematerializeOutsideValues();
+  hoistOutsideProbes();
   collectCaptures();
 
   // An `initial` procedure (marked by MooreToCore) and a process that
