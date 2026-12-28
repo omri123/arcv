@@ -152,10 +152,175 @@ struct Converter {
 };
 } // namespace
 
+/// Whether every user of `value` is a probe of the net.
+static bool onlyProbed(Value value) {
+  return llvm::all_of(value.getUsers(), [](Operation *user) {
+    return isa<llhd::ProbeNetOp>(user);
+  });
+}
+
+/// Whether a probe of the net port `arg` is assigned to a local net that
+/// something else drives as well. That is how the front end lowers an `inout`
+/// port that the module drives: the port's value goes into a local net, and the
+/// module's own drives go into the same local net (they do not reach the
+/// connected net). Such a port is not read-only; it keeps its reference.
+static bool isCopiedIntoDrivenNet(Value arg) {
+  for (auto *probe : arg.getUsers())
+    for (auto *user : probe->getResult(0).getUsers()) {
+      auto assignOp = dyn_cast<llhd::AssignNetOp>(user);
+      if (!assignOp)
+        continue;
+      for (auto *other : assignOp.getNet().getUsers())
+        if (other != user && isa<llhd::DriveLikeOp>(other))
+          return true;
+    }
+  return false;
+}
+
+/// Turn net ports of private modules that only carry a value into value
+/// ports. A hierarchical reference to a net in another module (a port of the
+/// parent, `top.clk`, or a port of a child, `c1.i_value`) becomes such a port;
+/// its probes would otherwise end up in arc bodies. An input net port qualifies
+/// if the module only probes it: the instances then pass a probe of the net.
+/// An output net port qualifies if every instance only probes it: the module
+/// then outputs a probe of the net. A net that is driven across the boundary
+/// keeps its reference. Repeats until nothing changes, so that a net passed
+/// through several levels is converted level by level.
+static void convertReadOnlyNetPorts(ModuleOp root) {
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    DenseMap<StringAttr, SmallVector<hw::InstanceOp>> instancesOf;
+    root.walk([&](hw::InstanceOp instOp) {
+      instancesOf[instOp.getModuleNameAttr().getAttr()].push_back(instOp);
+    });
+    for (auto module : root.getOps<HWModuleOp>()) {
+      if (module.isPublic())
+        continue;
+      auto &instances = instancesOf[module.getModuleNameAttr()];
+      if (instances.empty())
+        continue;
+      auto *body = module.getBodyBlock();
+      auto outputOp = cast<hw::OutputOp>(body->getTerminator());
+      auto ports = module.getPortList();
+      SmallVector<hw::ModulePort> newPorts(ports.begin(), ports.end());
+      SmallVector<unsigned> inputs, outputs;
+      unsigned inputIdx = 0, outputIdx = 0;
+      for (auto &port : newPorts) {
+        auto netType = dyn_cast<llhd::NetType>(port.type);
+        bool isOutput = port.dir == hw::ModulePort::Direction::Output;
+        unsigned idx = isOutput ? outputIdx++ : inputIdx++;
+        if (!netType)
+          continue;
+        if (isOutput) {
+          if (!llvm::all_of(instances, [&](hw::InstanceOp instOp) {
+                return onlyProbed(instOp.getResult(idx));
+              }))
+            continue;
+          outputs.push_back(idx);
+        } else {
+          // An input without users does not qualify: the front end may have
+          // dropped the module's drive of an `inout` port.
+          auto arg = body->getArgument(idx);
+          if (arg.use_empty() || !onlyProbed(arg) ||
+              isCopiedIntoDrivenNet(arg))
+            continue;
+          inputs.push_back(idx);
+        }
+        port.type = netType.getNestedType();
+      }
+      if (inputs.empty() && outputs.empty())
+        continue;
+      changed = true;
+
+      // Update the module.
+      for (auto idx : inputs) {
+        auto arg = body->getArgument(idx);
+        arg.setType(cast<llhd::NetType>(arg.getType()).getNestedType());
+        for (auto *user : llvm::make_early_inc_range(arg.getUsers())) {
+          user->getResult(0).replaceAllUsesWith(arg);
+          user->erase();
+        }
+      }
+      for (auto idx : outputs) {
+        OpBuilder builder(outputOp);
+        auto net = outputOp.getOperand(idx);
+        outputOp.setOperand(
+            idx, llhd::ProbeNetOp::create(builder, net.getLoc(), net));
+      }
+      module.setHWModuleType(
+          hw::ModuleType::get(module.getContext(), newPorts));
+
+      // Update the instances.
+      for (auto instOp : instances) {
+        OpBuilder builder(instOp);
+        SmallVector<Value> operands(instOp.getInputs());
+        for (auto idx : inputs)
+          operands[idx] = llhd::ProbeNetOp::create(builder, instOp.getLoc(),
+                                                   operands[idx]);
+        auto newInst = hw::InstanceOp::create(
+            builder, instOp.getLoc(), module.getOperation(),
+            instOp.getInstanceNameAttr(), operands, instOp.getParametersAttr(),
+            instOp.getInnerSymAttr());
+        newInst->setDiscardableAttrs(instOp->getDiscardableAttrDictionary());
+        newInst.setDoNotPrint(instOp.getDoNotPrint());
+        for (auto [oldResult, newResult] :
+             llvm::zip(instOp.getResults(), newInst.getResults())) {
+          if (oldResult.getType() == newResult.getType()) {
+            oldResult.replaceAllUsesWith(newResult);
+            continue;
+          }
+          for (auto *user : llvm::make_early_inc_range(oldResult.getUsers())) {
+            user->getResult(0).replaceAllUsesWith(newResult);
+            user->erase();
+          }
+        }
+        instOp.erase();
+      }
+    }
+  }
+}
+
+/// Replace the probes of a net that one unconditional assignment drives and
+/// that is otherwise only probed by the assigned value, as LLHD's Sig2Reg does
+/// before the nets cross module boundaries are turned into values by
+/// `convertReadOnlyNetPorts`.
+static void promoteSingleDriverNets(HWModuleOp module) {
+  for (auto netOp : llvm::make_early_inc_range(
+           module.getBodyBlock()->getOps<llhd::NetOp>())) {
+    llhd::AssignNetOp assign;
+    bool ok = true;
+    for (auto *user : netOp->getUsers()) {
+      if (isa<llhd::ProbeNetOp>(user))
+        continue;
+      auto assignOp = dyn_cast<llhd::AssignNetOp>(user);
+      if (!assignOp || assign || assignOp.getEnable() ||
+          assignOp.getNet() != netOp.getResult() ||
+          assignOp->getBlock() != netOp->getBlock()) {
+        ok = false;
+        break;
+      }
+      assign = assignOp;
+    }
+    if (!ok || !assign)
+      continue;
+    auto value = assign.getValue();
+    assign.erase();
+    for (auto *user : llvm::make_early_inc_range(netOp->getUsers())) {
+      user->getResult(0).replaceAllUsesWith(value);
+      user->erase();
+    }
+    netOp.erase();
+  }
+}
+
 LogicalResult Converter::run(ModuleOp module) {
   for (auto &op : module.getOps())
     if (auto sym = dyn_cast<mlir::SymbolOpInterface>(&op))
       globalNamespace.newName(sym.getName());
+  convertReadOnlyNetPorts(module);
+  for (auto hwModule : module.getOps<HWModuleOp>())
+    promoteSingleDriverNets(hwModule);
   for (auto module : module.getOps<HWModuleOp>())
     if (failed(runOnModule(module)))
       return failure();

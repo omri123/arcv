@@ -30,3 +30,27 @@ hw.module @ParamValueNonZeroReset(in %clock: !seq.clock, in %rst: i1, in %a: i4,
   %1 = comb.xor %sum, %a : i4
   hw.output %0, %1 : i4, i4
 }
+
+// -----
+
+// A net port whose value the module copies into a local net that the module
+// also drives (an `inout` port the module drives) is not turned into a value
+// port: it keeps its reference, and the probe stays where the arcs cannot
+// read it. Turning it into a value would lose the module's drive.
+hw.module private @InoutChild(in %io: !llhd.net<i1>) {
+  %false = hw.constant false
+  %local = llhd.net wire : <i1>
+  llhd.assign_net %local, %false : i1
+  // expected-error @below {{body contains non-pure operation}}
+  // expected-note @below {{first non-pure operation here}}
+  %0 = llhd.prb_net %io : i1
+  llhd.assign_net %local, %0 : i1
+  hw.output
+}
+
+hw.module @InoutParent(in %x: i1) {
+  %n = llhd.net wire : <i1>
+  llhd.assign_net %n, %x : i1
+  hw.instance "c" @InoutChild(io: %n: !llhd.net<i1>) -> ()
+  hw.output
+}

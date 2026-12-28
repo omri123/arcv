@@ -650,3 +650,47 @@ hw.module @UndrivenNetFoldTwice(out o: i8, out p: i4) {
   %d = comb.add %v, %v2, %a, %a : i4
   hw.output %b, %d : i8, i4
 }
+
+// Net ports that only carry a value (hierarchical references to a net in
+// another module) become value ports: the input net is only probed by the
+// child, the output net only by the parent. The nets that are then driven
+// once and otherwise only probed are replaced by the driven value.
+// CHECK-LABEL: hw.module private @NetPortChild(
+// CHECK-SAME: in %a : i4, out o : i4, out w : i4)
+hw.module private @NetPortChild(in %a: !llhd.net<i4>, out o: i4, out w: !llhd.net<i4>) {
+  %c1_i4 = hw.constant 1 : i4
+  %0 = llhd.prb_net %a : i4
+  %w = llhd.net wire : <i4>
+  %1 = comb.add %0, %c1_i4 : i4
+  llhd.assign_net %w, %1 : i4
+  // CHECK-NOT: llhd.net
+  // CHECK-NOT: llhd.prb_net
+  hw.output %0, %w : i4, !llhd.net<i4>
+}
+
+// CHECK-LABEL: hw.module @NetPortParent(
+hw.module @NetPortParent(in %x: i4, out o: i4, out w: i4) {
+  // CHECK-NOT: llhd.net
+  // CHECK: hw.instance "c" @NetPortChild(a: %x: i4) -> (o: i4, w: i4)
+  %n = llhd.net wire : <i4>
+  llhd.assign_net %n, %x : i4
+  %c.o, %c.w = hw.instance "c" @NetPortChild(a: %n: !llhd.net<i4>) -> (o: i4, w: !llhd.net<i4>)
+  %0 = llhd.prb_net %c.w : i4
+  hw.output %c.o, %0 : i4, i4
+}
+
+// A net port without users keeps its reference: the front end may have
+// dropped the module's drive of an `inout` port.
+// CHECK-LABEL: hw.module private @UnusedNetPort(
+// CHECK-SAME: in %unused : !llhd.net<i1>)
+hw.module private @UnusedNetPort(in %unused: !llhd.net<i1>) {
+  hw.output
+}
+
+// CHECK-LABEL: hw.module @UnusedNetPortParent(
+hw.module @UnusedNetPortParent() {
+  // CHECK: hw.instance "c" @UnusedNetPort(unused: %m: !llhd.net<i1>) -> ()
+  %m = llhd.net wire : <i1>
+  hw.instance "c" @UnusedNetPort(unused: %m: !llhd.net<i1>) -> ()
+  hw.output
+}
