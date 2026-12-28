@@ -698,6 +698,8 @@ struct SimpleClockChecker {
     case NetKind::TriOr:
     case NetKind::Tri0:
     case NetKind::Tri1:
+    case NetKind::Supply0:
+    case NetKind::Supply1:
       break;
     default:
       return false;

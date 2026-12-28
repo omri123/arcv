@@ -312,4 +312,11 @@ module UndrivenNets;
   always @(posedge t) b <= b + 1;
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge ~u) c <= c + 1;
+  supply1 s1;
+  supply0 s0;
+  int d, e;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge s1) d <= d + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge s0) e <= e + 1;
 endmodule
