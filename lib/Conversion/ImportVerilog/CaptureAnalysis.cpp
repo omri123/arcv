@@ -147,6 +147,28 @@ struct CaptureWalker
   /// procedure (outside any subroutine).
   bool inPersistentLocalProcedure = false;
 
+  /// The procedure being walked (outside any subroutine), and how many `fork`
+  /// blocks of the procedure or subroutine being walked enclose the walk.
+  const ProceduralBlockSymbol *currentProcedure = nullptr;
+  unsigned forkDepth = 0;
+  /// The procedures that call each subroutine directly. A call inside a
+  /// `fork` counts as a call from a process of its own (see
+  /// `forkedCallees`).
+  MapVector<const SubroutineSymbol *,
+            SmallSetVector<const ProceduralBlockSymbol *, 2>>
+      procedureCallers;
+  /// Subroutines called directly inside a `fork` of a procedure or
+  /// subroutine.
+  mlir::DenseSet<const SubroutineSymbol *> forkedCallees;
+  /// Procedures and subroutines that wait for an event or a value (an event
+  /// control or a `wait` statement), and those that contain a delay, other
+  /// than the single leading timing control of an `always` or `always_ff`
+  /// procedure.
+  mlir::DenseSet<const ProceduralBlockSymbol *> waitingProcedures;
+  mlir::DenseSet<const SubroutineSymbol *> waitingSubroutines;
+  mlir::DenseSet<const ProceduralBlockSymbol *> delayingProcedures;
+  mlir::DenseSet<const SubroutineSymbol *> delayingSubroutines;
+
   mlir::DenseSet<const InstanceBodySymbol *> visitedInstanceBodies;
 
   /// Inverse call graph: maps each callee to the set of callers that call it.
@@ -183,6 +205,7 @@ struct CaptureWalker
   /// recurse into its members and body statements.
   void handle(const SubroutineSymbol &func) {
     llvm::SaveAndRestore guard(currentFunc, &func);
+    llvm::SaveAndRestore forkGuard(forkDepth, 0u);
     visitDefault(func);
   }
 
@@ -246,6 +269,10 @@ struct CaptureWalker
             std::get_if<const SubroutineSymbol *>(&expr.subroutine)) {
       if (currentFunc)
         callers[*callee].insert(currentFunc);
+      else if (currentProcedure)
+        procedureCallers[*callee].insert(currentProcedure);
+      if (forkDepth > 0)
+        forkedCallees.insert(*callee);
       if (getInstanceBody(**callee) != currentBody ||
           (!currentFunc && !inPersistentLocalProcedure))
         excludedRoots.insert(*callee);
@@ -273,7 +300,71 @@ struct CaptureWalker
       break;
     }
     llvm::SaveAndRestore guard(inPersistentLocalProcedure, allowed);
+    llvm::SaveAndRestore procedureGuard(currentProcedure, &block);
+    llvm::SaveAndRestore forkGuard(forkDepth, 0u);
     visitDefault(block);
+  }
+
+  void noteWait() {
+    if (currentFunc)
+      waitingSubroutines.insert(currentFunc);
+    else if (currentProcedure)
+      waitingProcedures.insert(currentProcedure);
+  }
+  void noteTiming(const TimingControl &timing) {
+    if (isWaitingTiming(timing))
+      return noteWait();
+    if (currentFunc)
+      delayingSubroutines.insert(currentFunc);
+    else if (currentProcedure)
+      delayingProcedures.insert(currentProcedure);
+  }
+  static bool isWaitingTiming(const TimingControl &timing) {
+    switch (timing.kind) {
+    case TimingControlKind::Delay:
+    case TimingControlKind::Delay3:
+    case TimingControlKind::OneStepDelay:
+      return false;
+    default:
+      return true;
+    }
+  }
+  void handle(const TimedStatement &stmt) {
+    bool leading = false;
+    if (!currentFunc && currentProcedure &&
+        &currentProcedure->getBody() == &stmt &&
+        (currentProcedure->procedureKind == ProceduralBlockKind::Always ||
+         currentProcedure->procedureKind == ProceduralBlockKind::AlwaysFF))
+      leading = true;
+    if (!leading)
+      noteTiming(stmt.timing);
+    visitDefault(stmt);
+  }
+  void handle(const AssignmentExpression &expr) {
+    if (expr.timingControl)
+      noteTiming(*expr.timingControl);
+    visitDefault(expr);
+  }
+  void handle(const WaitStatement &stmt) {
+    noteWait();
+    visitDefault(stmt);
+  }
+  void handle(const WaitForkStatement &stmt) {
+    noteWait();
+    visitDefault(stmt);
+  }
+  void handle(const WaitOrderStatement &stmt) {
+    noteWait();
+    visitDefault(stmt);
+  }
+
+  void handle(const BlockStatement &block) {
+    bool isFork = block.blockKind != StatementBlockKind::Sequential;
+    if (isFork)
+      ++forkDepth;
+    visitDefault(block);
+    if (isFork)
+      --forkDepth;
   }
 
   /// `VisitCanonical` is set above, so this visits the canonical instance body
@@ -312,8 +403,99 @@ struct CaptureWalker
         worklist.append(it->second.begin(), it->second.end());
     }
 
+    // A method of a class gets storage in the module for its static locals
+    // only if arcilator can simulate a module variable written by it: the
+    // method is reached, directly or through other subroutines, from exactly
+    // one procedure and not from inside a `fork`, and it is neither on a call
+    // cycle nor reachable from a subroutine that is on one. Otherwise all its
+    // static locals stay as they are. (The method-level conditions on types
+    // and virtual methods are checked by `isPersistentLocal`. Module
+    // subroutines do not check these conditions yet.)
+    auto isMethod = [](const SubroutineSymbol &func) {
+      auto *scope = func.getParentScope();
+      return scope && scope->asSymbol().kind == SymbolKind::ClassType;
+    };
+    auto reachable = [&](const SubroutineSymbol *from) {
+      mlir::DenseSet<const SubroutineSymbol *> seen;
+      SmallVector<const SubroutineSymbol *> stack{from};
+      while (!stack.empty()) {
+        auto *func = stack.pop_back_val();
+        if (!seen.insert(func).second)
+          continue;
+        if (auto it = callees.find(func); it != callees.end())
+          stack.append(it->second.begin(), it->second.end());
+      }
+      return seen;
+    };
+    // The procedures that reach each subroutine, and the subroutines reached
+    // from inside a `fork`.
+    DenseMap<const SubroutineSymbol *,
+             mlir::DenseSet<const ProceduralBlockSymbol *>>
+        procedures;
+    for (auto &[callee, procs] : procedureCallers)
+      for (auto *func : reachable(callee))
+        procedures[func].insert(procs.begin(), procs.end());
+    mlir::DenseSet<const SubroutineSymbol *> forked;
+    for (auto *callee : forkedCallees)
+      for (auto *func : reachable(callee))
+        forked.insert(func);
+    // The subroutines on a call cycle, and everything reachable from them.
+    mlir::DenseSet<const SubroutineSymbol *> nearCycle;
+    for (auto &[caller, calleeList] : callees) {
+      bool onCycle = false;
+      for (auto *callee : calleeList)
+        if (reachable(callee).contains(caller))
+          onCycle = true;
+      if (onCycle)
+        for (auto *func : reachable(caller))
+          nearCycle.insert(func);
+    }
+    // Every subroutine on the way from a procedure to the method must itself
+    // be reached from a procedure (a constructor run by `new`, or a call
+    // whose target is chosen at run time, may not be in the call graph), and
+    // must not be virtual.
+    // The procedure must not wait for an event or a value, other than with
+    // the leading timing control of an `always` or `always_ff`, and neither
+    // may any subroutine it reaches. An `always` or `always_ff` procedure must
+    // not contain a delay after its leading timing control either.
+    auto procedureWaits = [&](const ProceduralBlockSymbol *proc) {
+      bool isAlways = proc->procedureKind == ProceduralBlockKind::Always ||
+                      proc->procedureKind == ProceduralBlockKind::AlwaysFF;
+      if (waitingProcedures.contains(proc) ||
+          (isAlways && delayingProcedures.contains(proc)))
+        return true;
+      for (auto &[callee, procs] : procedureCallers)
+        if (procs.contains(proc))
+          for (auto *func : reachable(callee))
+            if (waitingSubroutines.contains(func) ||
+                (isAlways && delayingSubroutines.contains(func)))
+              return true;
+      return false;
+    };
+    auto methodAllowed = [&](const SubroutineSymbol *method) {
+      auto it = procedures.find(method);
+      if (it == procedures.end() || it->second.size() != 1 ||
+          forked.contains(method) || nearCycle.contains(method) ||
+          procedureWaits(*it->second.begin()))
+        return false;
+      mlir::DenseSet<const SubroutineSymbol *> seen;
+      SmallVector<const SubroutineSymbol *> stack{method};
+      while (!stack.empty()) {
+        auto *func = stack.pop_back_val();
+        if (!seen.insert(func).second)
+          continue;
+        if (func->isVirtual() || !procedures.contains(func))
+          return false;
+        if (auto callerIt = callers.find(func); callerIt != callers.end())
+          stack.append(callerIt->second.begin(), callerIt->second.end());
+      }
+      return true;
+    };
+
     for (auto &[owner, locals] : staticLocals) {
       if (excluded.contains(owner))
+        continue;
+      if (isMethod(*owner) && !methodAllowed(owner))
         continue;
       for (auto *local : locals) {
         if (!isPersistentLocal(*local, *owner))
