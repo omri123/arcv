@@ -348,19 +348,61 @@ LogicalResult ModuleLowering::run() {
   // Lower the coroutine instances first, in the order in which the events they
   // are sensitive to occur. A process that is resumed by a clock edge runs
   // before the processes resumed by the state elements that update on that
-  // edge. Among coroutines resumed at the same rank, blocks triggered by their
-  // events (see `isTriggerBlock`) run after the others, as in Verilator, which
-  // resumes the processes waiting for time or events (and, at time zero,
-  // starts the `initial` blocks) before it runs the blocks triggered in that
-  // step: a `$fatal` in an `initial` block ends the simulation before a block
-  // triggered at time zero runs, and the lines the processes print come
-  // first. This only affects the order of side effects, such as the lines
-  // printed during one evaluation. Everything a coroutine depends on is
-  // lowered on demand, before it.
-  SmallVector<std::pair<std::pair<unsigned, bool>, CoroutineInstanceOp>>
+  // edge. Within one wake rank, Verilator's order is kept in four classes:
+  // the processes woken by time only (delay wake-ups, and at time zero every
+  // `initial` block up to its first wait); then the processes waiting for
+  // events; then the blocks triggered by their events (see `isTriggerBlock`);
+  // then the processes that wait for a value one of those blocks computes,
+  // which Verilator resumes in its next pass. A `$fatal` in
+  // an `initial` block therefore ends the simulation before a block triggered
+  // at time zero runs. This only affects the order of side effects, such as
+  // the lines printed during one evaluation. Everything a coroutine depends on
+  // is lowered on demand, before it.
+  auto waitsForTriggerBlock = [&](CoroutineInstanceOp op) {
+    SmallVector<Value> worklist;
+    for (auto [arg, sensitive] :
+         llvm::zip(op.getArgs(), op.getSensitivityMask()))
+      if (sensitive)
+        worklist.push_back(arg);
+    DenseSet<Value> seen;
+    DenseSet<Operation *> seenSignals;
+    while (!worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      auto *defOp = value.getDefiningOp();
+      if (!defOp || isa<StateOp>(defOp))
+        continue;
+      if (auto other = dyn_cast<CoroutineInstanceOp>(defOp)) {
+        if (isTriggerBlock(other))
+          return true;
+        continue;
+      }
+      if (auto probeOp = dyn_cast<llhd::ProbeOp>(defOp)) {
+        auto *signal = probeOp.getSignal().getDefiningOp();
+        if (!signal || !seenSignals.insert(signal).second)
+          continue;
+        for (auto *user : probeOp.getSignal().getUsers())
+          if (isa<llhd::AssignOp, llhd::DriveOp>(user))
+            worklist.append(user->operand_begin(), user->operand_end());
+        continue;
+      }
+      worklist.append(defOp->operand_begin(), defOp->operand_end());
+    }
+    return false;
+  };
+  SmallVector<std::pair<std::pair<unsigned, unsigned>, CoroutineInstanceOp>>
       coroutines;
-  for (auto op : moduleOp.getBodyBlock()->getOps<CoroutineInstanceOp>())
-    coroutines.push_back({{getWakeRank(op), isTriggerBlock(op)}, op});
+  for (auto op : moduleOp.getBodyBlock()->getOps<CoroutineInstanceOp>()) {
+    unsigned order;
+    if (isTriggerBlock(op))
+      order = 2;
+    else if (!llvm::is_contained(op.getSensitivityMask(), true))
+      order = 0;
+    else
+      order = waitsForTriggerBlock(op) ? 3 : 1;
+    coroutines.push_back({{getWakeRank(op), order}, op});
+  }
   llvm::stable_sort(coroutines, llvm::less_first());
   for (auto [rank, op] : coroutines)
     if (failed(lowerOp(op)))

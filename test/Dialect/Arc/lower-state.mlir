@@ -2149,6 +2149,39 @@ hw.module @StaticTriggerAfterProcesses() {
   arc.coroutine.instance @Printer() sensitive [] : () -> ()
 }
 
+// A process waiting for a value that a triggered block computes runs after the
+// triggered blocks of the same rank (Verilator resumes it in its next pass),
+// even where it comes first and the block it waits for comes before another
+// triggered block.
+
+// CHECK-LABEL: arc.model @WaiterAfterTriggerBlocks
+// CHECK: arc.coroutine.call @Producer
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @WaiterAfterTriggerBlocks() {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  %1 = arc.coroutine.instance @Producer(%0) sensitive [true] {seq.trigger_block} : (i8) -> i8
+  %b = llhd.sig %c5 : <i8>
+  llhd.assign %b, %1 : i8
+  %2 = llhd.prb %b : i8
+  arc.coroutine.instance @TriggerBlock(%2) sensitive [true] : (i8) -> ()
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.trigger_block} : (i8) -> ()
+  %3 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %3 : i8
+}
+
+arc.coroutine.define @Producer(%arg0: i8) -> (i8, i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  cf.br ^bb1(%arg0 : i8)
+^bb1(%0: i8):
+  arc.coroutine.yield (%0, %true, %never : i8, i1, i64), ^bb2(%0 : i8)
+^bb2(%1: i8, %2: i8):
+  cf.br ^bb1(%1 : i8)
+}
+
 // A state and a coroutine result as sensitive arguments: the value before time
 // zero is the state's initial value and zero.
 
