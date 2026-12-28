@@ -40,11 +40,14 @@ struct AllocateStatePass
   void tapNamedState(AllocStateOp allocOp, IntegerAttr offset);
 
   SmallVector<Attribute> traceTaps;
+  /// Names of states that are not traced because of their type.
+  SmallVector<StringAttr> untracedNames;
 };
 } // namespace
 
 void AllocateStatePass::runOnOperation() {
   traceTaps.clear();
+  untracedNames.clear();
 
   ModelOp modelOp = getOperation();
   LLVM_DEBUG(llvm::dbgs() << "Allocating state in `" << modelOp.getName()
@@ -107,6 +110,18 @@ void AllocateStatePass::runOnOperation() {
   modelOp.setStorageBytes(currentByte);
   if (!traceTaps.empty())
     modelOp.setTraceTapsAttr(ArrayAttr::get(modelOp.getContext(), traceTaps));
+
+  if (!untracedNames.empty()) {
+    // On the location only: the model op would be printed with the warning.
+    auto diag = mlir::emitWarning(modelOp.getLoc())
+                << untracedNames.size()
+                << " signal(s) not traced: tracing supports only signals of "
+                   "integer type (";
+    llvm::interleaveComma(untracedNames, diag, [&](StringAttr name) {
+      diag << "`" << name.getValue() << "`";
+    });
+    diag << ")";
+  }
 }
 
 /// Create a TraceTap attribute for the given `allocOp` if it carries one or
@@ -116,6 +131,17 @@ void AllocateStatePass::tapNamedState(AllocStateOp allocOp,
                                       IntegerAttr offset) {
   TraceTapAttr tapAttr;
   auto valueType = cast<StateType>(allocOp.getType()).getType();
+  // The trace runtime and its instrumentation handle integers only; other
+  // values (arrays, structs) are left out of the trace.
+  if (!isa<IntegerType>(valueType)) {
+    if (auto namesAttr = allocOp->getAttrOfType<ArrayAttr>("names")) {
+      for (auto name : namesAttr.getAsRange<StringAttr>())
+        untracedNames.push_back(name);
+    } else if (auto nameAttr = allocOp->getAttrOfType<StringAttr>("name")) {
+      untracedNames.push_back(nameAttr);
+    }
+    return;
+  }
   auto typeAttr = TypeAttr::get(valueType);
   // Check for "name" or "names" attribute
   if (auto namesAttr = allocOp->getAttrOfType<ArrayAttr>("names")) {
