@@ -8,6 +8,7 @@
 
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/SV/SVOps.h"
 #include "circt/Dialect/Seq/SeqOps.h"
 #include "mlir/Pass/Pass.h"
@@ -92,6 +93,11 @@ struct AddTapsPass : public arc::impl::AddTapsBase<AddTapsPass> {
 
   void buildTap(OpBuilder &builder, Location loc, Value value, StringRef name) {
     if (name.empty())
+      return;
+    // A reference (an `!llhd.ref` port that carries a hierarchical reference
+    // into the module) is not a value: the signal it refers to is tapped
+    // under its own name where it is declared.
+    if (isa<llhd::RefType>(value.getType()))
       return;
     if (isa<seq::ClockType>(value.getType()))
       value = builder.createOrFold<seq::FromClockOp>(loc, value);

@@ -44,3 +44,14 @@ hw.module @Clocks(in %clk: !seq.clock) {
   // CHECK-NEXT: [[CAST:%.+]] = seq.from_clock %clk
   // CHECK-NEXT: arc.tap [[CAST]] {names = ["clk"]} : i1
 }
+
+// A reference port (a hierarchical reference into the module) is not tapped:
+// the signal it refers to is tapped where it is declared.
+// CHECK-LABEL: hw.module @ObserveRefPorts
+hw.module @ObserveRefPorts(in %r: !llhd.ref<i4>, in %x: i4) {
+  // CHECK-NEXT: arc.tap %x {names = ["x"]} : i4
+  // CHECK-NEXT: llhd.prb %r
+  %0 = llhd.prb %r : i4
+  // CHECK-NEXT: hw.output
+  hw.output
+}
