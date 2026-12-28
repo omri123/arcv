@@ -872,7 +872,8 @@ struct Context {
     bool conditionalWrite = false;
   };
   LocalUses getLocalUses(const slang::ast::ValueSymbol &var,
-                         const slang::ast::Statement &body);
+                         const slang::ast::Statement &body,
+                         bool foldConstants = false);
 
   /// The declaration order of module instances (see `sim.decl_order`).
   DenseMap<const slang::ast::Symbol *, unsigned> instanceDeclOrder;

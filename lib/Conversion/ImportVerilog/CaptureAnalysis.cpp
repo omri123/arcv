@@ -133,8 +133,19 @@ struct CaptureWalker
             SmallSetVector<const VariableSymbol *, 4>>
       staticLocals;
 
-  /// Subroutines called from outside the instance body they are declared in.
-  mlir::DenseSet<const SubroutineSymbol *> calledFromOutside;
+  /// Subroutines whose static locals must stay in the subroutine: those called
+  /// from outside the instance body they are declared in (the call site there
+  /// cannot reach storage in the callee's instance), and those called from
+  /// anywhere but an `initial`, `always` or `always_ff` procedure (a
+  /// continuous assignment, a combinational procedure, `final`, a concurrent
+  /// assertion), where a module variable written by the subroutine is not
+  /// supported. Every subroutine they call is excluded as well (see
+  /// `addPersistentLocals`).
+  mlir::DenseSet<const SubroutineSymbol *> excludedRoots;
+
+  /// Whether the walk is inside an `initial`, `always` or `always_ff`
+  /// procedure (outside any subroutine).
+  bool inPersistentLocalProcedure = false;
 
   mlir::DenseSet<const InstanceBodySymbol *> visitedInstanceBodies;
 
@@ -235,10 +246,34 @@ struct CaptureWalker
             std::get_if<const SubroutineSymbol *>(&expr.subroutine)) {
       if (currentFunc)
         callers[*callee].insert(currentFunc);
-      if (getInstanceBody(**callee) != currentBody)
-        calledFromOutside.insert(*callee);
+      if (getInstanceBody(**callee) != currentBody ||
+          (!currentFunc && !inPersistentLocalProcedure))
+        excludedRoots.insert(*callee);
     }
     visitDefault(expr);
+  }
+
+  /// Note whether calls in a procedure may reach subroutines whose static
+  /// locals are stored in the module (see `excludedRoots`).
+  void handle(const ProceduralBlockSymbol &block) {
+    bool allowed = false;
+    switch (block.procedureKind) {
+    case ProceduralBlockKind::Initial:
+    case ProceduralBlockKind::AlwaysFF:
+      allowed = true;
+      break;
+    case ProceduralBlockKind::Always: {
+      // `always @*` is combinational.
+      auto *timed = block.getBody().as_if<TimedStatement>();
+      allowed = !timed ||
+                timed->timing.kind != TimingControlKind::ImplicitEvent;
+      break;
+    }
+    default:
+      break;
+    }
+    llvm::SaveAndRestore guard(inPersistentLocalProcedure, allowed);
+    visitDefault(block);
   }
 
   /// `VisitCanonical` is set above, so this visits the canonical instance body
@@ -253,15 +288,32 @@ struct CaptureWalker
 
   /// Capture the static locals that keep their value from one call to the
   /// next in the subroutine that owns them; they are stored in the module
-  /// instance. Subroutines called from another instance are left alone: the
-  /// call site there could not reach the storage.
+  /// instance. Subroutines reachable from an excluded one (`excludedRoots`)
+  /// are left alone.
   void addPersistentLocals(
       llvm::function_ref<bool(const VariableSymbol &,
                               const SubroutineSymbol &)>
           isPersistentLocal,
       CaptureMap &persistentLocals) {
+    // Close the excluded set over the call graph, from callers to callees.
+    DenseMap<const SubroutineSymbol *, SmallVector<const SubroutineSymbol *>>
+        callees;
+    for (auto &[callee, callerSet] : callers)
+      for (auto *caller : callerSet)
+        callees[caller].push_back(callee);
+    mlir::DenseSet<const SubroutineSymbol *> excluded;
+    SmallVector<const SubroutineSymbol *> worklist(excludedRoots.begin(),
+                                                   excludedRoots.end());
+    while (!worklist.empty()) {
+      auto *func = worklist.pop_back_val();
+      if (!excluded.insert(func).second)
+        continue;
+      if (auto it = callees.find(func); it != callees.end())
+        worklist.append(it->second.begin(), it->second.end());
+    }
+
     for (auto &[owner, locals] : staticLocals) {
-      if (calledFromOutside.contains(owner))
+      if (excluded.contains(owner))
         continue;
       for (auto *local : locals) {
         if (!isPersistentLocal(*local, *owner))

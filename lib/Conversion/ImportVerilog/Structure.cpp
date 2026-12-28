@@ -5514,7 +5514,13 @@ struct LocalUseFinder
   bool seenWrite = false;
   bool seenDefiniteWrite = false;
 
-  explicit LocalUseFinder(const slang::ast::ValueSymbol &var) : var(var) {}
+  /// If set, a branch whose condition is a constant (a parameter, say) is
+  /// visited only if it is taken.
+  Context *foldConstants = nullptr;
+
+  explicit LocalUseFinder(const slang::ast::ValueSymbol &var,
+                          Context *foldConstants = nullptr)
+      : var(var), foldConstants(foldConstants) {}
 
   void noteRead() {
     if (!seenWrite)
@@ -5582,6 +5588,17 @@ struct LocalUseFinder
   void handle(const slang::ast::ConditionalStatement &stmt) {
     for (auto &cond : stmt.conditions)
       cond.expr->visit(*this);
+    if (foldConstants && stmt.conditions.size() == 1 &&
+        !stmt.conditions[0].pattern) {
+      auto value = foldConstants->evaluateConstant(*stmt.conditions[0].expr);
+      if (!value.bad()) {
+        if (value.isTrue())
+          stmt.ifTrue.visit(*this);
+        else if (stmt.ifFalse)
+          stmt.ifFalse->visit(*this);
+        return;
+      }
+    }
     ++depth;
     stmt.ifTrue.visit(*this);
     if (stmt.ifFalse)
@@ -5640,13 +5657,16 @@ struct LocalUseFinder
 /// module, instead of in the subroutine, where it would start from its initial
 /// value on every call. This holds for a local of a subroutine declared in a
 /// module (not a class method, not a DPI import) that has a constant
-/// initializer or none, whose first use reads it and whose value can carry
-/// over from the previous call (`getLocalUses`). The other static locals are
-/// left in the subroutine, as before: storing one that never carries over in
-/// the module would only make several procedures that call the subroutine
-/// write the same variable. A local first written in a branch or in part, or a
-/// loop variable (`integer i; for (i = 0; ...)`), whose first use is a write,
-/// is left too.
+/// initializer or none, whose first use on a path that can execute (branches
+/// on constants folded) reads it and whose value can carry over from the
+/// previous call (`getLocalUses`). The capture analysis further only asks
+/// about subroutines that are reached only from `initial`, `always` and
+/// `always_ff` procedures of their own instance (see `analyzeFunctionCaptures`).
+/// The other static locals are left in the subroutine, as before: storing one
+/// that never carries over in the module would only make several procedures
+/// that call the subroutine write the same variable. A local first written in
+/// a branch or in part, or a loop variable (`integer i; for (i = 0; ...)`),
+/// whose first use is a write, is left too.
 bool Context::isPersistentSubroutineLocal(
     const slang::ast::VariableSymbol &var,
     const slang::ast::SubroutineSymbol &owner) {
@@ -5671,14 +5691,16 @@ bool Context::isPersistentSubroutineLocal(
   if (const auto *init = var.getInitializer())
     if (evaluateConstant(*init).bad())
       return false;
-  auto uses = getLocalUses(var, owner.getBody());
+  // Branches whose condition is a constant are folded: a read under
+  // `if (DEBUG)` with `DEBUG` = 0 never happens.
+  auto uses = getLocalUses(var, owner.getBody(), /*foldConstants=*/true);
   return uses.readBeforeAnyWrite && uses.carriesOver;
 }
 
 Context::LocalUses
 Context::getLocalUses(const slang::ast::ValueSymbol &var,
-                      const slang::ast::Statement &body) {
-  LocalUseFinder finder(var);
+                      const slang::ast::Statement &body, bool foldConstants) {
+  LocalUseFinder finder(var, foldConstants ? this : nullptr);
   body.visit(finder);
   return finder.uses;
 }

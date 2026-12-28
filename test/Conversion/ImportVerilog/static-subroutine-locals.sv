@@ -93,6 +93,75 @@ module Parent;
   initial c.calledFromOutside();
 endmodule
 
+// A subroutine that is reached from a continuous assignment, a combinational
+// procedure or `final` keeps its static locals, also when it is called from
+// another subroutine: a module variable written there is not supported. So
+// does every subroutine reached from one called from another instance.
+// CHECK-LABEL: moore.module @Contexts
+// CHECK-NOT: moore.variable {{.*}} %{{.*}}.last
+module Contexts;
+  int a, y, z;
+  logic [3:0] u, w;
+  // CHECK-LABEL: func.func private @fromAssign
+  // CHECK: %last = moore.variable
+  function int fromAssign(input int x);
+    int last;
+    if (x > 1000) fromAssign = last; else fromAssign = x + 1;
+    last = x;
+  endfunction
+  function int viaAssign(input int x); return fromAssign(x); endfunction
+  assign y = viaAssign(a);
+  // CHECK-LABEL: func.func private @fromFinal
+  // CHECK: %last = moore.variable
+  function int fromFinal(input int x);
+    int last;
+    if (x > 1000) fromFinal = last; else fromFinal = x + 1;
+    last = x;
+  endfunction
+  final z = fromFinal(a);
+  // CHECK-LABEL: func.func private @fromComb
+  // CHECK: %last = moore.variable
+  function logic [3:0] fromComb(logic [3:0] v);
+    logic [3:0] last;
+    fromComb = v + last;
+    last = v;
+  endfunction
+  always_comb w = fromComb(u);
+endmodule
+
+// CHECK-LABEL: moore.module private @Inner
+// CHECK-NOT: moore.variable {{.*}} %inner.n
+module Inner;
+  // CHECK-LABEL: func.func private @inner
+  // CHECK: %n = moore.variable
+  function int inner();
+    static int n = 0;
+    n++;
+    return n;
+  endfunction
+  function int outer(); return inner() * 2; endfunction
+endmodule
+
+module Outer;
+  Inner i();
+  initial $display(i.outer());
+endmodule
+
+// A read under a branch on a constant that is not taken never happens: the
+// local is not stored in the module.
+// CHECK-LABEL: moore.module @DebugOff
+// CHECK-NOT: %scramble.prev
+module DebugOff #(parameter bit DEBUG = 0)(input bit clk);
+  logic [7:0] a, q;
+  function [7:0] scramble(input [7:0] x);
+    reg [7:0] prev;
+    if (DEBUG) $display("prev=%h", prev);
+    scramble = ~x;
+    prev = x;
+  endfunction
+  always_ff @(posedge clk) q <= scramble(a);
+endmodule
+
 // A class method keeps its static locals.
 class C;
   // CHECK-LABEL: @"C::bump"
