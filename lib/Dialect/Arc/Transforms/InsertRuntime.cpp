@@ -16,6 +16,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/MapVector.h"
 
 #include <filesystem>
 
@@ -193,8 +194,10 @@ struct GlobalRuntimeContext {
       &allocInstanceFn, &deleteInstanceFn, &initializeFn,     &evalFn,
       &runFn,           &finalizeFn,       &swapTraceBufferFn};
 
-  // Maps model symbol name to model context
-  SmallDenseMap<StringAttr, std::unique_ptr<RuntimeModelContext>> models;
+  // Maps model symbol name to model context. Iterated in the order the models
+  // were added (the order of the model ops), so that the emitted globals and
+  // functions do not depend on hash order.
+  llvm::MapVector<StringAttr, std::unique_ptr<RuntimeModelContext>> models;
 
 private:
   static ImplicitLocOpBuilder createBuilder(ModuleOp &moduleOp) {
