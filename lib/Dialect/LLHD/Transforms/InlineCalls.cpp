@@ -20,6 +20,7 @@
 #include "mlir/Transforms/Inliner.h"
 #include "mlir/Transforms/InliningUtils.h"
 #include "llvm/Support/Debug.h"
+#include <functional>
 
 #define DEBUG_TYPE "llhd-inline-calls"
 
@@ -59,15 +60,16 @@ static bool isNonSuspendingCoroutine(CoroutineOp op) {
 /// The activations of a static task share its arguments and locals; inlined,
 /// every call would get its own copy. That is only equivalent when activations
 /// cannot overlap: `sharedStaticCoroutines` holds the static coroutines that
-/// may suspend and are reached from more than one process, or whose storage
-/// is shared beyond a module instance; they are not inlined.
+/// may suspend (also only through the coroutines they call) and are reached
+/// from more than one process, or whose storage is shared beyond a module
+/// instance; they are not inlined, even if their own body never waits.
 static bool
 canInlineCoroutineAt(CoroutineOp op, Operation *call,
                      const DenseSet<Operation *> *sharedStaticCoroutines) {
-  if (isNonSuspendingCoroutine(op))
-    return true;
   if (sharedStaticCoroutines && sharedStaticCoroutines->contains(op))
     return false;
+  if (isNonSuspendingCoroutine(op))
+    return true;
   // A process with results cannot take the waits: they would have to yield
   // its results. (ImportVerilog's processes have no results at this point;
   // this is a safeguard.)
@@ -238,10 +240,31 @@ void InlineCallsPass::findSharedStaticCoroutines(
         worklist.append(it->second.begin(), it->second.end());
     }
   }
+  // Whether a coroutine may suspend, itself or through the coroutines it
+  // calls (a static task may wait inside an automatic task it calls). A cycle
+  // counts as suspending.
+  DenseMap<Operation *, bool> maySuspend;
+  std::function<bool(Operation *)> computeMaySuspend = [&](Operation *op) {
+    auto [it, inserted] = maySuspend.try_emplace(op, true);
+    if (!inserted)
+      return it->second;
+    bool result = false;
+    if (auto coroutine = dyn_cast<CoroutineOp>(op))
+      result = !isNonSuspendingCoroutine(coroutine);
+    if (!result)
+      if (auto calleesIt = callees.find(op); calleesIt != callees.end())
+        for (auto *callee : calleesIt->second)
+          if (computeMaySuspend(callee)) {
+            result = true;
+            break;
+          }
+    maySuspend[op] = result;
+    return result;
+  };
   for (auto coroutine : getOperation().getOps<CoroutineOp>()) {
     auto lifetime =
         coroutine->getAttrOfType<StringAttr>("llhd.static_lifetime");
-    if (!lifetime)
+    if (!lifetime || !computeMaySuspend(coroutine))
       continue;
     if (lifetime.getValue() != "instance" ||
         numReachingProcesses.lookup(coroutine) > 1)

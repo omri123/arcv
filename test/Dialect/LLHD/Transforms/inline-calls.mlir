@@ -290,14 +290,50 @@ hw.module @StaticTasks(in %clk: i1) {
     llhd.call_coroutine @staticTwice(%clk) : (i1) -> ()
     // CHECK: llhd.call_coroutine @staticGlobal(%clk)
     llhd.call_coroutine @staticGlobal(%clk) : (i1) -> ()
+    // CHECK: llhd.call_coroutine @staticCallsAuto(%clk)
+    llhd.call_coroutine @staticCallsAuto(%clk) : (i1) -> ()
+    // CHECK-NOT: llhd.call_coroutine @autoCallsStatic
+    // CHECK: llhd.call_coroutine @staticViaAuto(%clk)
+    llhd.call_coroutine @autoCallsStatic(%clk) : (i1) -> ()
     llhd.halt
   }
   // CHECK: llhd.process
   llhd.process {
     // CHECK: llhd.call_coroutine @staticTwice(%clk)
     llhd.call_coroutine @staticTwice(%clk) : (i1) -> ()
+    // CHECK: llhd.call_coroutine @staticCallsAuto(%clk)
+    llhd.call_coroutine @staticCallsAuto(%clk) : (i1) -> ()
+    // An automatic coroutine is inlined; the static coroutine it calls, reached
+    // from two processes, is not.
+    // CHECK-NOT: llhd.call_coroutine @autoCallsStatic
+    // CHECK: llhd.call_coroutine @staticViaAuto(%clk)
+    llhd.call_coroutine @autoCallsStatic(%clk) : (i1) -> ()
     llhd.halt
   }
+}
+
+// A static coroutine that waits only inside an automatic coroutine it calls
+// may suspend as well.
+llhd.coroutine private @staticCallsAuto(%clk: i1) attributes {llhd.static_lifetime = "instance"} {
+  llhd.call_coroutine @autoWait(%clk) : (i1) -> ()
+  llhd.return
+}
+
+llhd.coroutine private @autoWait(%clk: i1) {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
+llhd.coroutine private @autoCallsStatic(%clk: i1) {
+  llhd.call_coroutine @staticViaAuto(%clk) : (i1) -> ()
+  llhd.return
+}
+
+llhd.coroutine private @staticViaAuto(%clk: i1) attributes {llhd.static_lifetime = "instance"} {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
 }
 
 llhd.coroutine private @staticOnce(%clk: i1) attributes {llhd.static_lifetime = "instance"} {
