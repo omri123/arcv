@@ -63,8 +63,11 @@ struct EventControlVisitor {
   LogicalResult visit(const slang::ast::SignalEventControl &ctrl) {
     if (auto *events = context.procedureEvents) {
       events->any = true;
-      if (!context.isSimpleClock(ctrl.expr, ctrl.edge))
+      bool constant = false;
+      if (!context.isSimpleClock(ctrl.expr, ctrl.edge, &constant))
         events->allSimple = false;
+      if (!constant)
+        events->allConstant = false;
     }
     auto edge = convertEdgeKind(ctrl.edge);
     auto expr = context.convertRvalueExpression(ctrl.expr);
@@ -646,6 +649,229 @@ struct SimpleClockChecker {
     return std::nullopt;
   }
 
+  /// Whether an expression is a constant of the design that Verilator folds
+  /// before it decides which nets to keep as variables: literals and
+  /// parameters, through any operator, nets and variables whose only driver
+  /// is such a constant (a continuous assignment, a net declaration
+  /// assignment, the connection of an input port at every instance of the
+  /// module, the output port of an instance driven by one inside it), and
+  /// nets that nothing drives. Such an event never has an edge, not even at
+  /// time zero, whichever and however many events read it. Unlike
+  /// `getFixedValue`, a variable that only its declaration initializes is not
+  /// a constant: Verilator keeps a net computed from it as a variable that
+  /// starts at zero before the nets settle. A value an `initial` block
+  /// assigns is not a constant either: it is an event at time zero.
+  bool isDesignConstant(const slang::ast::Expression &expr,
+                        unsigned depth = 0) {
+    if (depth > 32 || !expr.type->isIntegral())
+      return false;
+    if (auto *cv = expr.getConstant())
+      return cv->isInteger() && !cv->integer().hasUnknown();
+    if (auto *conv = expr.as_if<slang::ast::ConversionExpression>())
+      return conv->operand().type->isIntegral() &&
+             isDesignConstant(conv->operand(), depth + 1);
+    if (auto *unary = expr.as_if<slang::ast::UnaryExpression>()) {
+      using slang::ast::UnaryOperator;
+      switch (unary->op) {
+      case UnaryOperator::Preincrement:
+      case UnaryOperator::Predecrement:
+      case UnaryOperator::Postincrement:
+      case UnaryOperator::Postdecrement:
+        return false;
+      default:
+        return isDesignConstant(unary->operand(), depth + 1);
+      }
+    }
+    if (auto *binary = expr.as_if<slang::ast::BinaryExpression>())
+      return isDesignConstant(binary->left(), depth + 1) &&
+             isDesignConstant(binary->right(), depth + 1);
+    if (auto *cond = expr.as_if<slang::ast::ConditionalExpression>()) {
+      if (cond->conditions.size() != 1 || cond->conditions[0].pattern)
+        return false;
+      return isDesignConstant(*cond->conditions[0].expr, depth + 1) &&
+             isDesignConstant(cond->left(), depth + 1) &&
+             isDesignConstant(cond->right(), depth + 1);
+    }
+    if (auto *select = expr.as_if<slang::ast::ElementSelectExpression>())
+      return select->value().type->isIntegral() &&
+             isDesignConstant(select->selector(), depth + 1) &&
+             isDesignConstant(select->value(), depth + 1);
+    if (auto *range = expr.as_if<slang::ast::RangeSelectExpression>())
+      return range->value().type->isIntegral() &&
+             range->left().getConstant() && range->right().getConstant() &&
+             isDesignConstant(range->value(), depth + 1);
+    if (auto *concat = expr.as_if<slang::ast::ConcatenationExpression>())
+      return llvm::all_of(concat->operands(), [&](auto *operand) {
+        return isDesignConstant(*operand, depth + 1);
+      });
+    if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
+      if (named->symbol.kind == slang::ast::SymbolKind::Parameter ||
+          named->symbol.kind == slang::ast::SymbolKind::EnumValue)
+        return true;
+      return isDesignConstantValue(named->symbol, depth + 1);
+    }
+    return false;
+  }
+
+  /// See `isDesignConstant`, for a named net or variable.
+  bool isDesignConstantValue(const slang::ast::ValueSymbol &symbol,
+                             unsigned depth) {
+    using slang::analysis::DriverFlags;
+    using slang::analysis::DriverKind;
+    if (symbol.kind != slang::ast::SymbolKind::Net &&
+        symbol.kind != slang::ast::SymbolKind::Variable)
+      return false;
+    if (!symbol.getType().isIntegral())
+      return false;
+    auto *net = symbol.as_if<slang::ast::NetSymbol>();
+    if (net && net->getDelay())
+      return false;
+    if (!visitedNets.insert(&symbol).second)
+      return false;
+    llvm::scope_exit leave([&] { visitedNets.erase(&symbol); });
+    if (net && isUndrivenNet(*net))
+      return true;
+    // An input port of an instantiated module: the connection of every
+    // instance of the body (see `isSimpleInputPort`).
+    if (auto *port = getInputPort(symbol)) {
+      auto *body = symbol.getParentScope()
+                       ->asSymbol()
+                       .as_if<slang::ast::InstanceBodySymbol>();
+      for (auto *driver : analysis.getDrivers(symbol))
+        if (!driver->flags.has(DriverFlags::InputPort) &&
+            !driver->flags.has(DriverFlags::Initializer))
+          return false;
+      bool hasDefault = hasDefaultValue(symbol);
+      if (body->parentInstance->isTopLevel())
+        return false;
+      auto it = instances.find(getCanonicalBody(*body->parentInstance));
+      if (it == instances.end() || it->second.empty())
+        return false;
+      for (auto *instance : it->second) {
+        const slang::ast::PortSymbol *instancePort = nullptr;
+        for (auto *other : instance->body.getPortList())
+          if (auto *portSymbol = other->as_if<slang::ast::PortSymbol>();
+              portSymbol && portSymbol->name == port->name)
+            instancePort = portSymbol;
+        if (!instancePort)
+          return false;
+        auto *connection = instance->getPortConnection(*instancePort);
+        auto *actual = connection ? connection->getExpression() : nullptr;
+        // An unconnected port with a default value is connected to the
+        // default.
+        if (actual && actual == instancePort->getInitializer())
+          actual = nullptr;
+        // A port with a default value that an instance connects: the default
+        // is the port's value before the nets settle, and the connection
+        // changes it at time zero (Verilator counts that edge).
+        if (actual && (hasDefault || instancePort->getInitializer()))
+          return false;
+        // An unconnected input port holds its default value, or high
+        // impedance without one.
+        if (!actual) {
+          if (auto *init = instancePort->getInitializer();
+              init && !isDesignConstant(*init, depth + 1))
+            return false;
+          continue;
+        }
+        if (!isDesignConstant(*actual, depth + 1))
+          return false;
+      }
+      return true;
+    }
+    // A net declaration assignment may not be listed as a driver.
+    auto drivers = analysis.getDrivers(symbol);
+    if (net && net->getInitializer()) {
+      for (auto *driver : drivers)
+        if (!driver->flags.has(DriverFlags::Initializer))
+          return false;
+      return isDesignConstant(*net->getInitializer(), depth + 1);
+    }
+    if (drivers.size() != 1)
+      return false;
+    auto *driver = drivers[0];
+    if (driver->kind != DriverKind::Continuous ||
+        driver->flags.has(DriverFlags::InputPort | DriverFlags::ViaIndirectPort |
+                          DriverFlags::ClockVar | DriverFlags::Initializer))
+      return false;
+    // The output port of an instance: the port's value inside the instance.
+    if (driver->flags.has(DriverFlags::OutputPort)) {
+      auto *instance =
+          driver->containingSymbol->as_if<slang::ast::InstanceSymbol>();
+      if (!instance)
+        return false;
+      const slang::ast::ValueSymbol *internal = nullptr;
+      for (auto *connection : instance->getPortConnections()) {
+        auto *portSymbol = connection->port.as_if<slang::ast::PortSymbol>();
+        if (!portSymbol ||
+            portSymbol->direction != slang::ast::ArgumentDirection::Out)
+          continue;
+        auto *actual = connection->getExpression();
+        if (!actual)
+          continue;
+        if (auto *assign = actual->as_if<slang::ast::AssignmentExpression>())
+          actual = &assign->left();
+        auto *named = actual->as_if<slang::ast::NamedValueExpression>();
+        if (!named || &named->symbol != &symbol)
+          continue;
+        if (internal || !portSymbol->internalSymbol)
+          return false;
+        internal = portSymbol->internalSymbol->as_if<slang::ast::ValueSymbol>();
+        if (!internal ||
+            !internal->getType().isMatching(symbol.getType()))
+          return false;
+      }
+      return internal && isDesignConstantValue(*internal, depth + 1);
+    }
+    auto *assign =
+        driver->containingSymbol->as_if<slang::ast::ContinuousAssignSymbol>();
+    if (!assign || assign->getDelay())
+      return false;
+    auto *expr =
+        assign->getAssignment().as_if<slang::ast::AssignmentExpression>();
+    if (!expr)
+      return false;
+    auto *lhs = expr->left().as_if<slang::ast::NamedValueExpression>();
+    if (!lhs || &lhs->symbol != &symbol)
+      return false;
+    return isDesignConstant(expr->right(), depth + 1);
+  }
+
+  /// Whether a value has a declaration initializer or, for a port, a default
+  /// value.
+  bool hasDefaultValue(const slang::ast::ValueSymbol &symbol) {
+    using slang::analysis::DriverFlags;
+    if (auto *var = symbol.as_if<slang::ast::VariableSymbol>();
+        var && var->getInitializer())
+      return true;
+    if (auto *net = symbol.as_if<slang::ast::NetSymbol>();
+        net && net->getInitializer())
+      return true;
+    if (auto *port = getInputPort(symbol); port && port->getInitializer())
+      return true;
+    return llvm::any_of(analysis.getDrivers(symbol), [](auto *driver) {
+      return driver->flags.has(DriverFlags::Initializer);
+    });
+  }
+
+  /// The input port of an instantiated module whose internal symbol is the
+  /// given value, if any.
+  static const slang::ast::PortSymbol *
+  getInputPort(const slang::ast::ValueSymbol &symbol) {
+    auto *body = symbol.getParentScope()
+                     ->asSymbol()
+                     .as_if<slang::ast::InstanceBodySymbol>();
+    if (!body || !body->parentInstance)
+      return nullptr;
+    for (auto *port : body->getPortList()) {
+      auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
+      if (portSymbol && portSymbol->internalSymbol == &symbol &&
+          portSymbol->direction == slang::ast::ArgumentDirection::In)
+        return portSymbol;
+    }
+    return nullptr;
+  }
+
   /// A constant, or a variable that only its declaration initializes (it
   /// never changes).
   bool isConstantIndex(const slang::ast::Expression &expr) {
@@ -895,7 +1121,9 @@ struct SimpleClockChecker {
 
 /// Whether an event expression is a simple clock (see `SimpleClockChecker`).
 bool Context::isSimpleClock(const slang::ast::Expression &expr,
-                            slang::ast::EdgeKind edge) {
+                            slang::ast::EdgeKind edge, bool *constant) {
+  if (constant)
+    *constant = false;
   if (!analysisManager)
     return false;
   if (!instancesByBody) {
@@ -987,6 +1215,14 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
   }
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
+  // A constant of the design never has an edge, not even at time zero
+  // (`seq.constant_event`, see `convertProcedure`). Whether it is also a
+  // simple clock is decided by the rules below as before: the other consumers
+  // of the same constant value in arcilator are decided with that marker (see
+  // LowerState's `decideInitialClocks`).
+  if (constant && checker.isDesignConstant(expr))
+    *constant = true;
+  checker.visitedNets.clear();
   // A term whose value never changes (`negedge rst_n` with `wire rst_n = x &
   // y` and `bit x = 1, y = 1`) has no edge after time zero. At time zero
   // Verilator either folds it (no event) or keeps a net of it as a variable

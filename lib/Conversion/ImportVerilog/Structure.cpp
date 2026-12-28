@@ -1333,6 +1333,13 @@ struct ModuleVisitor : public BaseVisitor {
         kind != moore::ProcedureKind::Initial &&
         kind != moore::ProcedureKind::Final)
       procOp->setAttr("seq.simple_clock", builder.getUnitAttr());
+    // Mark a procedure whose event expressions are all constants of the
+    // design: its registers never see an edge, not even at time zero (see
+    // Arc's LowerState), even where other constants fold into the same value.
+    if (events.any && events.allConstant &&
+        kind != moore::ProcedureKind::Initial &&
+        kind != moore::ProcedureKind::Final)
+      procOp->setAttr("seq.constant_event", builder.getUnitAttr());
     // Mark a static trigger block (see `isStaticTriggerBlock`): arcilator
     // compares its events against their values before time zero.
     if (staticTrigger)

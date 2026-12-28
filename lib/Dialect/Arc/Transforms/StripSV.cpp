@@ -224,6 +224,9 @@ void StripSVPass::runOnOperation() {
         if (reg->hasAttr("seq.simple_clock"))
           compReg.getDefiningOp()->setAttr("seq.simple_clock",
                                            builder.getUnitAttr());
+        if (reg->hasAttr("seq.constant_event"))
+          compReg.getDefiningOp()->setAttr("seq.constant_event",
+                                           builder.getUnitAttr());
         if (reg.getIsAsync() && asyncResetsAsSync)
           compReg.getDefiningOp()->setAttr("arc.async_reset",
                                            builder.getUnitAttr());

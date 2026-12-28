@@ -1539,6 +1539,28 @@ hw.module @SimpleClockMarker(in %clock: i1, in %d: i42) {
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
+// The marker of a process whose events are constants of the design (see
+// ImportVerilog) is put on its registers too.
+// CHECK-LABEL: @ConstantEventMarker
+hw.module @ConstantEventMarker(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} {seq.constant_event, seq.nonblocking, seq.simple_clock, seq.static_init} : i42
+  %1, %2 = llhd.process -> i42, i1 attributes {seq.constant_event, seq.simple_clock} {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1  // posedge clock
+    cf.cond_br %7, ^bb1(%d, %true : i42, i1), ^bb1(%c0_i42, %false : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
 // CHECK-LABEL: @FalseInitialDrives
 hw.module @FalseInitialDrives(in %clock: i1, in %d: i42, in %c: i1) {
   %c0_i42 = hw.constant 0 : i42

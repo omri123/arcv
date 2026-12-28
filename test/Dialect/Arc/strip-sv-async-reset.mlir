@@ -13,6 +13,10 @@ hw.module @AsyncReg(in %clk : !seq.clock, in %rst : i1, in %arg0: i8) {
   // CHECK: seq.compreg %arg0, %clk reset %rst, [[C5]] {arc.async_reset_edge} : i8
   %c5_i8 = hw.constant 5 : i8
   %2 = seq.firreg %arg0 clock %clk reset async %rst, %c5_i8 : i8
+  // The marker of a register whose events are constants of the design is
+  // kept.
+  // CHECK: seq.compreg %arg0, %clk {seq.constant_event, seq.simple_clock} : i8
+  %3 = seq.firreg %arg0 clock %clk {seq.constant_event, seq.simple_clock} : i8
   // A synchronous reset is not marked.
   // CHECK: seq.compreg %arg0, %clk reset %rst, {{%.+}} : i8
   %1 = seq.firreg %arg0 clock %clk reset sync %rst, %c0_i8 : i8
