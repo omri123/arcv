@@ -1,4 +1,5 @@
 // RUN: circt-opt %s --arc-mux-groups-to-if=min-ops=2 | FileCheck %s
+// RUN: circt-opt %s --arc-mux-groups-to-if="min-ops=2 max-aggregate-bits=0" | FileCheck %s --check-prefix=INT
 
 // Two muxes on one condition become one branch; the logic only one side uses
 // moves into it, shared logic stays outside.
@@ -158,16 +159,70 @@ func.func @ReadAfterWrite(%c: i1, %s: !arc.state<i8>, %a: i8) -> (i8, i8) {
   return %m0, %m1 : i8, i8
 }
 
-// Muxes of aggregate type stay muxes.
+// Muxes of small arrays and structs are grouped too; their values cross the
+// branch as integers of the same width.
 // CHECK-LABEL: func.func @Aggregate
-func.func @Aggregate(%c: i1, %a: !hw.array<2xi8>, %x: i8) -> !hw.array<2xi8> {
-  // CHECK-NOT: scf.if
-  // CHECK: comb.mux
+func.func @Aggregate(%c: i1, %a: !hw.array<2xi8>, %x: i8, %s: !hw.struct<p: i1, q: i3>) -> (!hw.array<2xi8>, !hw.struct<p: i1, q: i3>, i8) {
+  // CHECK-NEXT: [[R:%.+]]:3 = scf.if %arg0 -> (i16, i4, i8) {
+  // CHECK-NEXT:   [[T0:%.+]] = comb.add %arg2, %arg2
+  // CHECK-NEXT:   [[T1:%.+]] = comb.mul [[T0]], %arg2
+  // CHECK-NEXT:   [[T2:%.+]] = hw.array_create [[T1]], [[T0]]
+  // CHECK-NEXT:   [[T3:%.+]] = comb.extract [[T1]] from 0
+  // CHECK-NEXT:   [[T4:%.+]] = comb.extract [[T1]] from 1
+  // CHECK-NEXT:   [[T5:%.+]] = hw.struct_create ([[T3]], [[T4]])
+  // CHECK-NEXT:   [[B0:%.+]] = hw.bitcast [[T2]] : (!hw.array<2xi8>) -> i16
+  // CHECK-NEXT:   [[B1:%.+]] = hw.bitcast [[T5]] : (!hw.struct<p: i1, q: i3>) -> i4
+  // CHECK-NEXT:   scf.yield [[B0]], [[B1]], [[T0]]
+  // CHECK-NEXT: } else {
+  // CHECK-NEXT:   [[E0:%.+]] = hw.bitcast %arg1 : (!hw.array<2xi8>) -> i16
+  // CHECK-NEXT:   [[E1:%.+]] = hw.bitcast %arg3 : (!hw.struct<p: i1, q: i3>) -> i4
+  // CHECK-NEXT:   scf.yield [[E0]], [[E1]], %arg2
+  // CHECK-NEXT: }
+  // CHECK-NEXT: [[A:%.+]] = hw.bitcast [[R]]#0 : (i16) -> !hw.array<2xi8>
+  // CHECK-NEXT: [[S:%.+]] = hw.bitcast [[R]]#1 : (i4) -> !hw.struct<p: i1, q: i3>
+  // CHECK-NEXT: return [[A]], [[S]], [[R]]#2
   %t0 = comb.add %x, %x : i8
   %t1 = comb.mul %t0, %x : i8
   %t2 = hw.array_create %t1, %t0 : i8
   %m = comb.mux %c, %t2, %a : !hw.array<2xi8>
-  return %m : !hw.array<2xi8>
+  %t3 = comb.extract %t1 from 0 : (i8) -> i1
+  %t4 = comb.extract %t1 from 1 : (i8) -> i3
+  %t5 = hw.struct_create (%t3, %t4) : !hw.struct<p: i1, q: i3>
+  %n = comb.mux %c, %t5, %s : !hw.struct<p: i1, q: i3>
+  %k = comb.mux %c, %t0, %x : i8
+  return %m, %n, %k : !hw.array<2xi8>, !hw.struct<p: i1, q: i3>, i8
+}
+
+// Aggregates wider than `max-aggregate-bits` (default 64) stay muxes, and so
+// does every aggregate with `max-aggregate-bits=0`.
+// CHECK-LABEL: func.func @WideAggregate
+// INT-LABEL: func.func @WideAggregate
+func.func @WideAggregate(%c: i1, %a: !hw.array<9xi8>, %x: i8) -> !hw.array<9xi8> {
+  // CHECK-NOT: scf.if
+  // CHECK: comb.mux %arg0, {{.*}} : !hw.array<9xi8>
+  // INT-NOT: scf.if
+  // INT: comb.mux %arg0, {{.*}} : !hw.array<9xi8>
+  %t0 = comb.add %x, %x : i8
+  %t1 = comb.mul %t0, %x : i8
+  %t2 = hw.array_create %t1, %t0, %t0, %t0, %t0, %t0, %t0, %t0, %t1 : i8
+  %m = comb.mux %c, %t2, %a : !hw.array<9xi8>
+  return %m : !hw.array<9xi8>
+}
+
+// With `max-aggregate-bits=0` only integer muxes are grouped: the integer mux
+// still becomes a branch, the aggregate muxes stay.
+// INT-LABEL: func.func @IntegerOnly
+func.func @IntegerOnly(%c: i1, %a: !hw.array<2xi8>, %x: i8) -> (!hw.array<2xi8>, i8) {
+  // INT:      comb.mux %arg0, {{.*}} : !hw.array<2xi8>
+  // INT-NEXT: scf.if %arg0 -> (i8) {
+  %t0 = comb.add %x, %x : i8
+  %t1 = comb.mul %t0, %x : i8
+  %t2 = hw.array_create %t1, %t0 : i8
+  %m = comb.mux %c, %t2, %a : !hw.array<2xi8>
+  %u0 = comb.sub %x, %x : i8
+  %u1 = comb.mul %u0, %x : i8
+  %k = comb.mux %c, %u1, %x : i8
+  return %m, %k : !hw.array<2xi8>, i8
 }
 
 // The condition of one group is a mux of another group that is converted
@@ -201,4 +256,22 @@ func.func @ZeroWidth(%c: i1, %a: i0, %x: i8) -> (i0, i8) {
   %t2 = comb.xor %t1, %a : i0
   %m = comb.mux %c, %t2, %a : i0
   return %m, %x : i0, i8
+}
+
+// Aggregates with elements the bitcast lowering does not handle (enums,
+// zero-width fields) stay muxes.
+// CHECK-LABEL: func.func @UnsupportedAggregate
+func.func @UnsupportedAggregate(%c: i1, %a: !hw.struct<p: !hw.enum<A, B>, q: i8>, %b: !hw.struct<p: i0, q: i8>, %x: i8, %e: !hw.enum<A, B>, %z: i0) -> (!hw.struct<p: !hw.enum<A, B>, q: i8>, !hw.struct<p: i0, q: i8>) {
+  // CHECK-NOT: scf.if
+  // CHECK: comb.mux %arg0, {{.*}} : !hw.struct<p: !hw.enum<A, B>, q: i8>
+  // CHECK: comb.mux %arg0, {{.*}} : !hw.struct<p: i0, q: i8>
+  %t0 = comb.add %x, %x : i8
+  %t1 = comb.mul %t0, %x : i8
+  %t2 = hw.struct_create (%e, %t1) : !hw.struct<p: !hw.enum<A, B>, q: i8>
+  %m = comb.mux %c, %t2, %a : !hw.struct<p: !hw.enum<A, B>, q: i8>
+  %u0 = comb.sub %x, %x : i8
+  %u1 = comb.mul %u0, %x : i8
+  %u2 = hw.struct_create (%z, %u1) : !hw.struct<p: i0, q: i8>
+  %n = comb.mux %c, %u2, %b : !hw.struct<p: i0, q: i8>
+  return %m, %n : !hw.struct<p: !hw.enum<A, B>, q: i8>, !hw.struct<p: i0, q: i8>
 }

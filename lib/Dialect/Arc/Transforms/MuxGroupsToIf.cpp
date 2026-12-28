@@ -18,6 +18,11 @@
 // to their state separates from the new `scf.if`. Nothing is duplicated, and
 // the order of side effects is unchanged.
 //
+// Muxes of small arrays and structs join the groups too. Their values cross
+// the `scf.if` as integers of the same width (`hw.bitcast`), since the array
+// and struct lowerings that run later do not handle aggregate `scf.if`
+// results.
+//
 //===----------------------------------------------------------------------===//
 
 #include "circt/Dialect/Arc/ArcOps.h"
@@ -165,6 +170,25 @@ static void forEachInput(Operation *op, function_ref<void(Value)> fn) {
     fn(value);
 }
 
+/// Whether an aggregate value of `type` can cross a branch as an integer: an
+/// array or struct of nonzero-width integers, arrays and structs, the types
+/// the later bitcast lowering (`hw-convert-bitcasts`) handles.
+// NOLINTNEXTLINE(misc-no-recursion)
+static bool isBitcastable(Type type) {
+  if (auto intType = dyn_cast<IntegerType>(type))
+    return intType.getWidth() > 0;
+  if (auto arrayType = dyn_cast<hw::ArrayType>(type))
+    return arrayType.getNumElements() > 0 &&
+           isBitcastable(arrayType.getElementType());
+  if (auto structType = dyn_cast<hw::StructType>(type))
+    return !structType.getElements().empty() &&
+           llvm::all_of(structType.getElements(),
+                        [](hw::StructType::FieldInfo field) {
+                          return isBitcastable(field.type);
+                        });
+  return false;
+}
+
 bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
                                      SmallVectorImpl<comb::MuxOp> &muxes,
                                      SmallVectorImpl<comb::MuxOp> &rest,
@@ -265,6 +289,7 @@ bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
       return false;
 
     // Rewrite. Hoist in block order, then build the `scf.if`.
+    OpBuilder builder(point);
     SmallVector<Operation *> hoistOrder(hoist.begin(), hoist.end());
     llvm::sort(hoistOrder, [](Operation *a, Operation *b) {
       return a->isBeforeInBlock(b);
@@ -272,17 +297,20 @@ bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
     for (auto *op : hoistOrder)
       op->moveBefore(point);
 
+    // Aggregates are yielded as integers of the same width.
     SmallVector<Type> types;
     SmallVector<Value> thenValues, elseValues;
     for (auto mux : muxes) {
-      types.push_back(mux.getType());
+      Type type = mux.getType();
+      if (!isa<IntegerType>(type))
+        type = builder.getIntegerType(hw::getBitWidth(type));
+      types.push_back(type);
       thenValues.push_back(mux.getTrueValue());
       elseValues.push_back(mux.getFalseValue());
     }
     // The muxes' current condition: if it was the result of a mux of an
     // earlier group, it has been replaced by that group's `scf.if` result.
     cond = muxes.front().getCond();
-    OpBuilder builder(point);
     auto ifOp =
         scf::IfOp::create(builder, point->getLoc(), types, cond,
                           /*addThenBlock=*/true, /*addElseBlock=*/true);
@@ -304,10 +332,27 @@ bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
     }
     numOpsMoved += moved.size();
 
-    for (auto [mux, result] : llvm::zip(muxes, ifOp.getResults())) {
+    // Aggregates: cast to the integer type before the yields and back after
+    // the `scf.if`.
+    builder.setInsertionPointAfter(ifOp);
+    for (auto [i, mux] : llvm::enumerate(muxes)) {
+      Value result = ifOp.getResult(i);
+      if (!isa<IntegerType>(mux.getType())) {
+        for (auto yield : {ifOp.thenYield(), ifOp.elseYield()}) {
+          OpBuilder yieldBuilder(yield);
+          yield->setOperand(i, hw::BitcastOp::create(yieldBuilder,
+                                                     mux.getLoc(), types[i],
+                                                     yield->getOperand(i)));
+        }
+        result = hw::BitcastOp::create(builder, mux.getLoc(), mux.getType(),
+                                       result);
+        ++numAggregateMuxes;
+      }
       mux.getResult().replaceAllUsesWith(result);
-      mux.erase();
     }
+    // Erase the muxes only now: the first one is the insertion point above.
+    for (auto mux : muxes)
+      mux.erase();
     // The cache is keyed by operation; the erased muxes may have entries.
     writeCache.clear();
     ++numIfsCreated;
@@ -326,14 +371,25 @@ void MuxGroupsToIfPass::runOnBlock(Block &block,
   // converting it first moves them into its regions, where they are
   // converted in turn.
   llvm::MapVector<Value, SmallVector<comb::MuxOp>> groups;
-  // Only integer muxes of nonzero width: aggregate-typed `scf.if` results are
-  // not lowered by the array and struct lowerings that run later, and `i0`
-  // values are removed later as well.
-  for (auto &op : block)
-    if (auto mux = dyn_cast<comb::MuxOp>(op))
-      if (auto type = dyn_cast<IntegerType>(mux.getType());
-          type && type.getWidth() > 0)
+  // Integer muxes of nonzero width (`i0` values are removed later), and
+  // array and struct muxes of at most `maxAggregateBits` bits whose elements
+  // are all such integers.
+  for (auto &op : block) {
+    auto mux = dyn_cast<comb::MuxOp>(op);
+    if (!mux)
+      continue;
+    Type type = mux.getType();
+    if (auto intType = dyn_cast<IntegerType>(type)) {
+      if (intType.getWidth() > 0)
         groups[mux.getCond()].push_back(mux);
+      continue;
+    }
+    if (!isa<hw::ArrayType, hw::StructType>(type) || !isBitcastable(type))
+      continue;
+    int64_t width = hw::getBitWidth(type);
+    if (width > 0 && width <= static_cast<int64_t>(maxAggregateBits))
+      groups[mux.getCond()].push_back(mux);
+  }
   SmallVector<Value> conds;
   for (auto &[cond, muxes] : groups)
     conds.push_back(cond);

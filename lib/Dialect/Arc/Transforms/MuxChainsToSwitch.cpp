@@ -31,8 +31,11 @@
 // Then link i is exactly `G && S in keys(i)`, and the chain equals
 // `G ? switch (S) {keys(i): v(i), default: d} : d`, keeping for each constant
 // the first link that has it (priority). Masked compares (`casez`/`casex`)
-// compare another value than S and end the chain. Arm values stay SSA values
-// computed before the switch, as before.
+// compare another value than S and end the chain.
+//
+// With `sink`, the logic that only one case uses then moves into that case,
+// so it is computed only when the case is taken: operations without memory
+// effects and without regions whose every use is inside the case region.
 //
 //===----------------------------------------------------------------------===//
 
@@ -43,6 +46,9 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/ControlFlowSinkUtils.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 
@@ -66,6 +72,7 @@ struct MuxChainsToSwitchPass
   void runOnOperation() override;
   void runOnBlock(Block &block);
   void convertSetMembership(Block &block);
+  void sinkIntoSwitches();
 };
 } // namespace
 
@@ -288,6 +295,29 @@ void MuxChainsToSwitchPass::runOnOperation() {
   getOperation()->walk([&](Block *block) { blocks.push_back(block); });
   for (Block *block : blocks)
     runOnBlock(*block);
+  if (sinkIntoCases)
+    sinkIntoSwitches();
+}
+
+/// Move the operations that only one case of a switch uses into that case.
+void MuxChainsToSwitchPass::sinkIntoSwitches() {
+  SmallVector<scf::IndexSwitchOp> switches;
+  getOperation()->walk(
+      [&](scf::IndexSwitchOp switchOp) { switches.push_back(switchOp); });
+  DominanceInfo domInfo;
+  for (auto switchOp : switches) {
+    SmallVector<Region *> regions;
+    for (Region &region : switchOp->getRegions())
+      regions.push_back(&region);
+    numOpsSunk += controlFlowSink(
+        regions, domInfo,
+        [](Operation *op, Region *) {
+          return op->getNumRegions() == 0 && isMemoryEffectFree(op);
+        },
+        [](Operation *op, Region *region) {
+          op->moveBefore(&region->front(), region->front().begin());
+        });
+  }
 }
 
 void MuxChainsToSwitchPass::runOnBlock(Block &block) {

@@ -162,10 +162,11 @@ void circt::populateArcStateLoweringPipeline(
   }
   if (options.switchMinCases > 0) {
     pm.addPass(arc::createMuxChainsToSwitch(
-        {options.switchMinCases, options.switchSets}));
+        {options.switchMinCases, options.switchSets, options.switchSink}));
   }
   if (options.muxToIfMinOps > 0)
-    pm.addPass(arc::createMuxGroupsToIf({options.muxToIfMinOps}));
+    pm.addPass(arc::createMuxGroupsToIf(
+        {options.muxToIfMinOps, options.muxToIfMaxAggregateBits}));
   if (options.shouldSinkToUses)
     pm.addPass(arc::createSinkToUses());
 }

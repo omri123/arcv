@@ -116,6 +116,11 @@ struct ArcStateLoweringOptions
                      "the logic moved into it costs at least this much (0 "
                      "disables)"),
       llvm::cl::init(4)};
+  Option<unsigned> muxToIfMaxAggregateBits{
+      *this, "mux-to-if-max-aggregate-bits",
+      llvm::cl::desc("Also turn array and struct muxes of at most this many "
+                     "bits into branches (0: integer muxes only)"),
+      llvm::cl::init(64)};
   Option<bool> shouldSinkToUses{
       *this, "sink-to-uses",
       llvm::cl::desc("Move state reads next to their first use to shorten "
@@ -125,6 +130,11 @@ struct ArcStateLoweringOptions
       *this, "switch-sets",
       llvm::cl::desc(
           "Also turn `or`s of compares with constants into switches"),
+      llvm::cl::init(true)};
+  Option<bool> switchSink{
+      *this, "switch-sink",
+      llvm::cl::desc("Move the logic only one case of a switch uses into that "
+                     "case"),
       llvm::cl::init(true)};
   Option<unsigned> inlineMaxUsers{
       *this, "inline-max-users",

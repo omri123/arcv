@@ -171,6 +171,18 @@ static llvm::cl::opt<bool> switchSets(
     llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> switchSink(
+    "switch-sink",
+    llvm::cl::desc("Move the logic only one case of a switch uses into that "
+                   "case"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<unsigned> muxToIfMaxAggregateBits(
+    "mux-to-if-max-aggregate-bits",
+    llvm::cl::desc("Also turn array and struct muxes of at most this many "
+                   "bits into branches (0: integer muxes only)"),
+    llvm::cl::init(64), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldCacheStableValues(
     "cache-stable-values",
     llvm::cl::desc("Compute logic that depends only on clocked states once "
@@ -505,6 +517,8 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.shouldCacheStableValues = shouldCacheStableValues;
   loweringOpt.switchMinCases = switchMinCases;
   loweringOpt.switchSets = switchSets;
+  loweringOpt.switchSink = switchSink;
+  loweringOpt.muxToIfMaxAggregateBits = muxToIfMaxAggregateBits;
   loweringOpt.shouldSinkToUses = shouldSinkToUses;
   loweringOpt.muxToIfMinOps = muxToIfMinOps;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;

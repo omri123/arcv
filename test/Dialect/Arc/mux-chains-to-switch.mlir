@@ -1,5 +1,5 @@
-// RUN: circt-opt %s --arc-mux-chains-to-switch | FileCheck %s
-// RUN: circt-opt %s --arc-mux-chains-to-switch=sets=false | FileCheck %s --check-prefix=NOSETS
+// RUN: circt-opt %s --arc-mux-chains-to-switch=sink=false | FileCheck %s
+// RUN: circt-opt %s --arc-mux-chains-to-switch="sets=false sink=false" | FileCheck %s --check-prefix=NOSETS
 
 // CHECK-LABEL: hw.module @Chain
 hw.module @Chain(in %s: i3, in %a: i8, in %b: i8, in %c: i8, in %d: i8, in %e: i8, out o: i8, out p: i8, out q: i8) {

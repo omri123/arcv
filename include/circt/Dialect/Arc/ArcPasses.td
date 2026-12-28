@@ -567,6 +567,10 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
     With `sets`, the operands `S == K1, ..., S == Kn` (n >= `min-cases`) of an
     `i1` `or` are replaced by one switch on `S` yielding true for those
     constants and false otherwise.
+
+    With `sink`, operations without memory effects whose uses are all inside
+    one region of a switch then move into that region, so they are computed
+    only when that case is taken.
   }];
   let dependentDialects = ["mlir::arith::ArithDialect",
                            "mlir::scf::SCFDialect"];
@@ -574,13 +578,16 @@ def MuxChainsToSwitch : Pass<"arc-mux-chains-to-switch", "mlir::ModuleOp"> {
     Option<"minCases", "min-cases", "unsigned", "4",
       "Minimum number of distinct constants for a chain to be converted">,
     Option<"convertSets", "sets", "bool", "true",
-      "Also turn `or`s of compares of one value with constants into switches">
+      "Also turn `or`s of compares of one value with constants into switches">,
+    Option<"sinkIntoCases", "sink", "bool", "true",
+      "Move the logic only one case of a switch uses into that case">
   ];
   let statistics = [
     Statistic<"numChainsConverted", "chains-converted", "Chains converted">,
     Statistic<"numCasesConverted", "cases-converted", "Switch cases created">,
     Statistic<"numSetsConverted", "sets-converted",
               "Set membership tests converted">,
+    Statistic<"numOpsSunk", "ops-sunk", "Operations moved into a case">,
   ];
 }
 
@@ -598,15 +605,24 @@ def MuxGroupsToIf : Pass<"arc-mux-groups-to-if", "mlir::ModuleOp"> {
     their state separates from the new `scf.if`. A group is converted only if
     the operations moved into its regions have a cost of at least `min-ops`
     (constants are free; a call counts the operations of its arc).
+
+    Array and struct muxes of at most `max-aggregate-bits` bits are grouped
+    as well; their values cross the `scf.if` as integers of the same width
+    (`hw.bitcast`).
   }];
-  let dependentDialects = ["mlir::scf::SCFDialect"];
+  let dependentDialects = ["mlir::scf::SCFDialect", "circt::hw::HWDialect"];
   let options = [
     Option<"minOps", "min-ops", "unsigned", "4",
-      "Minimum cost of the operations moved into the branch">
+      "Minimum cost of the operations moved into the branch">,
+    Option<"maxAggregateBits", "max-aggregate-bits", "unsigned", "64",
+      "Also group array and struct muxes of at most this many bits (0: "
+      "integer muxes only)">
   ];
   let statistics = [
     Statistic<"numIfsCreated", "ifs-created", "Branches created">,
     Statistic<"numMuxesReplaced", "muxes-replaced", "Muxes replaced">,
+    Statistic<"numAggregateMuxes", "aggregate-muxes-replaced",
+              "Array and struct muxes replaced">,
     Statistic<"numOpsMoved", "ops-moved", "Operations moved into a branch">,
   ];
 }
