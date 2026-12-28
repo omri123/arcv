@@ -20,12 +20,19 @@
 // the same edge (Verilator orders a nonblocking write after the blocking
 // writes and the reads of the same time step): `mirror` gets the new `cnt`.
 //
-// This pass makes a register marked `seq.nonblocking` read the next value of a
-// register of the same clock that is not so marked (one Deseq created from a
-// blocking assignment), by cloning the combinational logic between them. It
-// leaves alone registers with an asynchronous reset and logic it cannot clone.
-// A register that is read by another blocking write, or by a process that only
-// reads (a print), keeps reading the old value.
+// This pass imitates that only where Verilator's order is certain: a register
+// marked `seq.nonblocking` whose next value is directly a register of the same
+// clock that comes from a process with only blocking assignments reads that
+// register's value after the edge. Everything else keeps reading the old
+// value:
+// - logic between the two registers (Verilator does not evaluate it again
+//   between the processes, unless it substitutes it into the reader);
+// - blocking writes in the reader's process (Verilator splits them into
+//   processes of their own, which may run before the writer);
+// - writer processes that also have nonblocking assignments, and nonblocking
+//   targets that are also written elsewhere (their order depends on ranks and
+//   fanout in Verilator's dependency graph);
+// - asynchronous resets, other clocks, registers in other modules.
 //
 // Deseq records on each register the process it comes from
 // (`llhd.deseq_process`); a register of Deseq without `seq.nonblocking` comes
@@ -41,7 +48,6 @@
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Seq/SeqOps.h"
-#include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/Support/Debug.h"
 
@@ -58,10 +64,6 @@ using namespace mlir;
 using namespace circt;
 using namespace llhd;
 
-/// The largest number of ops cloned for one reading register.
-static constexpr unsigned maxClonedOps = 256;
-/// The largest number of values visited in the fan-in of one reading register.
-static constexpr unsigned maxVisitedValues = 4096;
 
 namespace {
 struct ForwardBlockingRegistersPass
@@ -99,128 +101,43 @@ static Value getNewValue(seq::FirRegOp reg, OpBuilder &builder) {
 
 void ForwardBlockingRegistersPass::runOnOperation() {
   auto module = getOperation();
-  SmallVector<seq::FirRegOp> readers;
   DenseSet<uint64_t> nonblockingProcesses;
   for (auto reg : module.getBodyBlock()->getOps<seq::FirRegOp>())
     if (reg->hasAttr("seq.nonblocking") && getProcess(reg))
       nonblockingProcesses.insert(*getProcess(reg));
-  // Every register of a process with a nonblocking assignment reads the new
-  // values, including the ones it writes with blocking assignments.
-  bool anySource = false;
-  for (auto reg : module.getBodyBlock()->getOps<seq::FirRegOp>()) {
-    auto process = getProcess(reg);
-    if (!process)
-      continue;
-    if (nonblockingProcesses.contains(*process))
-      readers.push_back(reg);
-    else if (isForwardableBlockingRegister(reg))
-      anySource = true;
-  }
-  if (!anySource)
-    readers.clear();
 
-  for (auto reader : readers) {
-    Value clock = reader.getClk();
+  for (auto reader : module.getBodyBlock()->getOps<seq::FirRegOp>()) {
+    // Only a register written by a nonblocking assignment, which Verilator
+    // orders after the blocking-only processes of the same edge.
     auto readerProcess = getProcess(reader);
-
-    // Find the ops between same-clock blocking registers and the reader's
-    // next value (and its synchronous reset operands). `dependsOnBlocking`
-    // memoizes whether a value depends on such a register.
-    DenseMap<Value, bool> dependsOnBlocking;
-    SmallVector<seq::FirRegOp> sources;
-    bool cloneable = true;
-    unsigned numOps = 0;
-    std::function<bool(Value)> visit = [&](Value value) -> bool {
-      auto [it, inserted] = dependsOnBlocking.try_emplace(value, false);
-      if (!inserted)
-        return it->second;
-      if (dependsOnBlocking.size() > maxVisitedValues) {
-        cloneable = false;
-        return false;
-      }
-      auto *op = value.getDefiningOp();
-      if (!op || op->getBlock() != module.getBodyBlock())
-        return false;
-      if (auto reg = dyn_cast<seq::FirRegOp>(op)) {
-        // A register of the reader's own process is read in program order
-        // already: Mem2Reg forwarded the writes that precede the read.
-        // A writer process that also has nonblocking assignments is ordered
-        // like the reader (Verilator breaks the tie by other criteria): only
-        // forward from processes with blocking assignments only.
-        if (reg.getClk() == clock && isForwardableBlockingRegister(reg) &&
-            getProcess(reg) != readerProcess &&
-            !nonblockingProcesses.contains(*getProcess(reg))) {
-          sources.push_back(reg);
-          dependsOnBlocking[value] = true;
-          return true;
-        }
-        return false;
-      }
-      // Stop at anything that is not plain combinational logic.
-      if (op->getNumRegions() != 0 || !isMemoryEffectFree(op) ||
-          isa<hw::InstanceOp>(op))
-        return false;
-      bool depends = false;
-      for (auto operand : op->getOperands())
-        depends |= visit(operand);
-      if (depends && ++numOps > maxClonedOps)
-        cloneable = false;
-      dependsOnBlocking[value] = depends;
-      return depends;
-    };
-    bool anyDepends = visit(reader.getNext());
-    if (reader.getReset() && reader.getResetValue())
-      anyDepends |= visit(reader.getResetValue());
-    if (!anyDepends || !cloneable)
+    if (!reader->hasAttr("seq.nonblocking") || !readerProcess)
+      continue;
+    // Only a signal written by this register alone: a variable that is also
+    // written elsewhere has no shadow copy in Verilator and ties with the
+    // blocking writer.
+    if (llvm::any_of(reader->getUsers(),
+                     [](Operation *user) { return isa<DriveLikeOp>(user); }))
+      continue;
+    // Only a direct read of the other register: Verilator does not evaluate
+    // combinational logic between the blocking write and the nonblocking
+    // read again, unless it substitutes it into the reader, which is not
+    // predicted here.
+    auto source = reader.getNext().getDefiningOp<seq::FirRegOp>();
+    if (!source || source == reader || source.getClk() != reader.getClk() ||
+        !isForwardableBlockingRegister(source))
+      continue;
+    // A register of the reader's own process is read in program order
+    // already (Mem2Reg). A writer process that also has nonblocking
+    // assignments is ordered by its own rank in Verilator: not forwarded.
+    auto sourceProcess = getProcess(source);
+    if (sourceProcess == readerProcess ||
+        nonblockingProcesses.contains(*sourceProcess))
       continue;
 
-    LLVM_DEBUG(llvm::dbgs() << "Forwarding " << sources.size()
-                            << " blocking registers into " << reader << "\n");
-
-    // Clone the dependent logic, with each blocking register replaced by the
-    // value it holds after the edge.
+    LLVM_DEBUG(llvm::dbgs() << "Forwarding " << source << " into " << reader
+                            << "\n");
     OpBuilder builder(reader);
-    IRMapping mapping;
-    for (auto source : sources)
-      mapping.map(source.getResult(), getNewValue(source, builder));
-    std::function<Value(Value)> clone = [&](Value value) -> Value {
-      if (auto mapped = mapping.lookupOrNull(value))
-        return mapped;
-      if (!dependsOnBlocking.lookup(value))
-        return value;
-      auto *op = value.getDefiningOp();
-      for (auto operand : op->getOperands())
-        clone(operand);
-      auto *newOp = builder.clone(*op, mapping);
-      return newOp->getResult(cast<OpResult>(value).getResultNumber());
-    };
-    SmallVector<Value> oldValues{reader.getNext()};
-    reader.getNextMutable().assign(clone(reader.getNext()));
-    if (reader.getReset() && reader.getResetValue()) {
-      oldValues.push_back(reader.getResetValue());
-      reader.getResetValueMutable().assign(clone(reader.getResetValue()));
-    }
-
-    // Remove the logic that only the old next value used.
-    // An op is only erased once all its users are gone, and then it is never
-    // queued again, so the worklist never holds an erased op.
-    SmallSetVector<Operation *, 8> worklist;
-    for (auto value : oldValues)
-      if (auto *op = value.getDefiningOp())
-        worklist.insert(op);
-    while (!worklist.empty()) {
-      auto *op = worklist.pop_back_val();
-      if (!isOpTriviallyDead(op))
-        continue;
-      SmallVector<Operation *> operandOps;
-      for (auto operand : op->getOperands())
-        if (auto *defOp = operand.getDefiningOp())
-          if (defOp != op)
-            operandOps.push_back(defOp);
-      op->erase();
-      for (auto *defOp : operandOps)
-        worklist.insert(defOp);
-    }
+    reader.getNextMutable().assign(getNewValue(source, builder));
   }
 
   // The process numbers are only meaningful to this pass.

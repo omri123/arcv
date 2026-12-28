@@ -14,27 +14,37 @@ hw.module @Forward(in %clk: !seq.clock, in %c1: i8, out q: i8) {
   hw.output %q : i8
 }
 
-// The logic between the two registers is cloned, and a synchronous reset of
-// the blocking register is applied. A blocking register of the reader's
-// process also reads the new value.
-// CHECK-LABEL: @ForwardThroughLogic
-hw.module @ForwardThroughLogic(in %clk: !seq.clock, in %rst: i1, in %c1: i8, in %c0: i8, out q: i8, out t: i8, out w: i8) {
+// A synchronous reset of the source is applied.
+// CHECK-LABEL: @ForwardSyncReset
+hw.module @ForwardSyncReset(in %clk: !seq.clock, in %rst: i1, in %c1: i8, in %c0: i8, out q: i8) {
   // CHECK: [[ANEXT:%.+]] = comb.add %a, %c1
   // CHECK-NEXT: %a = seq.firreg [[ANEXT]] clock %clk reset sync %rst, %c0 : i8
-  // CHECK-NEXT: [[OLDW:%.+]] = comb.mul %a, %a
   // CHECK-NEXT: [[NEW:%.+]] = comb.mux %rst, %c0, [[ANEXT]]
-  // CHECK-NEXT: [[W:%.+]] = comb.mul [[NEW]], [[NEW]]
-  // CHECK-NEXT: %q = seq.firreg [[W]] clock %clk {seq.nonblocking}
-  // CHECK-NEXT: [[NEW2:%.+]] = comb.mux %rst, %c0, [[ANEXT]]
-  // CHECK-NEXT: %t = seq.firreg [[NEW2]] clock %clk : i8
-  // The old logic is still used by the output, and stays.
-  // CHECK-NEXT: hw.output %q, %t, [[OLDW]]
+  // CHECK-NEXT: %q = seq.firreg [[NEW]] clock %clk {seq.nonblocking}
   %next = comb.add %a, %c1 : i8
   %a = seq.firreg %next clock %clk reset sync %rst, %c0 {llhd.deseq_process = 0 : i32} : i8
+  %q = seq.firreg %a clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  hw.output %q : i8
+}
+
+// Not forwarded: logic between the registers (the reader sees the old value
+// in Verilator unless it substitutes the logic), a blocking register of the
+// reader's process, and a target that is also written elsewhere.
+// CHECK-LABEL: @NoForwardThroughLogic
+hw.module @NoForwardThroughLogic(in %clk: !seq.clock, in %c1: i8, in %v: i8, out q: i8, out t: i8) {
+  %next = comb.add %a, %c1 : i8
+  %a = seq.firreg %next clock %clk {llhd.deseq_process = 0 : i32} : i8
+  // CHECK: [[W:%.+]] = comb.mul %a, %a
+  // CHECK-NEXT: %q = seq.firreg [[W]] clock %clk {seq.nonblocking}
+  // CHECK-NEXT: %t = seq.firreg %a clock %clk : i8
+  // CHECK-NEXT: %m = seq.firreg %a clock %clk {seq.nonblocking}
   %w = comb.mul %a, %a : i8
   %q = seq.firreg %w clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
   %t = seq.firreg %a clock %clk {llhd.deseq_process = 1 : i32} : i8
-  hw.output %q, %t, %w : i8, i8, i8
+  %m = seq.firreg %a clock %clk {llhd.deseq_process = 2 : i32, seq.nonblocking} : i8
+  %sig = llhd.sig %v : <i8>
+  llhd.assign %sig, %m : i8
+  hw.output %q, %t : i8, i8
 }
 
 // Not forwarded: a register of the reader's own process (Mem2Reg already gave

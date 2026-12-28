@@ -46,13 +46,14 @@ def ForwardBlockingRegistersPass
     : Pass<"llhd-forward-blocking-registers", "hw::HWModuleOp"> {
   let summary = "Let nonblocking registers read same-edge blocking writes";
   let description = [{
-    Make a register marked `seq.nonblocking` read the value a register of the
-    same clock that was written by a blocking assignment holds after the clock
-    edge, as a Verilog simulator does when the blocking write runs before the
-    nonblocking one on the same edge, in another process. Uses the process
-    numbers Deseq records as `llhd.deseq_process` (and removes them); a Deseq
-    register without `seq.nonblocking` comes from a blocking assignment.
-    Registers with an asynchronous reset are left alone.
+    Make a register marked `seq.nonblocking` whose next value is directly a
+    register of the same clock, written by a blocking assignment in another
+    process that has only blocking assignments, read that register's value
+    after the clock edge, as Verilator orders such processes. Uses the
+    process numbers Deseq records as `llhd.deseq_process` (and removes them).
+    Logic in between, blocking temporaries of the reader, writers with
+    nonblocking assignments, multiply written targets and asynchronous resets
+    are left alone.
   }];
   let dependentDialects = ["circt::comb::CombDialect"];
 }
