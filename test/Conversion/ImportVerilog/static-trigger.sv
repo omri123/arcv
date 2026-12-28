@@ -171,3 +171,60 @@ module HierChild;
   // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
   always @(HierTrigger.u.x) $display("up");
 endmodule
+
+// A change event on a net of logic (or a variable that a continuous
+// assignment or an `always_comb` block drives with logic): Verilator inlines
+// it into the trigger if change events are its only readers, and otherwise
+// keeps it as a variable that holds zero before the nets settle. The class is
+// given if all such events of the block agree; a buffer, an inverter or a
+// constant select is always inlined. A port connection reading the net, an
+// edge event in the block, or classes that differ: no class.
+// CHECK-LABEL: moore.module @TriggerNets
+module TriggerNets;
+  logic [7:0] d;
+  wire [7:0] r = d + 1;
+  wire [7:0] s = d + 2;
+  wire [7:0] i = ~d;
+  wire [7:0] p = d + 3;
+  logic [7:0] c;
+  always_comb c = d * 2;
+  bit clk;
+  int n;
+  TriggerNetsChild u(.a(p));
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "kept"} {
+  always @(r) $display("%d", r);
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "inlined"} {
+  always @(s) n++;
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "inlined"} {
+  always @(i) $display("%d", i);
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "kept"} {
+  always @(c or d) $display("%d", c);
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(p) n++;
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
+  always @(r or s) n++;
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
+  always @(posedge clk or s) n++;
+endmodule
+
+module TriggerNetsChild(input logic [7:0] a);
+endmodule
+
+// A value that an instance output drives with logic (a single continuous
+// assignment that nothing else in the instance reads) is a net of that logic;
+// the connection of the output port does not read it.
+// CHECK-LABEL: moore.module @TriggerNetsOut
+module TriggerNetsOut;
+  logic [7:0] d, r, q;
+  TriggerNetsAdd u(.d(d), .r(r));
+  TriggerNetsAdd v(.d(d), .r(q));
+  int n;
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "kept"} {
+  always @(r) $display("%d", r);
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger, seq.trigger_nets = "inlined"} {
+  always @(q) n++;
+endmodule
+
+module TriggerNetsAdd(input logic [7:0] d, output logic [7:0] r);
+  assign r = d + 1;
+endmodule

@@ -1306,9 +1306,10 @@ struct ModuleVisitor : public BaseVisitor {
   }
 
   // Handle procedures.
-  LogicalResult convertProcedure(moore::ProcedureKind kind,
-                                 const slang::ast::Statement &body,
-                                 bool staticTrigger = false) {
+  LogicalResult
+  convertProcedure(moore::ProcedureKind kind, const slang::ast::Statement &body,
+                   bool staticTrigger = false,
+                   const slang::ast::ProceduralBlockSymbol *procNode = nullptr) {
     if (body.as_if<slang::ast::ConcurrentAssertionStatement>())
       return context.convertStatement(body);
     auto procOp = moore::ProcedureOp::create(builder, loc, kind);
@@ -1345,6 +1346,21 @@ struct ModuleVisitor : public BaseVisitor {
     // compares its events against their values before time zero.
     if (staticTrigger)
       procOp->setAttr("seq.static_trigger", builder.getUnitAttr());
+    // The previous value of its change events on nets of logic (see
+    // `Context::classifyTriggerNets`): arcilator compares against the logic of
+    // the values before time zero, or against zero for a net Verilator keeps.
+    if (staticTrigger && procNode) {
+      switch (context.classifyTriggerNets(*procNode)) {
+      case Context::TriggerNets::Inlined:
+        procOp->setAttr("seq.trigger_nets", builder.getStringAttr("inlined"));
+        break;
+      case Context::TriggerNets::Kept:
+        procOp->setAttr("seq.trigger_nets", builder.getStringAttr("kept"));
+        break;
+      case Context::TriggerNets::None:
+        break;
+      }
+    }
     return success();
   }
 
@@ -1389,8 +1405,8 @@ struct ModuleVisitor : public BaseVisitor {
     llvm::scope_exit hierScopeGuard(
         [&] { context.hierScope = prevHierScope; });
     return convertProcedure(convertProcedureKind(procNode.procedureKind),
-                            procNode.getBody(),
-                            isStaticTriggerBlock(procNode));
+                            procNode.getBody(), isStaticTriggerBlock(procNode),
+                            &procNode);
   }
 
   // Handle generate block.

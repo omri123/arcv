@@ -712,6 +712,8 @@ void ProcessLowering::buildInstance() {
   // compares its events against their values before time zero.
   if (processOp->hasAttr("seq.static_trigger"))
     instanceOp->setAttr("seq.static_trigger", builder.getUnitAttr());
+  if (auto nets = processOp->getAttr("seq.trigger_nets"))
+    instanceOp->setAttr("seq.trigger_nets", nets);
   if (timingCoroutine)
     instanceOp->setAttr("arc.timing_coroutine", builder.getUnitAttr());
   // Keep the marker of a combinational check (see LLHD's LowerProcesses):

@@ -1119,13 +1119,9 @@ struct SimpleClockChecker {
 };
 } // namespace
 
-/// Whether an event expression is a simple clock (see `SimpleClockChecker`).
-bool Context::isSimpleClock(const slang::ast::Expression &expr,
-                            slang::ast::EdgeKind edge, bool *constant) {
-  if (constant)
-    *constant = false;
-  if (!analysisManager)
-    return false;
+/// Build the instance and reader maps used by `isSimpleClock` and
+/// `classifyTriggerNets`.
+void Context::buildClockAnalysis() {
   if (!instancesByBody) {
     instancesByBody.emplace();
     compilation.getRoot().visit(slang::ast::makeVisitor(
@@ -1141,6 +1137,7 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
     DenseSet<const slang::ast::Expression *> inEvents;
     DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
     SmallPtrSet<const slang::ast::ValueSymbol *, 4> procedureEventValues;
+    unsigned inPortActual = 0;
     auto edgeBit = [](slang::ast::EdgeKind edge) -> unsigned {
       switch (edge) {
       case slang::ast::EdgeKind::None:
@@ -1193,9 +1190,28 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
         [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
           // ImportVerilog converts the canonical body of an instance, whose
           // symbols the events refer to.
-          for (auto *connection : instance.getPortConnections())
-            if (auto *actual = connection->getExpression())
+          for (auto *connection : instance.getPortConnections()) {
+            if (auto *actual = connection->getExpression()) {
+              // The value an output port drives is not read by the
+              // connection.
+              auto *port = connection->port.as_if<slang::ast::PortSymbol>();
+              if (port &&
+                  port->direction == slang::ast::ArgumentDirection::Out) {
+                auto *lhs = actual;
+                if (auto *assign =
+                        lhs->as_if<slang::ast::AssignmentExpression>())
+                  lhs = &assign->left();
+                if (auto *named =
+                        lhs->as_if<slang::ast::NamedValueExpression>())
+                  (*netReaders)[&named->symbol].outputActuals.insert(named);
+                actual->visit(visitor);
+                continue;
+              }
+              ++inPortActual;
               actual->visit(visitor);
+              --inPortActual;
+            }
+          }
           if (visitedBodies.insert(getCanonicalBody(instance)).second)
             getCanonicalBody(instance)->visit(visitor);
         },
@@ -1207,12 +1223,28 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
           visitor.visitDefault(assign);
         },
         [&](auto &visitor, const slang::ast::NamedValueExpression &named) {
-          if (!inEvents.contains(&named) &&
-              !procedureEventValues.contains(&named.symbol))
-            (*netReaders)[&named.symbol].others.insert(&named);
+          if (!inEvents.contains(&named)) {
+            auto &readers = (*netReaders)[&named.symbol];
+            if (!procedureEventValues.contains(&named.symbol))
+              readers.others.insert(&named);
+            else
+              readers.bodyRead = true;
+            if (inPortActual)
+              readers.portRead = true;
+          }
           visitor.visitDefault(named);
         }));
   }
+}
+
+/// Whether an event expression is a simple clock (see `SimpleClockChecker`).
+bool Context::isSimpleClock(const slang::ast::Expression &expr,
+                            slang::ast::EdgeKind edge, bool *constant) {
+  if (constant)
+    *constant = false;
+  if (!analysisManager)
+    return false;
+  buildClockAnalysis();
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
   // A constant of the design never has an edge, not even at time zero
@@ -1256,4 +1288,227 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
   if (edge == slang::ast::EdgeKind::PosEdge)
     return !lsb;
   return !bool(value->reductionOr());
+}
+
+/// The previous value at time zero of the change events of a static trigger
+/// block (`always @(r) S`) on nets and on variables that a continuous
+/// assignment or an `always_comb` block drives with logic. Verilator 5.054
+/// inlines such a net into the trigger, so that its previous value is the
+/// logic of the static values, if change events are its only readers (any
+/// number of them); a read anywhere else, also in the body of the block, by an
+/// edge event, a continuous assignment or another procedure, makes Verilator
+/// keep the net as a variable of its own, which holds zero before the nets
+/// settle at time zero. A net that only buffers or inverts a value or selects
+/// constant bits or a constant range of it (`wire r = ~d;`, `wire [1:0] w =
+/// a[2:1];`) is always inlined. Returns `Inlined` or `Kept` if every such event of the
+/// block is of that kind, and `None` if there is no such event, if they
+/// differ, if one is not understood, or if the block has an edge event or an
+/// `iff` condition.
+Context::TriggerNets
+Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
+  using slang::analysis::DriverFlags;
+  using slang::analysis::DriverKind;
+  if (!analysisManager)
+    return TriggerNets::None;
+  auto *timed = proc.getBody().as_if<slang::ast::TimedStatement>();
+  if (!timed)
+    return TriggerNets::None;
+  buildClockAnalysis();
+  SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
+                             {}};
+  SmallVector<const slang::ast::SignalEventControl *> events;
+  if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
+    for (auto *event : list->events) {
+      auto *signal = event ? event->as_if<slang::ast::SignalEventControl>()
+                           : nullptr;
+      if (!signal)
+        return TriggerNets::None;
+      events.push_back(signal);
+    }
+  } else if (auto *signal =
+                 timed->timing.as_if<slang::ast::SignalEventControl>()) {
+    events.push_back(signal);
+  } else {
+    return TriggerNets::None;
+  }
+  auto stripImplicit = [](const slang::ast::Expression *expr) {
+    while (auto *conv = expr->as_if<slang::ast::ConversionExpression>()) {
+      if (!conv->isImplicit() || !conv->operand().type->isIntegral() ||
+          conv->operand().type->getBitWidth() != expr->type->getBitWidth())
+        break;
+      expr = &conv->operand();
+    }
+    return expr;
+  };
+  // A buffer, an inverter, or a constant bit or range select of a value.
+  auto isAlias = [&](const slang::ast::Expression &expr) {
+    if (SimpleClockChecker::isAliasShaped(expr))
+      return true;
+    auto *range = stripImplicit(&expr)
+                      ->as_if<slang::ast::RangeSelectExpression>();
+    return range && range->left().getConstant() &&
+           range->right().getConstant() &&
+           SimpleClockChecker::isAliasShaped(range->value());
+  };
+  auto result = TriggerNets::None;
+  // An edge event in the block keeps it out: LowerState would take the same
+  // previous value for the logic of an edge event.
+  for (auto *event : events)
+    if (event->edge != slang::ast::EdgeKind::None || event->iffCondition)
+      return TriggerNets::None;
+  for (auto *event : events) {
+    auto *named = stripImplicit(&event->expr)
+                      ->as_if<slang::ast::NamedValueExpression>();
+    if (!named || !named->type->isIntegral())
+      return TriggerNets::None;
+    auto &symbol = named->symbol;
+    // The logic that drives the value, if any.
+    const slang::ast::Expression *driver = nullptr;
+    // A value that the output port of an instance drives: the logic that
+    // drives the port inside the instance, if it is a single continuous
+    // assignment of logic and nothing else in the instance reads the port.
+    auto portDrivers = analysisManager->getDrivers(symbol);
+    if (portDrivers.size() == 1 &&
+        portDrivers[0]->flags.has(DriverFlags::OutputPort)) {
+      auto *instance = portDrivers[0]
+                           ->containingSymbol
+                           ->as_if<slang::ast::InstanceSymbol>();
+      if (!instance)
+        return TriggerNets::None;
+      const slang::ast::ValueSymbol *internal = nullptr;
+      for (auto *connection : instance->getPortConnections()) {
+        auto *port = connection->port.as_if<slang::ast::PortSymbol>();
+        auto *actual = connection->getExpression();
+        if (!port || !actual ||
+            port->direction != slang::ast::ArgumentDirection::Out)
+          continue;
+        if (auto *assign = actual->as_if<slang::ast::AssignmentExpression>())
+          actual = &assign->left();
+        auto *lhs = actual->as_if<slang::ast::NamedValueExpression>();
+        if (!lhs || &lhs->symbol != &symbol)
+          continue;
+        // The port of the canonical body, which the analysis describes.
+        for (auto *other : getCanonicalBody(*instance)->getPortList())
+          if (auto *otherPort = other->as_if<slang::ast::PortSymbol>();
+              otherPort && otherPort->name == port->name &&
+              otherPort->internalSymbol)
+            internal =
+                otherPort->internalSymbol->as_if<slang::ast::ValueSymbol>();
+      }
+      if (!internal || !internal->getType().isIntegral())
+        return TriggerNets::None;
+      auto internalReaders = netReaders->find(internal);
+      if (internalReaders != netReaders->end() &&
+          (!internalReaders->second.others.empty() ||
+           internalReaders->second.bodyRead || internalReaders->second.edges))
+        return TriggerNets::None;
+      auto internalDrivers = analysisManager->getDrivers(*internal);
+      if (internalDrivers.size() != 1 ||
+          internalDrivers[0]->kind != DriverKind::Continuous ||
+          internalDrivers[0]->flags.has(
+              DriverFlags::InputPort | DriverFlags::OutputPort |
+              DriverFlags::ViaIndirectPort | DriverFlags::ClockVar |
+              DriverFlags::Initializer))
+        return TriggerNets::None;
+      auto *assign = internalDrivers[0]
+                         ->containingSymbol
+                         ->as_if<slang::ast::ContinuousAssignSymbol>();
+      if (!assign || assign->getDelay())
+        return TriggerNets::None;
+      auto *expr =
+          assign->getAssignment().as_if<slang::ast::AssignmentExpression>();
+      auto *lhs =
+          expr ? expr->left().as_if<slang::ast::NamedValueExpression>() : nullptr;
+      if (!lhs || &lhs->symbol != internal ||
+          isAlias(expr->right()))
+        return TriggerNets::None;
+      driver = &expr->right();
+    } else if (auto *net = symbol.as_if<slang::ast::NetSymbol>()) {
+      checker.visitedNets.clear();
+      driver = checker.getAliasDriver(*net);
+      if (!driver)
+        return TriggerNets::None;
+    } else if (symbol.kind == slang::ast::SymbolKind::Variable) {
+      auto drivers = analysisManager->getDrivers(symbol);
+      bool procedural = llvm::all_of(drivers, [](auto *d) {
+        return d->kind == DriverKind::Procedural ||
+               d->flags.has(DriverFlags::Initializer);
+      });
+      bool comb = false;
+      if (procedural) {
+        // Only `always_comb` blocks among the procedural writers count as
+        // logic; a variable that other procedures write is a variable.
+        for (auto *d : drivers) {
+          auto *writer =
+              d->containingSymbol->as_if<slang::ast::ProceduralBlockSymbol>();
+          if (writer && writer->procedureKind ==
+                            slang::ast::ProceduralBlockKind::AlwaysComb)
+            comb = true;
+        }
+        if (!comb)
+          continue;
+        // A single `always_comb` block assigning an expression to the whole
+        // variable.
+        if (drivers.size() != 1)
+          return TriggerNets::None;
+        auto *writer = drivers[0]
+                           ->containingSymbol
+                           ->as_if<slang::ast::ProceduralBlockSymbol>();
+        auto *stmt = writer->getBody().as_if<slang::ast::ExpressionStatement>();
+        auto *assign =
+            stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>()
+                 : nullptr;
+        auto *lhs = assign
+                        ? assign->left().as_if<slang::ast::NamedValueExpression>()
+                        : nullptr;
+        if (!lhs || &lhs->symbol != &symbol)
+          return TriggerNets::None;
+        driver = &assign->right();
+      } else {
+        if (drivers.size() != 1 || drivers[0]->kind != DriverKind::Continuous ||
+            drivers[0]->flags.has(DriverFlags::InputPort |
+                                  DriverFlags::OutputPort |
+                                  DriverFlags::ViaIndirectPort |
+                                  DriverFlags::ClockVar))
+          return TriggerNets::None;
+        auto *assign = drivers[0]
+                           ->containingSymbol
+                           ->as_if<slang::ast::ContinuousAssignSymbol>();
+        if (!assign || assign->getDelay())
+          return TriggerNets::None;
+        auto *expr =
+            assign->getAssignment().as_if<slang::ast::AssignmentExpression>();
+        auto *lhs = expr ? expr->left().as_if<slang::ast::NamedValueExpression>()
+                         : nullptr;
+        if (!lhs || &lhs->symbol != &symbol)
+          return TriggerNets::None;
+        driver = &expr->right();
+      }
+    } else {
+      return TriggerNets::None;
+    }
+    TriggerNets kind;
+    if (isAlias(*driver)) {
+      kind = TriggerNets::Inlined;
+    } else {
+      auto it = netReaders->find(&symbol);
+      // A port connection: not measured.
+      if (it != netReaders->end() && it->second.portRead)
+        return TriggerNets::None;
+      bool kept = false;
+      if (it != netReaders->end()) {
+        // The connection of the output port that drives the value does not
+        // read it.
+        for (auto *other : it->second.others)
+          if (!it->second.outputActuals.contains(other))
+            kept = true;
+        kept |= it->second.bodyRead || (it->second.edges & ~1u);
+      }
+      kind = kept ? TriggerNets::Kept : TriggerNets::Inlined;
+    }
+    if (result != TriggerNets::None && result != kind)
+      return TriggerNets::None;
+    result = kind;
+  }
+  return result;
 }

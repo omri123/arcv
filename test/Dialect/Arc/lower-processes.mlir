@@ -673,6 +673,22 @@ hw.module @StaticTrigger(in %a: i8) {
   }
 }
 
+// The class of the nets of its change events (see ImportVerilog) is kept too.
+
+// CHECK-LABEL: hw.module @StaticTriggerNets
+// CHECK: arc.coroutine.instance @StaticTriggerNets.llhd.process(%a) sensitive [true] {seq.static_trigger, seq.trigger_nets = "kept"}
+hw.module @StaticTriggerNets(in %a: i8) {
+  llhd.process attributes {seq.static_trigger, seq.trigger_nets = "kept"} {
+    cf.br ^bb1
+  ^bb1:
+    llhd.wait (%a : i8), ^bb2
+  ^bb2:
+    %f = sim.fmt.dec %a : i8
+    sim.proc.print %f
+    cf.br ^bb1
+  }
+}
+
 // A `ub.unreachable` (after a `$fatal`) halts the process with zero results.
 // CHECK-LABEL: arc.coroutine.define @Unreachable.llhd.process
 // CHECK-SAME: ({{%.+}}: i1) -> (i32, i1, i1, i64)
