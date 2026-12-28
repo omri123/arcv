@@ -349,6 +349,13 @@ struct Context {
   /// expression is a constant of the design, which never has an edge.
   bool isSimpleClock(const slang::ast::Expression &expr,
                      slang::ast::EdgeKind edge, bool *constant = nullptr);
+  /// Build `instancesByBody` and `netReaders` (see TimingControls.cpp).
+  void buildClockAnalysis();
+  /// The previous value at time zero of the change events on nets of logic
+  /// of a static trigger block (see TimingControls.cpp).
+  enum class TriggerNets { None, Inlined, Kept };
+  TriggerNets
+  classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc);
   /// The instances of each canonical instance body, built on first use by
   /// `isSimpleClock`.
   std::optional<DenseMap<const slang::ast::InstanceBodySymbol *,
@@ -361,6 +368,13 @@ struct Context {
   struct NetReaders {
     unsigned edges = 0;
     SmallPtrSet<const slang::ast::Expression *, 2> others;
+    /// Read in the body of a procedure whose event reads it too.
+    bool bodyRead = false;
+    /// Read by the connection of an instance port.
+    bool portRead = false;
+    /// The connections of instance output ports that drive it (also listed
+    /// in `others`).
+    SmallPtrSet<const slang::ast::Expression *, 1> outputActuals;
   };
   std::optional<DenseMap<const slang::ast::ValueSymbol *, NetReaders>>
       netReaders;

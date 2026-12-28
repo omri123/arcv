@@ -2188,6 +2188,35 @@ hw.module @NoStaticTrigger(in %in: i8) {
   arc.coroutine.instance @TriggerBlock(%1) sensitive [true] {seq.static_trigger} : (i8) -> ()
 }
 
+// The expression of a net as a sensitive argument, with the class ImportVerilog
+// gives the nets of the block's change events: a net Verilator keeps as a
+// variable starts at zero before time zero; one it inlines into the trigger
+// starts at the expression of the values before time zero.
+
+// CHECK-LABEL: arc.model @StaticTriggerNets
+// CHECK: [[A:%.+]] = arc.alloc_state %arg0 {name = "a"} : (!arc.storage) -> !arc.state<i8>
+// CHECK: arc.initial {
+// CHECK-DAG:   [[ZERO:%.+]] = hw.constant 0 : i8
+// CHECK-DAG:   arc.state_write {{%.+}} = [[ZERO]] : <i8>
+// CHECK-DAG:   [[INIT:%.+]] = arc.state_read [[A]] : <i8>
+// CHECK-DAG:   [[SUM:%.+]] = comb.add [[INIT]], {{%.+}} : i8
+// CHECK-DAG:   arc.state_write {{%.+}} = [[SUM]] : <i8>
+// CHECK: }
+// CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @StaticTriggerNets() {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig name "a" %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  %1 = comb.add %0, %c5 : i8
+  arc.coroutine.instance @TriggerBlock(%1) sensitive [true] {seq.static_trigger, seq.trigger_nets = "kept"} : (i8) -> ()
+  arc.coroutine.instance @TriggerBlock(%1) sensitive [true] {seq.static_trigger, seq.trigger_nets = "inlined"} : (i8) -> ()
+  %2 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %2 : i8
+}
+
 // A static trigger block that waits for a value a cycling process drives is
 // accepted: it sees the change made at time zero.
 

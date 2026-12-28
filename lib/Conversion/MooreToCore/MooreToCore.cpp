@@ -592,6 +592,8 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
     // LowerState compares its events against their values before time zero.
     if (op->hasAttr("seq.static_trigger"))
       newOp->setAttr("seq.static_trigger", rewriter.getUnitAttr());
+    if (auto nets = op->getAttr("seq.trigger_nets"))
+      newOp->setAttr("seq.trigger_nets", nets);
     // Keep the mark of a design that can finish (see ImportVerilog).
     if (op->hasAttr("llhd.design_finishes"))
       newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());

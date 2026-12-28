@@ -266,6 +266,7 @@ struct ModuleLowering {
   /// behaviour follows the values of its events before time zero. See
   /// `isStaticTrigger`.
   bool isStaticTrigger(CoroutineInstanceOp op);
+  bool isTriggerNetLogic(Value value);
   DenseMap<Operation *, bool> staticTriggers;
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
@@ -1417,10 +1418,58 @@ bool ModuleLowering::isStaticTrigger(CoroutineInstanceOp op) {
         return false;
       continue;
     }
-    if (!isa<StateOp, CoroutineInstanceOp>(defOp))
+    if (isa<StateOp, CoroutineInstanceOp>(defOp))
+      continue;
+    // The logic of a net, if ImportVerilog says how Verilator takes its
+    // previous value (see `getTriggerNetStaticValue`).
+    if (!op->hasAttr("seq.trigger_nets") || !isTriggerNetLogic(arg))
       return false;
   }
   result = true;
+  return true;
+}
+
+/// Whether a sensitive argument of a static trigger block is the logic of a
+/// net: integer combinational logic of probes of signals, states, coroutine
+/// results and constants, possibly inside arcs, and nothing else (no module
+/// input).
+bool ModuleLowering::isTriggerNetLogic(Value value) {
+  if (!isa<IntegerType>(value.getType()))
+    return false;
+  SmallVector<Value> worklist{value};
+  DenseSet<Value> seen;
+  while (!worklist.empty()) {
+    auto next = worklist.pop_back_val();
+    if (!seen.insert(next).second)
+      continue;
+    if (seen.size() > 512)
+      return false;
+    auto *defOp = next.getDefiningOp();
+    if (!defOp)
+      return false;
+    // A coroutine result stands for a variable without initializer, whose
+    // value before time zero is zero (see `isStaticTrigger`).
+    if (defOp->hasTrait<OpTrait::ConstantLike>() ||
+        isa<StateOp, CoroutineInstanceOp>(defOp))
+      continue;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(defOp)) {
+      if (!probeOp.getSignal().getDefiningOp<llhd::SignalOp>())
+        return false;
+      continue;
+    }
+    if (isa<comb::CombDialect>(defOp->getDialect()) ||
+        isa<hw::ArrayGetOp, hw::StructExtractOp, CallOp>(defOp)) {
+      if (auto callOp = dyn_cast<CallOp>(defOp)) {
+        auto defineOp =
+            symbolTable.lookup<DefineOp>(callOp.getArcAttr().getAttr());
+        if (!defineOp)
+          return false;
+      }
+      worklist.append(defOp->operand_begin(), defOp->operand_end());
+      continue;
+    }
+    return false;
+  }
   return true;
 }
 
@@ -2438,11 +2487,34 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   // the values of its sensitive arguments before time zero.
   bool staticTrigger = module.isStaticTrigger(op);
   SmallVector<Value> staticInputs;
-  if (staticTrigger)
+  if (staticTrigger) {
+    // The logic of a net that Verilator keeps as a variable of its own holds
+    // zero before the nets settle; one that it inlines into the trigger is
+    // the logic of the values before time zero (see ImportVerilog's
+    // `classifyTriggerNets`).
+    auto nets = op->getAttrOfType<StringAttr>("seq.trigger_nets");
+    bool kept = nets && nets.getValue() == "kept";
     for (auto [input, sensitive] :
-         llvm::zip(op.getArgs(), op.getSensitivityMask()))
-      staticInputs.push_back(sensitive ? lowerValue(input, Phase::Initial)
-                                       : Value{});
+         llvm::zip(op.getArgs(), op.getSensitivityMask())) {
+      if (!sensitive) {
+        staticInputs.push_back({});
+        continue;
+      }
+      auto *defOp = input.getDefiningOp();
+      if (kept && defOp &&
+          !isa<llhd::ProbeOp, StateOp, CoroutineInstanceOp>(defOp)) {
+        // Nothing to lower before the instance itself is lowered.
+        staticInputs.push_back(
+            initial ? input
+                    : hw::ConstantOp::create(
+                          module.initialBuilder, input.getLoc(),
+                          APInt::getZero(
+                              cast<IntegerType>(input.getType()).getWidth())));
+        continue;
+      }
+      staticInputs.push_back(lowerValue(input, Phase::Initial));
+    }
+  }
   if (initial)
     return success();
   if (llvm::is_contained(inputs, Value{}))

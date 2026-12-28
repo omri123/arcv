@@ -1138,6 +1138,13 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // The class of the nets of a static trigger block's events is kept.
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.static_trigger, seq.trigger_nets = "kept"} {
+  moore.procedure always attributes {seq.static_trigger, seq.trigger_nets = "kept"} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // The marker of a static trigger block is kept.
   // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.static_trigger} {
   moore.procedure always attributes {seq.static_trigger} {
