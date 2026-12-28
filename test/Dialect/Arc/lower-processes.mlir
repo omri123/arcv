@@ -780,3 +780,36 @@ hw.module @OutsideProbeOtherBlock(in %clk: i1, out x: i8) {
   }
   hw.output %0 : i8
 }
+
+// A hoisted probe whose value leaves its block only through the destination
+// operands of a wait (the value before the wait, kept for edge detection) is
+// carried across the wait as coroutine state: the resume block compares that
+// old value with the argument re-bound at the re-entry.
+
+// CHECK-LABEL: arc.coroutine.define @OutsideProbeWaitOperand.llhd.process
+// CHECK-SAME: ({{%.+}}: i1, {{%.+}}: i8) -> (i1, i2, i64)
+// CHECK-NOT: llhd.prb
+// CHECK: ^bb1({{%.+}}: i1, [[CUR:%.+]]: i8):
+// CHECK: arc.coroutine.yield ({{.*}}), ^[[RESUME:.+]]([[CUR]] : i8)
+// CHECK: ^[[RESUME]]({{%.+}}: i1, [[NEW:%.+]]: i8, [[OLD:%.+]]: i8):
+// CHECK: comb.icmp ne [[OLD]], [[NEW]] : i8
+
+// CHECK-LABEL: hw.module @OutsideProbeWaitOperand
+hw.module @OutsideProbeWaitOperand(in %clk: i1, out x: i1) {
+  %c0_i8 = hw.constant 0 : i8
+  %false = hw.constant false
+  %sig = llhd.sig %c0_i8 : <i8>
+  // CHECK: [[PRB:%.+]] = llhd.prb %sig : i8
+  // CHECK: arc.coroutine.instance @OutsideProbeWaitOperand.llhd.process(%clk, [[PRB]])
+  %0 = llhd.process -> i1 {
+    cf.br ^bb1(%false : i1)
+  ^bb1(%changed: i1):
+    %1 = llhd.prb %sig : i8
+    llhd.wait yield (%changed : i1), (%clk : i1), ^bb2(%1 : i8)
+  ^bb2(%old: i8):
+    %2 = llhd.prb %sig : i8
+    %3 = comb.icmp ne %old, %2 : i8
+    cf.br ^bb1(%3 : i1)
+  }
+  hw.output %0 : i1
+}
