@@ -32,6 +32,8 @@ Environment:
   ARCV_KEEP            keep intermediate files (.mlir, .ll) in the Mdir (default 1).
 """
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -168,6 +170,7 @@ Implemented:
   --timescale <u>/<p>   --trace | --trace-vcd   --threads 1   --timing
   -CFLAGS <f>  -LDFLAGS <f>  -MAKEFLAGS <f>  -j [<n>] | --build-jobs <n>
   --make gmake   -O0..-O3   --getenv <var>   --get-supported <feature>
+  --runtime-debug   --prof-c   --compiler-include <h>   --generate-key
   --version  -V  --help  --help-compat
 
 Accepted and ignored (no effect, and no difference in the simulation):
@@ -182,7 +185,7 @@ Accepted with a warning (Verilator's behaviour is not provided):
   --coverage  --coverage-line|toggle|user|expr|underscore|branch|fsm|per-instance
   --coverage-max-width <n>  --coverage-max-bins <n>
   --debug  --debugi[-<src>] <n>  --dumpi-<x> <n>  --debug-emitv  (no Verilator dumps)
-  --runtime-debug  --prof-c  --prof-cfuncs  --bbox-sys  --hierarchical
+  --prof-cfuncs (only -pg)  --bbox-sys  --hierarchical
   +verilog1995ext+<e>  +verilog2001ext+<e>  +1364-<year>ext+<e>
   --language <other>  --threads <n> with n > 1
 
@@ -228,6 +231,8 @@ class Options:
         self.assertions = True  # --assert (default) / --no-assert
         self.relative_includes = False
         self.searchdirs = []  # -I, +incdir+ and -y directories in command-line order
+        self.compiler_includes = []  # --compiler-include headers (absolute paths)
+        self.profc = False  # --prof-c / --prof-cfuncs: build with the profiler (-pg)
 
 
 VERILOG_EXT = (".v", ".sv", ".vh", ".svh", ".vp", ".svp", ".vlt", ".verilog")
@@ -434,10 +439,25 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.no_effect.append(
                     f"{a}: Verilator's debugging output and dumps are not produced")
             elif name == "runtime-debug":
-                opts.no_effect.append(
-                    f"{a}: the model is not built with Verilator's runtime debug checks (VL_DEBUG)")
+                # As Verilator: debug symbols, sanitizers, the C++ library's
+                # debug mode and the runtime's debug checks for the C++ that
+                # is compiled here.  The design itself is compiled by
+                # arcilator and is not instrumented.
+                opts.cflags += ["-ggdb", "-fsanitize=address,undefined", "-D_GLIBCXX_DEBUG",
+                                "-DVL_DEBUG=1"]
+                opts.ldflags += ["-ggdb", "-fsanitize=address,undefined"]
             elif name in ("prof-c", "prof-cfuncs"):
-                opts.no_effect.append(f"{a}: the model is not built for gprof profiling")
+                # The C++ is compiled and linked with the profiler (-pg, through
+                # verilated.mk's VM_PROFC); the design compiled by arcilator has
+                # no profiling hooks, so gprof attributes its time to its callers.
+                opts.profc = True
+                if name == "prof-cfuncs":
+                    opts.no_effect.append(
+                        f"{a}: the design's functions are not split for profiling; only -pg is used")
+            elif name == "compiler-include":
+                opts.compiler_includes.append(os.path.abspath(rel(value(a))))
+            elif name == "generate-key":
+                opts.queries.append(("generate-key", None))
             elif name == "bbox-sys":
                 opts.no_effect.append(
                     f"{a}: unknown system tasks and functions are not black-boxed; the front end "
@@ -1325,7 +1345,7 @@ int main(int argc, char** argv) {{
 """
 
 
-def gen_classes_mk(p, top, trace):
+def gen_classes_mk(p, top, trace, profc=False):
     t = 1 if trace else 0
     runtime = "verilated verilated_threads" + (" verilated_vcd_c" if trace else "")
     return f"""# {NOTE.format(top=top)}
@@ -1335,7 +1355,7 @@ def gen_classes_mk(p, top, trace):
 
 # Runtime features this model uses (tracing: {t}).
 VM_SC = 0
-VM_PROFC = 0
+VM_PROFC = {1 if profc else 0}
 VM_TIMING = 0
 VM_COVERAGE = 0
 VM_VPI = 0
@@ -1406,11 +1426,14 @@ $(VM_PREFIX)__ALL.a: {" ".join(arc_objs)}
         for src in opts.cppfiles:
             obj = os.path.splitext(os.path.basename(src))[0] + ".o"
             objs.append(obj)
-            rules.append(f"{obj}: {src}\n\t$(arcv_compile)\n")
+            # With --compiler-include the application sources use the
+            # precompiled header too, as with Verilator (V3EmitMk).
+            pch_dep = " $(VK_PCH_H).fast.gch" if opts.compiler_includes else ""
+            rules.append(f"{obj}: {src}{pch_dep}\n\t$(arcv_compile)\n")
         libs = " ".join(from_mdir(l) for l in opts.libs)
         text += f"""
 # Application sources and libraries named on the command line (--exe).
-arcv_compile = $(OBJCACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(OPT_FAST) -c $< -o $@
+arcv_compile = $(OBJCACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(OPT_FAST) {"$(VK_PCH_I_FAST) " if opts.compiler_includes else ""}-c $< -o $@
 arcv_app_objs = {" ".join(objs)}
 arcv_app_libs = {libs}
 VPATH += {" ".join(search)}
@@ -1608,6 +1631,10 @@ def answer_queries(opts):
             # COROUTINES gates --timing; timing constructs are passed to the
             # back end, which accepts some of them.
             print("1" if arg == "COROUTINES" else "")
+        elif kind == "generate-key":
+            # As Verilator: "VL-KEY-" and the base64 of a SHA-512 of 64 random bytes.
+            digest = hashlib.sha512(os.urandom(64)).digest()
+            print("VL-KEY-" + base64.b64encode(digest).decode())
     return bool(opts.queries)
 
 
@@ -2159,7 +2186,11 @@ def main(argv):
         write(f"{prefix}.h", gen_header(prefix, top, ports, opts.trace))
         write(f"{prefix}___024root.h", gen_root_header(prefix, top))
         # verilated.mk precompiles this header for the model's sources.
-        write(f"{prefix}__pch.h", f'// {NOTE.format(top=top)}\n#include "{prefix}.h"\n')
+        pch = f'// {NOTE.format(top=top)}\n#include "{prefix}.h"\n'
+        if opts.compiler_includes:
+            pch += "\n// Additional include files added using '--compiler-include'\n"
+            pch += "".join(f'#include "{h}"\n' for h in opts.compiler_includes)
+        write(f"{prefix}__pch.h", pch)
         stop_site = stop_sites[0] if len(stop_sites) == 1 else None
         write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec,
                                           stop_site, self_stop))
@@ -2170,7 +2201,7 @@ def main(argv):
         target = f"{prefix}__ALL.a"
         if opts.exe:
             target = opts.exe_name or prefix
-        write(f"{prefix}_classes.mk", gen_classes_mk(prefix, top, opts.trace))
+        write(f"{prefix}_classes.mk", gen_classes_mk(prefix, top, opts.trace, opts.profc))
         write(f"{prefix}.mk", gen_mk(prefix, top, opts, tools, target,
                                      [f"{prefix}__arc.o", f"{prefix}__arcvio.o"]))
 

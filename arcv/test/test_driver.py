@@ -149,9 +149,12 @@ class CommandLine(unittest.TestCase):
                   "--runtime-debug", "--prof-c", "--bbox-sys", "+verilog2001ext+v", "t.v")
         self.assertEqual(o.unsupported, [])
         self.assertEqual(o.vfiles, ["t.v"])
-        self.assertEqual(len(o.no_effect), 13)
+        # --runtime-debug and --prof-c are implemented (build flags), not warnings.
+        self.assertEqual(len(o.no_effect), 11)
         self.assertIn("coverage is not collected", o.no_effect[3])
         self.assertIn("debugging output", o.no_effect[4])
+        self.assertTrue(o.profc)
+        self.assertIn("-DVL_DEBUG=1", o.cflags)
 
     def test_hierarchical_warns(self):
         o = parse("--hierarchical", "t.v")
@@ -578,6 +581,11 @@ ALL_CASES = [
     Case("counter", "counter", "counter"),
     Case("counter_final", "counter", "counter", lines=slice(-2, None)),
     Case("counter_trace", "counter", "counter", flags=["--trace"], lines=slice(-2, None), vcd=True),
+    # Build options that do not change the simulation.
+    Case("counter_profc", "counter", "counter", flags=["--prof-c"]),
+    Case("counter_runtime_debug", "counter", "counter", flags=["--runtime-debug"]),
+    Case("counter_compiler_include", "counter", "counter",
+         flags=["--compiler-include", os.path.join(CASES, "compiler_include.h")]),
     # Ports of 1 to 200 bits, signed, offset and big-endian ranges.
     Case("widths", "widths", "w"),
     # Two clocks, divided clock, clock as data, latch, resets, initial values.
@@ -767,6 +775,30 @@ class Flow(unittest.TestCase):
             out = r.stdout.replace(CASES + os.sep, "").splitlines()
             out = [re.sub(r"; walltime.*", "; walltime", line) for line in out]
             self.assertEqual(out[:len(expect[design])], expect[design])
+
+    def test_build_options_in_makefiles(self):
+        """--prof-c, --runtime-debug and --compiler-include reach the build as with Verilator."""
+        mdir = os.path.join(self.dir, "m")
+        hdr = os.path.join(CASES, "compiler_include.h")
+        p = run_arcv("--cc", "--exe", "--prof-c", "--runtime-debug", "--compiler-include", hdr,
+                     "--top-module", "counter", "--Mdir", mdir, os.path.join(CASES, "counter.sv"),
+                     os.path.join(CASES, "counter.cpp"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("%Warning", p.stderr)
+        with open(os.path.join(mdir, "Vcounter_classes.mk")) as f:
+            self.assertIn("VM_PROFC = 1", f.read())
+        with open(os.path.join(mdir, "Vcounter.mk")) as f:
+            mk = f.read()
+        self.assertIn("-DVL_DEBUG=1", mk)
+        self.assertIn("-fsanitize=address,undefined", mk)
+        self.assertIn("$(VK_PCH_I_FAST)", mk)
+        with open(os.path.join(mdir, "Vcounter__pch.h")) as f:
+            self.assertIn(f'#include "{hdr}"', f.read())
+
+    def test_generate_key(self):
+        p = run_arcv("--generate-key")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertRegex(p.stdout, r"^VL-KEY-[A-Za-z0-9+/]{86}==\n$")
 
     def test_delays_need_timing(self):
         """Delays without --timing are an error, not a silently different simulation."""

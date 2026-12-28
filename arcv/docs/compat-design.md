@@ -152,10 +152,17 @@ hand-written loop. Every option falls in one of four classes:
 
 | Class | Options | Behaviour |
 |---|---|---|
-| Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V --assert --no-assert --relative-includes` | as Verilator (include order: see "Include files" below) |
+| Implemented | `--cc --exe --build --binary --main --lint-only -E --top-module/--top --prefix --Mdir -o -I +incdir+ -y +libext+ -v -D +define+ -U -G -pvalue+ -f -F --timescale --timing --trace/--trace-vcd --threads 1 -CFLAGS -LDFLAGS -MAKEFLAGS -j/--build-jobs --make gmake -O0..-O3 --getenv --get-supported --version -V --assert --no-assert --relative-includes --runtime-debug --prof-c --compiler-include --generate-key` | as Verilator (include order: see "Include files" below) |
 | Accepted, no effect and no difference | warning control (`-Wall`, `-Wno-<x>`, `-Wwarn-<x>`, `-Werror-<x>`), Verilator's optimizer switches (`-fno-<name>`/`-f<name>` for the names in Verilator's manual, `-O<letter>`), `--x-assign 0|fast`, `--x-initial 0|fast`, `--language 1800-2023`, `-sv`, `+systemverilogext+`/`+1800-<year>ext+`, `--quiet-build`, and options that tune Verilator internals, its statistics or the shape of trace files (`--debug-check`, `--stats`, `--output-split*`, `--unroll-count`, `--trace-depth`, `--trace-structs`, …; complete list: `arcv --help-compat`) | silently accepted: the simulation is the same with or without them |
-| Accepted with a warning | `--x-initial-edge`, `--coverage` and `--coverage-*` (no coverage points, `VM_COVERAGE=0`, no `coverage.dat`), Verilator's debugging and dump options (`--debug`, `--debugi*`, `--dumpi-*`, `--dump-tree`, …), `--runtime-debug`, `--prof-c`, `--prof-cfuncs`, `--bbox-sys`, `--hierarchical` (built as one model), `+verilog1995ext+`/`+verilog2001ext+`/`+1364-<year>ext+`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
+| Accepted with a warning | `--x-initial-edge`, `--coverage` and `--coverage-*` (no coverage points, `VM_COVERAGE=0`, no `coverage.dat`), Verilator's debugging and dump options (`--debug`, `--debugi*`, `--dumpi-*`, `--dump-tree`, …), `--prof-cfuncs` (only `-pg`), `--bbox-sys`, `--hierarchical` (built as one model), `+verilog1995ext+`/`+verilog2001ext+`/`+1364-<year>ext+`, `--x-assign 1|unique`, `--x-initial unique`, `--language`/`--default-language` other than 1800-2023, `--threads N` with N > 1 | `%Warning: arcv: <option>: …` on standard error: Verilator's behaviour for the option is not provided and the simulation can differ from Verilator's |
 | Everything else | | `%Error: arcv: unsupported option '<opt>'`, one line per option, exit status 1 |
+
+Build options act on the C++ that the driver compiles, as Verilator's do: `--runtime-debug`
+adds Verilator's flags (`-ggdb`, `-fsanitize=address,undefined`, `-D_GLIBCXX_DEBUG`,
+`-DVL_DEBUG=1`), `--prof-c` sets `VM_PROFC` (`-pg` through `verilated.mk`), `--compiler-include`
+adds the header to the model's precompiled header, which the `--exe` sources then use too.
+The design itself is compiled by arcilator and is not instrumented by any of them.
+`--generate-key` prints a key as Verilator does and exits.
 
 The optimizer switches are checked against the list of names in Verilator's manual, not
 by pattern: `--fzzz` or a mistyped option is rejected.
