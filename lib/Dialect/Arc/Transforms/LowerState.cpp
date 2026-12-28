@@ -1432,12 +1432,13 @@ bool ModuleLowering::isStaticTrigger(CoroutineInstanceOp op) {
 /// Whether a sensitive argument of a static trigger block is the logic of a
 /// net: integer combinational logic of probes of signals, states, coroutine
 /// results and constants, possibly inside arcs, and nothing else (no module
-/// input).
+/// input), with at least one signal, state or coroutine result.
 bool ModuleLowering::isTriggerNetLogic(Value value) {
   if (!isa<IntegerType>(value.getType()))
     return false;
   SmallVector<Value> worklist{value};
   DenseSet<Value> seen;
+  bool variable = false;
   while (!worklist.empty()) {
     auto next = worklist.pop_back_val();
     if (!seen.insert(next).second)
@@ -1447,14 +1448,18 @@ bool ModuleLowering::isTriggerNetLogic(Value value) {
     auto *defOp = next.getDefiningOp();
     if (!defOp)
       return false;
+    if (defOp->hasTrait<OpTrait::ConstantLike>())
+      continue;
     // A coroutine result stands for a variable without initializer, whose
     // value before time zero is zero (see `isStaticTrigger`).
-    if (defOp->hasTrait<OpTrait::ConstantLike>() ||
-        isa<StateOp, CoroutineInstanceOp>(defOp))
+    if (isa<StateOp, CoroutineInstanceOp>(defOp)) {
+      variable = true;
       continue;
+    }
     if (auto probeOp = dyn_cast<llhd::ProbeOp>(defOp)) {
       if (!probeOp.getSignal().getDefiningOp<llhd::SignalOp>())
         return false;
+      variable = true;
       continue;
     }
     if (isa<comb::CombDialect>(defOp->getDialect()) ||
@@ -1470,7 +1475,10 @@ bool ModuleLowering::isTriggerNetLogic(Value value) {
     }
     return false;
   }
-  return true;
+  // Logic of constants only (a port tied to a constant, a constant output of
+  // a child, a supply net): Verilator folds the net and never triggers the
+  // block, whatever its readers.
+  return variable;
 }
 
 /// If the signal probed by `op` is only assigned results of one coroutine

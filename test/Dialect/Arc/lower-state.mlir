@@ -2217,6 +2217,21 @@ hw.module @StaticTriggerNets() {
   llhd.assign %a, %2 : i8
 }
 
+// Logic of constants only (a port tied to a constant after flattening):
+// Verilator folds the net and never triggers the block, so the instance keeps
+// the default lowering.
+
+// CHECK-LABEL: arc.model @StaticTriggerConstantNet
+// CHECK-NOT: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: arc.coroutine.call @TriggerBlock
+hw.module @StaticTriggerConstantNet() {
+  %c3 = hw.constant 3 : i8
+  %c1 = hw.constant 1 : i8
+  %0 = comb.add %c3, %c1 : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.static_trigger, seq.trigger_nets = "kept"} : (i8) -> ()
+}
+
 // A static trigger block that waits for a value a cycling process drives is
 // accepted: it sees the change made at time zero.
 
