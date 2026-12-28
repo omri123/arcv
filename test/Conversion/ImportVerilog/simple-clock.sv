@@ -66,7 +66,7 @@ module SimpleClock;
   always @(posedge dl) a <= 9;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge comb) a <= 10;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
   always @(posedge ua[0]) a <= 11;
   // CHECK: moore.procedure always attributes {seq.constant_event, seq.static_trigger} {
   always @(posedge q) a <= 12;
@@ -196,17 +196,17 @@ module ElementClocks;
   int c1, c2, c3, c4, c5, c6, c7;
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge m0) c1 <= 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
   always @(posedge mem[0]) c2 <= 1;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge sa) c3 <= 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
   always @(posedge s.a) c4 <= 1;
   // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
   always @(posedge pa) c5 <= 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
   always @(posedge p.a) c6 <= 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
   always @(posedge m[1][0]) c7 <= 1;
 endmodule
 
