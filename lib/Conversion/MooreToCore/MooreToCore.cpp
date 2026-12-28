@@ -2070,6 +2070,32 @@ struct BinaryOpConversion : public OpConversionPattern<SourceOp> {
   }
 };
 
+/// Division and remainder: a zero divisor gives 0. In IEEE 1800 the result is
+/// X, which the two-valued lowering represents as 0, as Verilator does; the
+/// `comb` operations leave a zero divisor without a defined result.
+template <typename SourceOp, typename TargetOp>
+struct DivModOpConversion : public OpConversionPattern<SourceOp> {
+  using OpConversionPattern<SourceOp>::OpConversionPattern;
+  using OpAdaptor = typename SourceOp::Adaptor;
+
+  LogicalResult
+  matchAndRewrite(SourceOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto type = dyn_cast<IntegerType>(adaptor.getRhs().getType());
+    if (!type)
+      return failure();
+    Value zero =
+        hw::ConstantOp::create(rewriter, loc, APInt(type.getWidth(), 0));
+    Value isZero = comb::ICmpOp::create(rewriter, loc, comb::ICmpPredicate::eq,
+                                        adaptor.getRhs(), zero, false);
+    Value result = TargetOp::create(rewriter, loc, adaptor.getLhs(),
+                                    adaptor.getRhs(), false);
+    rewriter.replaceOpWithNewOp<comb::MuxOp>(op, isZero, zero, result, false);
+    return success();
+  }
+};
+
 template <typename SourceOp, typename TargetOp>
 struct BinaryRealOpConversion : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
@@ -4642,10 +4668,10 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     BinaryOpConversion<AddOp, comb::AddOp>,
     BinaryOpConversion<SubOp, comb::SubOp>,
     BinaryOpConversion<MulOp, comb::MulOp>,
-    BinaryOpConversion<DivUOp, comb::DivUOp>,
-    BinaryOpConversion<DivSOp, comb::DivSOp>,
-    BinaryOpConversion<ModUOp, comb::ModUOp>,
-    BinaryOpConversion<ModSOp, comb::ModSOp>,
+    DivModOpConversion<DivUOp, comb::DivUOp>,
+    DivModOpConversion<DivSOp, comb::DivSOp>,
+    DivModOpConversion<ModUOp, comb::ModUOp>,
+    DivModOpConversion<ModSOp, comb::ModSOp>,
     BinaryOpConversion<AndOp, comb::AndOp>,
     BinaryOpConversion<OrOp, comb::OrOp>,
     BinaryOpConversion<XorOp, comb::XorOp>,

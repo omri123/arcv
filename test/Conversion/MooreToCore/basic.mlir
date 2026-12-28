@@ -307,10 +307,22 @@ func.func @Expressions(%arg0: !moore.i1, %arg1: !moore.l1, %arg2: !moore.i6, %ar
   // CHECK-NEXT: comb.add %arg1, %arg1 : i1
   // CHECK-NEXT: comb.sub %arg1, %arg1 : i1
   // CHECK-NEXT: comb.mul %arg1, %arg1 : i1
-  // CHECK-NEXT: comb.divu %arg0, %arg0 : i1
-  // CHECK-NEXT: comb.divs %arg4, %arg4 : i1
-  // CHECK-NEXT: comb.modu %arg0, %arg0 : i1
-  // CHECK-NEXT: comb.mods %arg4, %arg4 : i1
+  // CHECK-NEXT: [[ZDIVU:%.+]] = hw.constant false
+  // CHECK-NEXT: [[CDIVU:%.+]] = comb.icmp eq %arg0, [[ZDIVU]] : i1
+  // CHECK-NEXT: [[RDIVU:%.+]] = comb.divu %arg0, %arg0 : i1
+  // CHECK-NEXT: comb.mux [[CDIVU]], [[ZDIVU]], [[RDIVU]] : i1
+  // CHECK-NEXT: [[ZDIVS:%.+]] = hw.constant false
+  // CHECK-NEXT: [[CDIVS:%.+]] = comb.icmp eq %arg4, [[ZDIVS]] : i1
+  // CHECK-NEXT: [[RDIVS:%.+]] = comb.divs %arg4, %arg4 : i1
+  // CHECK-NEXT: comb.mux [[CDIVS]], [[ZDIVS]], [[RDIVS]] : i1
+  // CHECK-NEXT: [[ZMODU:%.+]] = hw.constant false
+  // CHECK-NEXT: [[CMODU:%.+]] = comb.icmp eq %arg0, [[ZMODU]] : i1
+  // CHECK-NEXT: [[RMODU:%.+]] = comb.modu %arg0, %arg0 : i1
+  // CHECK-NEXT: comb.mux [[CMODU]], [[ZMODU]], [[RMODU]] : i1
+  // CHECK-NEXT: [[ZMODS:%.+]] = hw.constant false
+  // CHECK-NEXT: [[CMODS:%.+]] = comb.icmp eq %arg4, [[ZMODS]] : i1
+  // CHECK-NEXT: [[RMODS:%.+]] = comb.mods %arg4, %arg4 : i1
+  // CHECK-NEXT: comb.mux [[CMODS]], [[ZMODS]], [[RMODS]] : i1
   // CHECK-NEXT: comb.and %arg0, %arg0 : i1
   // CHECK-NEXT: comb.or %arg0, %arg0 : i1
   // CHECK-NEXT: comb.xor %arg0, %arg0 : i1
