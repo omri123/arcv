@@ -2682,6 +2682,11 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     for (auto &alias : hierPath.valueSyms)
       if ((hierValue = valueSymbols.lookup(alias.first)))
         break;
+    // A member of an interface instance expanded in this module body.
+    if (!hierValue)
+      for (auto &alias : hierPath.valueSyms)
+        if ((hierValue = lookupExpandedInterfaceMember(*alias.first)))
+          break;
     // Otherwise the value comes from an inner instance's hierarchical port:
     // strip the leading instance name and use the instance-keyed map.
     if (!hierValue) {
@@ -2693,6 +2698,12 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
             if (llvm::StringRef(inst->name.data(), inst->name.size()) ==
                 name.take_front(dot)) {
               hierValue = hierValueSymbols.lookup({inst, innerName});
+              // A member of an interface instance expanded here, by name:
+              // the path may have been seen in another instance of this
+              // module.
+              if (!hierValue)
+                if (auto *iface = interfaceInstances.lookup(inst))
+                  hierValue = iface->expandedMembersByName.lookup(innerName);
               break;
             }
       } else if (auto *sym =

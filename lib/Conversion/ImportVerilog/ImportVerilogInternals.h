@@ -704,6 +704,9 @@ struct Context {
                             InterfaceLowering *>;
   using InterfaceInstanceScope = InterfaceInstances::ScopeTy;
   InterfaceInstances interfaceInstances;
+  /// The value of a member of an interface instance expanded in the module
+  /// being converted, or null.
+  Value lookupExpandedInterfaceMember(const slang::ast::ValueSymbol &member);
   /// Owning storage for InterfaceLowering objects
   /// because ScopedHashTable stores values by copy.
   SmallVector<std::unique_ptr<InterfaceLowering>> interfaceInstanceStorage;

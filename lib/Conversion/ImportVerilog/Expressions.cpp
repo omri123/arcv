@@ -212,6 +212,29 @@ static Value lookupExpandedInterfaceMember(
   return {};
 }
 
+Value Context::lookupExpandedInterfaceMember(
+    const slang::ast::ValueSymbol &member) {
+  auto *scope = member.getParentScope();
+  auto *body =
+      scope ? scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>()
+            : nullptr;
+  if (!body || !body->parentInstance ||
+      body->getDefinition().definitionKind !=
+          slang::ast::DefinitionKind::Interface)
+    return {};
+  auto *lowering = interfaceInstances.lookup(body->parentInstance);
+  if (!lowering)
+    return {};
+  if (auto it = lowering->expandedMembers.find(&member);
+      it != lowering->expandedMembers.end())
+    return it->second;
+  if (auto it = lowering->expandedMembersByName.find(
+          builder.getStringAttr(member.name));
+      it != lowering->expandedMembersByName.end())
+    return it->second;
+  return {};
+}
+
 static Value visitClassProperty(Context &context,
                                 const slang::ast::ClassPropertySymbol &expr) {
   auto loc = context.convertLocation(expr.location);
@@ -2990,6 +3013,9 @@ struct RvalueExprVisitor : public ExprVisitor {
     // argument will be found for variables captured from an outer scope).
     for (auto *sym : lowering->capturedSymbols) {
       Value val = context.valueSymbols.lookup(sym);
+      // A member of an interface instance expanded in this module.
+      if (!val)
+        val = context.lookupExpandedInterfaceMember(*sym);
       if (!val) {
         mlir::emitError(loc) << "failed to resolve captured variable `"
                              << sym->name << "` at call site";
