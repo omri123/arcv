@@ -479,3 +479,62 @@ module DefaultTiedChild2(input logic c = 1'b1);
   // CHECK: moore.procedure always attributes {seq.constant_event, {{.*}}seq.static_trigger} {
   always @(negedge c) n <= n + 1;
 endmodule
+
+// An `initial` procedure without timing controls that assigns a variable an
+// event reads (directly, through a net, or through an input port), which
+// nothing else writes, is marked `llhd.time_zero_writes`: the pipeline would
+// otherwise fold the variable into the assigned constant, and the event would
+// miss the change at time zero. Not marked: a variable another procedure also
+// writes, one no event reads, an `initial` with a timing control.
+// CHECK-LABEL: moore.module @TimeZeroWrites
+module TimeZeroWrites;
+  bit a, b, c, d, e, f;
+  wire w = b;
+  TimeZeroChild u(.c(c));
+  int n;
+  // CHECK: moore.procedure initial attributes {llhd.time_zero_writes} {
+  initial a = 1;
+  // CHECK: moore.procedure initial attributes {llhd.time_zero_writes} {
+  initial b = 1;
+  // CHECK: moore.procedure initial attributes {llhd.time_zero_writes} {
+  initial c = 1;
+  // CHECK: moore.procedure initial {
+  initial d = 1;
+  // CHECK: moore.procedure initial {
+  initial e = 1;
+  // CHECK: moore.procedure initial {
+  initial begin #1 f = 1; end
+  always #5 d = ~d;
+  always @(posedge a or posedge w or posedge d or posedge f) n++;
+endmodule
+
+module TimeZeroChild(input wire c);
+  int n;
+  always @(negedge c) n++;
+endmodule
+
+// Logic over a variable that a timing-free `initial` block sets (a clock
+// enable or select) is a simple clock when the block keeps its writes as
+// changes at time zero (`llhd.time_zero_writes`), since the variable is not
+// folded into a constant then. Not when another `initial` block with a delay
+// also writes the variable.
+// CHECK-LABEL: moore.module @TimeZeroGated
+module TimeZeroGated;
+  bit clk, clk2, en, sel, en2;
+  always #5 clk = ~clk;
+  always #7 clk2 = ~clk2;
+  initial en = 1;
+  initial sel = 1;
+  initial en2 = 1;
+  initial #3 en2 = 0;
+  wire g1 = clk & en;
+  wire g2 = sel ? clk : clk2;
+  wire g3 = clk & en2;
+  int a, b, c;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge g1) a <= a + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge g2) b <= b + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge g3) c <= c + 1;
+endmodule

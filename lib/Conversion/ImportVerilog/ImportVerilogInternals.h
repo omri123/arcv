@@ -356,6 +356,12 @@ struct Context {
   enum class TriggerNets { None, Inlined, Kept };
   TriggerNets
   classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc);
+  /// Whether a timing-free `initial` procedure writes a variable that an event
+  /// reads and that only such procedures write (see TimingControls.cpp).
+  bool writesTimeZeroEventSource(const slang::ast::ProceduralBlockSymbol &proc);
+  /// The variables that event expressions read, directly or through nets and
+  /// input ports. Built on first use by `writesTimeZeroEventSource`.
+  std::optional<DenseSet<const slang::ast::ValueSymbol *>> eventSources;
   /// The instances of each canonical instance body, built on first use by
   /// `isSimpleClock`.
   std::optional<DenseMap<const slang::ast::InstanceBodySymbol *,
