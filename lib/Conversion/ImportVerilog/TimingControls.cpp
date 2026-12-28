@@ -966,9 +966,79 @@ struct SimpleClockChecker {
     // as zero, or its pull value), like an unconnected input port.
     if (isUndrivenNet(net))
       return true;
+    if (isSimpleOutputConnection(net))
+      return true;
     auto *driver = getAliasDriver(net);
     return driver && isInlinedDriver(net, *driver) &&
            isSimple(*driver, /*viaNet=*/true);
+  }
+
+  /// A net that only the output port of an instance drives, where the port
+  /// inside the instance is a simple value that only buffers a variable: the
+  /// port connection is an alias, which Verilator inlines whatever reads it
+  /// (`assign qo = q;` in the child, `.qo(qq)` in the parent).
+  bool isSimpleOutputConnection(const slang::ast::ValueSymbol &symbol) {
+    using slang::analysis::DriverFlags;
+    auto drivers = analysis.getDrivers(symbol);
+    if (drivers.size() != 1 || !drivers[0]->flags.has(DriverFlags::OutputPort))
+      return false;
+    auto *instance =
+        drivers[0]->containingSymbol->as_if<slang::ast::InstanceSymbol>();
+    if (!instance || !visitedNets.insert(&symbol).second)
+      return false;
+    const slang::ast::ValueSymbol *internal = nullptr;
+    for (auto *connection : instance->getPortConnections()) {
+      auto *port = connection->port.as_if<slang::ast::PortSymbol>();
+      auto *actual = connection->getExpression();
+      if (!port || !actual ||
+          port->direction != slang::ast::ArgumentDirection::Out)
+        continue;
+      if (auto *assign = actual->as_if<slang::ast::AssignmentExpression>())
+        actual = &assign->left();
+      auto *lhs = actual->as_if<slang::ast::NamedValueExpression>();
+      if (!lhs || &lhs->symbol != &symbol)
+        continue;
+      if (internal)
+        return false;
+      // The port of the canonical body, which the analysis describes.
+      for (auto *other : getCanonicalBody(*instance)->getPortList())
+        if (auto *otherPort = other->as_if<slang::ast::PortSymbol>();
+            otherPort && otherPort->name == port->name &&
+            otherPort->internalSymbol)
+          internal =
+              otherPort->internalSymbol->as_if<slang::ast::ValueSymbol>();
+    }
+    if (!internal || !internal->getType().isIntegral() ||
+        !symbol.getType().isIntegral() ||
+        internal->getType().getBitWidth() != symbol.getType().getBitWidth())
+      return false;
+    // The port's own driver inside the instance: a buffer of a simple value.
+    auto internalDrivers = analysis.getDrivers(*internal);
+    const slang::ast::Expression *driver = nullptr;
+    if (auto *net = internal->as_if<slang::ast::NetSymbol>()) {
+      driver = getAliasDriver(*net);
+    } else if (internalDrivers.size() == 1 &&
+               internalDrivers[0]->kind ==
+                   slang::analysis::DriverKind::Continuous &&
+               !internalDrivers[0]->flags.has(
+                   DriverFlags::InputPort | DriverFlags::OutputPort |
+                   DriverFlags::ViaIndirectPort | DriverFlags::ClockVar |
+                   DriverFlags::Initializer)) {
+      auto *assign =
+          internalDrivers[0]
+              ->containingSymbol->as_if<slang::ast::ContinuousAssignSymbol>();
+      auto *expr = assign && !assign->getDelay()
+                       ? assign->getAssignment()
+                             .as_if<slang::ast::AssignmentExpression>()
+                       : nullptr;
+      auto *lhs = expr ? expr->left().as_if<slang::ast::NamedValueExpression>()
+                       : nullptr;
+      if (lhs && &lhs->symbol == internal)
+        driver = &expr->right();
+    }
+    if (!driver || !isAliasShaped(*driver))
+      return false;
+    return isSimple(*driver, /*viaNet=*/true);
   }
 
   /// A variable or net declared directly in the body of an interface
@@ -1629,6 +1699,30 @@ bool Context::writesTimeZeroEventSource(
           if (auto *expr = assign->getAssignment()
                                .as_if<slang::ast::AssignmentExpression>())
             addNamed(expr->right());
+        // The output port of an instance: the port inside the instance.
+        if (driver->flags.has(DriverFlags::OutputPort))
+          if (auto *instance =
+                  driver->containingSymbol->as_if<slang::ast::InstanceSymbol>())
+            for (auto *connection : instance->getPortConnections()) {
+              auto *port = connection->port.as_if<slang::ast::PortSymbol>();
+              auto *actual = connection->getExpression();
+              if (!port || !actual ||
+                  port->direction != slang::ast::ArgumentDirection::Out)
+                continue;
+              if (auto *assign =
+                      actual->as_if<slang::ast::AssignmentExpression>())
+                actual = &assign->left();
+              auto *lhs = actual->as_if<slang::ast::NamedValueExpression>();
+              if (!lhs || &lhs->symbol != symbol)
+                continue;
+              for (auto *other : getCanonicalBody(*instance)->getPortList())
+                if (auto *otherPort = other->as_if<slang::ast::PortSymbol>();
+                    otherPort && otherPort->name == port->name &&
+                    otherPort->internalSymbol)
+                  if (auto *value = otherPort->internalSymbol
+                                        ->as_if<slang::ast::ValueSymbol>())
+                    worklist.push_back(value);
+            }
       }
       // An input port of an instance: its connection at every instance.
       auto *body = symbol->getParentScope()

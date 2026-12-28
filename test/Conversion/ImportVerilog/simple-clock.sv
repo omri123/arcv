@@ -539,3 +539,53 @@ module TimeZeroGated;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge g3) c <= c + 1;
 endmodule
+
+// A net that only an instance's output port drives, where the port inside the
+// instance buffers a simple value (`assign qo = q;` or `assign qo = ~q;`), is an
+// alias: a simple clock. Logic of several values is not. The search for
+// variables that events read follows such ports, so the `initial` of
+// `InitialAliasOut` is marked `llhd.time_zero_writes`.
+// CHECK-LABEL: moore.module @OutputAlias
+module OutputAlias;
+  bit clk;
+  wire q1, q2, q3, q4;
+  AliasOut u1(.clk(clk), .qo(q1));
+  InvOut u2(.clk(clk), .qo(q2));
+  LogicOut u3(.clk(clk), .qo(q3));
+  InitialAliasOut u4(.qo(q4));
+  int a, b, c, d;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge q1) a <= a + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge q2) b <= b + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge q3) c <= c + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge q4) d <= d + 1;
+endmodule
+
+module AliasOut(input bit clk, output bit qo);
+  bit q = 1;
+  always @(posedge clk) q <= ~q;
+  assign qo = q;
+endmodule
+
+module InvOut(input bit clk, output bit qo);
+  bit q = 1;
+  always @(posedge clk) q <= ~q;
+  assign qo = ~q;
+endmodule
+
+module LogicOut(input bit clk, output bit qo);
+  bit q = 1, e = 1;
+  always @(posedge clk) q <= ~q;
+  assign qo = q & e;
+endmodule
+
+// CHECK-LABEL: moore.module private @InitialAliasOut
+module InitialAliasOut(output bit qo);
+  bit q;
+  // CHECK: moore.procedure initial attributes {llhd.time_zero_writes} {
+  initial q = 1;
+  assign qo = q;
+endmodule
