@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e277e53",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e277e53; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 2422921",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 2422921; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -140,9 +140,9 @@
    },
    "simulation": {
     "arc_build": 120,
-    "arc_sim": 97,
+    "arc_sim": 98,
     "arc_sim_unchecked": 21,
-    "arc_sim_wrong": 1,
+    "arc_sim_wrong": 0,
     "cv": 181,
     "tests": 257
    },
@@ -1888,13 +1888,10 @@
   "sv-tests/chapter-13/13.3.1--task-static.sv": {
    "category": "should-pass",
    "chapter": "13",
-   "errors": {
-    "arc_sim": "assert failed: ( 1 != 1)"
-   },
    "simulation": true,
    "stages": {
     "arc_build": "pass",
-    "arc_sim": "wrong",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
