@@ -22,8 +22,12 @@ def InlineCallsPass : Pass<"llhd-inline-calls", "ModuleOp"> {
 
     Calls to `llhd.coroutine` ops (SystemVerilog tasks) whose body contains no
     `llhd.wait` and no `llhd.halt` are inlined in the same way: such a
-    coroutine runs to completion within the caller, like a function. Calls to
-    coroutines that may suspend are left unchanged.
+    coroutine runs to completion within the caller, like a function. A
+    coroutine that may suspend is inlined only directly into an `llhd.process`
+    without results: its waits become waits of the process (observing probes
+    of signals outside the process, as waits written in the process do) and
+    its halts halt the process. Other calls to coroutines that may suspend are
+    left unchanged.
 
     This pass expects the `llhd-wrap-procedural-ops` pass to have already run.
     Otherwise call ops immediately in the module body, a graph region, cannot be

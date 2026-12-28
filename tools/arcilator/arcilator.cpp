@@ -568,9 +568,11 @@ static LogicalResult processBuffer(
   if (shouldAddDataLayoutAttribute && failed(addDataLayoutAttribute(*module)))
     return failure();
 
-  // Calls of SystemVerilog tasks (`llhd.coroutine`) are not supported yet,
-  // except that circt-verilog's `llhd-inline-calls` inlines the tasks that
-  // cannot suspend. Reject a call that is left before the pipeline: a process
+  // Calls of SystemVerilog tasks (`llhd.coroutine`) are only supported once
+  // circt-verilog's `llhd-inline-calls` has inlined them (a task that cannot
+  // suspend anywhere; one that may suspend into an `initial` or `always`
+  // process; never a recursive call). Reject a call that is left before the
+  // pipeline: a process
   // that only calls a task looks free of side effects and would be removed,
   // dropping the task's output. A task left over without a call (one exported
   // through DPI, or one whose callers were removed as dead after circt-verilog
@@ -580,16 +582,16 @@ static LogicalResult processBuffer(
     module->walk([&](llhd::CallCoroutineOp call) {
       call.emitError() << "unsupported call of task `"
                        << call.getCallee()
-                       << "`: arcilator supports only SystemVerilog tasks that "
-                          "cannot suspend, inlined by circt-verilog";
+                       << "`: arcilator supports only calls of SystemVerilog "
+                          "tasks that circt-verilog inlines";
       unsupported = true;
     });
     if (!unsupported)
       module->walk([&](llhd::CoroutineOp coroutine) {
         coroutine.emitError()
             << "unsupported task `" << coroutine.getSymName()
-            << "`: arcilator supports only SystemVerilog tasks that cannot "
-               "suspend, inlined by circt-verilog";
+            << "`: arcilator supports only calls of SystemVerilog tasks "
+               "that circt-verilog inlines";
         unsupported = true;
       });
     if (unsupported)

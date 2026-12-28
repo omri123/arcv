@@ -183,38 +183,96 @@ llhd.coroutine private @redrive(%ref: !llhd.ref<i42>) {
   llhd.return
 }
 
-// A coroutine that may suspend (`llhd.wait`) or halt (`llhd.halt`) is left in
-// place, also when it is called from a coroutine that is inlined.
+// A coroutine that may suspend (`llhd.wait`) or halt (`llhd.halt`) is inlined
+// directly into a process without results, also through a coroutine that is
+// inlined itself: its waits become waits of the process and its halts halt the
+// process. A wait that observes a probe of a signal the coroutine received as
+// an argument observes a probe outside the process instead, as a wait written
+// in the process does; a probe inside the process would never change while the
+// process waits.
 // CHECK-LABEL: @SuspendingCoroutine
 hw.module @SuspendingCoroutine(in %clk: i1) {
-  // CHECK: llhd.process
+  %false = hw.constant false
+  %sig = llhd.sig %false : <i1>
+  // CHECK: %sig = llhd.sig
+  // CHECK-NEXT: [[OUTSIDE:%.+]] = llhd.prb %sig
+  // CHECK: llhd.process {
   llhd.process {
-    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
-    llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
-    // CHECK-NEXT: llhd.call_coroutine @stop()
-    llhd.call_coroutine @stop() : () -> ()
-    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
+    // CHECK-NOT: llhd.call_coroutine
+    // CHECK:      llhd.prb %sig
+    // CHECK-NEXT: llhd.wait ([[OUTSIDE]] : i1), [[BB1:\^.+]]
+    // CHECK-NEXT: [[BB1]]:
+    // CHECK-NEXT: cf.br [[BB2:\^.+]]
+    // CHECK-NEXT: [[BB2]]:
+    llhd.call_coroutine @waitSig(%sig) : (!llhd.ref<i1>) -> ()
+    // CHECK-NEXT: llhd.prb %sig
+    // CHECK-NEXT: llhd.wait ([[OUTSIDE]] : i1), [[BB3:\^.+]]
+    // CHECK-NEXT: [[BB3]]:
+    // CHECK-NEXT: cf.br [[BB4:\^.+]]
+    // CHECK-NEXT: [[BB4]]:
+    llhd.call_coroutine @callsWaitSig(%sig) : (!llhd.ref<i1>) -> ()
+    // CHECK-NEXT: llhd.call_coroutine @stopNow()
+    llhd.call_coroutine @stopNow() : () -> ()
+    // CHECK-NEXT: cf.br [[BB5:\^.+]]
+    // CHECK-NEXT: [[BB5]]:
     // CHECK-NEXT: llhd.halt
-    llhd.call_coroutine @callsWaitClk(%clk) : (i1) -> ()
+    llhd.call_coroutine @stop() : () -> ()
     llhd.halt
   }
+}
+
+// CHECK-DCE-NOT: @waitSig
+llhd.coroutine private @waitSig(%ref: !llhd.ref<i1>) {
+  %0 = llhd.prb %ref : i1
+  llhd.wait (%0 : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
+// CHECK-DCE-NOT: @stop()
+llhd.coroutine private @stop() {
+  cf.br ^bb1
+^bb1:
+  llhd.halt
+}
+
+// A body of a single block that halts is not inlined: the inliner would drop
+// the halt.
+// CHECK-DCE: llhd.coroutine private @stopNow
+llhd.coroutine private @stopNow() {
+  llhd.halt
+}
+
+// CHECK-DCE-NOT: @callsWaitSig
+llhd.coroutine private @callsWaitSig(%ref: !llhd.ref<i1>) {
+  llhd.call_coroutine @waitSig(%ref) : (!llhd.ref<i1>) -> ()
+  llhd.return
+}
+
+// A coroutine that may suspend is left in place where its waits cannot become
+// waits of the caller: in a process with results (whose waits must yield them)
+// and in a `llhd.final`.
+// CHECK-LABEL: @SuspendingCoroutineKept
+hw.module @SuspendingCoroutineKept(in %clk: i1, out x: i1) {
+  // CHECK: llhd.process -> i1
+  %0 = llhd.process -> i1 {
+    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
+    llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
+    llhd.halt %clk : i1
+  }
+  // CHECK: llhd.final
+  llhd.final {
+    // CHECK-NEXT: llhd.call_coroutine @waitClk(%clk)
+    llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
+    llhd.halt
+  }
+  hw.output %0 : i1
 }
 
 // CHECK-DCE: llhd.coroutine private @waitClk
 llhd.coroutine private @waitClk(%clk: i1) {
   llhd.wait (%clk : i1), ^bb1
 ^bb1:
-  llhd.return
-}
-
-// CHECK-DCE: llhd.coroutine private @stop
-llhd.coroutine private @stop() {
-  llhd.halt
-}
-
-// CHECK-DCE-NOT: @callsWaitClk
-llhd.coroutine private @callsWaitClk(%clk: i1) {
-  llhd.call_coroutine @waitClk(%clk) : (i1) -> ()
   llhd.return
 }
 

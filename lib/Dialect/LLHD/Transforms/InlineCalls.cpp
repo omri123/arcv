@@ -49,6 +49,58 @@ static bool isNonSuspendingCoroutine(CoroutineOp op) {
               .wasInterrupted();
 }
 
+/// Check whether a call of a coroutine can be inlined at `call`. A coroutine
+/// that cannot suspend can be inlined wherever a function can. One that may
+/// suspend (`llhd.wait`) or terminate the caller (`llhd.halt`) can only be
+/// inlined directly into an `llhd.process` without results: its waits become
+/// waits of the process, which resume within the inlined body, and its halts
+/// halt the process, as the caller never resumes after them.
+static bool canInlineCoroutineAt(CoroutineOp op, Operation *call) {
+  if (isNonSuspendingCoroutine(op))
+    return true;
+  auto processOp = dyn_cast<ProcessOp>(call->getParentOp());
+  if (!processOp || processOp.getNumResults() != 0)
+    return false;
+  // The inliner splices a body of a single block into the caller's block and
+  // drops its terminator, which would drop a halt.
+  return !op.getBody().hasOneBlock() ||
+         !isa<HaltOp>(op.getBody().front().getTerminator());
+}
+
+/// After a coroutine that waits has been inlined into a process, make each
+/// wait of the process observe its signals outside the process. A coroutine
+/// can only observe a signal it receives as an argument through a probe in its
+/// own body; once inlined, such a probe is a value computed inside the process,
+/// which never changes while the process waits. A wait of a process observes a
+/// probe outside the process instead, placed right after the signal's
+/// definition, as MooreToCore creates them for waits written in the process.
+static void observeSignalsOutsideProcess(ProcessOp processOp) {
+  DenseMap<Value, Value> outsideProbes;
+  processOp.walk([&](WaitOp waitOp) {
+    for (auto &operand : waitOp.getObservedMutable()) {
+      Operation *probeOp = operand.get().getDefiningOp();
+      if (!probeOp || !isa<ProbeOp, ProbeNetOp>(probeOp) ||
+          !processOp->isProperAncestor(probeOp))
+        continue;
+      Value signal = probeOp->getOperand(0);
+      Region *signalRegion = signal.getParentRegion();
+      if (signalRegion != processOp->getParentRegion())
+        continue;
+      auto &outside = outsideProbes[signal];
+      if (!outside) {
+        OpBuilder builder(processOp);
+        if (auto *defOp = signal.getDefiningOp())
+          builder.setInsertionPointAfter(defOp);
+        else
+          builder.setInsertionPointToStart(signal.getParentBlock());
+        Operation *clone = builder.clone(*probeOp);
+        outside = clone->getResult(0);
+      }
+      operand.set(outside);
+    }
+  });
+}
+
 /// Implementation of the `InlinerInterface` that allows calls in SSACFG regions
 /// nested within `llhd.process`, `llhd.final`, and `llhd.combinational` ops to
 /// be inlined.
@@ -59,7 +111,7 @@ struct FunctionInliner : public InlinerInterface {
                        bool wouldBeCloned) const override {
     // Only inline `func.func` ops and coroutines that never suspend.
     if (auto coroutine = dyn_cast<CoroutineOp>(callable)) {
-      if (!isNonSuspendingCoroutine(coroutine))
+      if (!canInlineCoroutineAt(coroutine, call))
         return false;
     } else if (!isa<func::FuncOp>(callable)) {
       return false;
@@ -89,6 +141,11 @@ struct FunctionInliner : public InlinerInterface {
   /// when inlined, since it never transfers control to the continuation block.
   void handleTerminator(Operation *op, Block *newDest) const override {
     if (isa<mlir::ub::UnreachableOp>(op))
+      return;
+    // A wait of an inlined coroutine becomes a wait of the process, which
+    // resumes within the inlined body; a halt halts the process. Neither
+    // transfers control to the continuation block.
+    if (isa<WaitOp, HaltOp>(op))
       return;
     // The `llhd.return` of an inlined coroutine continues at the block after
     // the call, like `func.return`.
@@ -141,6 +198,7 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
   FunctionInliner inliner(&getContext());
   InlinerConfig config;
   SmallVector<Operation *> callsToErase;
+  SmallSetVector<ProcessOp, 4> processesWithInlinedWaits;
   SmallVector<std::pair<Operation *, Operation *>> inlineEndMarkers;
 
   // Walk all calls in the HW module and inline each. Emit a diagnostic if a
@@ -180,12 +238,14 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
       // place for a later lowering to deal with.
       Region *body = nullptr;
       if (auto coroutineOp = dyn_cast<CoroutineOp>(calledOp)) {
-        if (!isNonSuspendingCoroutine(coroutineOp)) {
+        if (!canInlineCoroutineAt(coroutineOp, &op)) {
           LLVM_DEBUG(llvm::dbgs()
                      << "- Skipping suspending coroutine " << op << "\n");
           continue;
         }
         body = coroutineOp.getCallableRegion();
+        if (!isNonSuspendingCoroutine(coroutineOp))
+          processesWithInlinedWaits.insert(cast<ProcessOp>(op.getParentOp()));
       } else if (auto funcOp = dyn_cast<func::FuncOp>(calledOp)) {
         // Skip extern declarations (e.g. DPI-C imports) — nothing to inline.
         if (funcOp.isDeclaration())
@@ -225,6 +285,9 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
   // Erase all call ops that were successfully inlined.
   for (auto *callOp : callsToErase)
     callOp->erase();
+
+  for (auto processOp : processesWithInlinedWaits)
+    observeSignalsOutsideProcess(processOp);
 
   return success();
 }
