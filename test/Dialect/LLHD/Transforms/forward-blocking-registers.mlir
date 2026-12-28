@@ -1,0 +1,75 @@
+// RUN: circt-opt --llhd-forward-blocking-registers %s | FileCheck %s
+
+// `always @(posedge clk) a = a + 1;` (process 0) and
+// `always @(posedge clk) q <= a;` (process 1): `q` reads the new `a`.
+// CHECK-LABEL: @Forward
+hw.module @Forward(in %clk: !seq.clock, in %c1: i8, out q: i8) {
+  // CHECK: [[NEXT:%.+]] = comb.add %a, %c1
+  // CHECK: %a = seq.firreg [[NEXT]] clock %clk {seq.simple_clock} : i8
+  // CHECK: %q = seq.firreg [[NEXT]] clock %clk {seq.nonblocking} : i8
+  // CHECK-NOT: llhd.deseq_process
+  %next = comb.add %a, %c1 : i8
+  %a = seq.firreg %next clock %clk {llhd.deseq_process = 0 : i32, seq.simple_clock} : i8
+  %q = seq.firreg %a clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  hw.output %q : i8
+}
+
+// The logic between the two registers is cloned, and a synchronous reset of
+// the blocking register is applied. A blocking register of the reader's
+// process also reads the new value.
+// CHECK-LABEL: @ForwardThroughLogic
+hw.module @ForwardThroughLogic(in %clk: !seq.clock, in %rst: i1, in %c1: i8, in %c0: i8, out q: i8, out t: i8, out w: i8) {
+  // CHECK: [[ANEXT:%.+]] = comb.add %a, %c1
+  // CHECK-NEXT: %a = seq.firreg [[ANEXT]] clock %clk reset sync %rst, %c0 : i8
+  // CHECK-NEXT: [[OLDW:%.+]] = comb.mul %a, %a
+  // CHECK-NEXT: [[NEW:%.+]] = comb.mux %rst, %c0, [[ANEXT]]
+  // CHECK-NEXT: [[W:%.+]] = comb.mul [[NEW]], [[NEW]]
+  // CHECK-NEXT: %q = seq.firreg [[W]] clock %clk {seq.nonblocking}
+  // CHECK-NEXT: [[NEW2:%.+]] = comb.mux %rst, %c0, [[ANEXT]]
+  // CHECK-NEXT: %t = seq.firreg [[NEW2]] clock %clk : i8
+  // The old logic is still used by the output, and stays.
+  // CHECK-NEXT: hw.output %q, %t, [[OLDW]]
+  %next = comb.add %a, %c1 : i8
+  %a = seq.firreg %next clock %clk reset sync %rst, %c0 {llhd.deseq_process = 0 : i32} : i8
+  %w = comb.mul %a, %a : i8
+  %q = seq.firreg %w clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  %t = seq.firreg %a clock %clk {llhd.deseq_process = 1 : i32} : i8
+  hw.output %q, %t, %w : i8, i8, i8
+}
+
+// Not forwarded: a register of the reader's own process (Mem2Reg already gave
+// the reader the values written before the read), a register of a process
+// that also has nonblocking assignments, a register with an asynchronous
+// reset, a register on another clock, a register not created by Deseq, and
+// readers in processes without nonblocking assignments.
+// CHECK-LABEL: @NoForward
+hw.module @NoForward(in %clk: !seq.clock, in %clk2: !seq.clock, in %rst: i1, in %v: i8, out o: !hw.struct<a: i8, b: i8, c: i8, d: i8, e: i8, f: i8, g: i8>) {
+  // CHECK: %own = seq.firreg %v clock %clk : i8
+  // CHECK: %r1 = seq.firreg %own clock %clk {seq.nonblocking} : i8
+  %own = seq.firreg %v clock %clk {llhd.deseq_process = 1 : i32} : i8
+  %r1 = seq.firreg %own clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  // CHECK: %mixed = seq.firreg %v clock %clk : i8
+  // CHECK: %mixedq = seq.firreg %v clock %clk {seq.nonblocking} : i8
+  // CHECK: %r2 = seq.firreg %mixed clock %clk {seq.nonblocking} : i8
+  %mixed = seq.firreg %v clock %clk {llhd.deseq_process = 2 : i32} : i8
+  %mixedq = seq.firreg %v clock %clk {llhd.deseq_process = 2 : i32, seq.nonblocking} : i8
+  %r2 = seq.firreg %mixed clock %clk {llhd.deseq_process = 3 : i32, seq.nonblocking} : i8
+  // CHECK: %async = seq.firreg %v clock %clk reset async %rst, %v : i8
+  // CHECK: %r3 = seq.firreg %async clock %clk {seq.nonblocking} : i8
+  %async = seq.firreg %v clock %clk reset async %rst, %v {llhd.deseq_process = 4 : i32} : i8
+  %r3 = seq.firreg %async clock %clk {llhd.deseq_process = 5 : i32, seq.nonblocking} : i8
+  // CHECK: %other = seq.firreg %v clock %clk2 : i8
+  // CHECK: %r4 = seq.firreg %other clock %clk {seq.nonblocking} : i8
+  %other = seq.firreg %v clock %clk2 {llhd.deseq_process = 6 : i32} : i8
+  %r4 = seq.firreg %other clock %clk {llhd.deseq_process = 7 : i32, seq.nonblocking} : i8
+  // CHECK: %foreign = seq.firreg %v clock %clk : i8
+  // CHECK: %r5 = seq.firreg %foreign clock %clk {seq.nonblocking} : i8
+  %foreign = seq.firreg %v clock %clk : i8
+  %r5 = seq.firreg %foreign clock %clk {llhd.deseq_process = 8 : i32, seq.nonblocking} : i8
+  // CHECK: %blk = seq.firreg %v clock %clk : i8
+  // CHECK: %r6 = seq.firreg %blk clock %clk : i8
+  %blk = seq.firreg %v clock %clk {llhd.deseq_process = 9 : i32} : i8
+  %r6 = seq.firreg %blk clock %clk {llhd.deseq_process = 10 : i32} : i8
+  %o = hw.struct_create (%r1, %r2, %r3, %r4, %r5, %r6, %mixedq) : !hw.struct<a: i8, b: i8, c: i8, d: i8, e: i8, f: i8, g: i8>
+  hw.output %o : !hw.struct<a: i8, b: i8, c: i8, d: i8, e: i8, f: i8, g: i8>
+}

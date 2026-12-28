@@ -2,6 +2,7 @@ add_circt_dialect_library(CIRCTLLHDTransforms
   CaptureUtils.cpp
   CombineDrives.cpp
   Deseq.cpp
+  ForwardBlockingRegisters.cpp
   DeseqUtils.cpp
   HoistNets.cpp
   HoistSignals.cpp

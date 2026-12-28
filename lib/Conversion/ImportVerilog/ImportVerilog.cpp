@@ -581,7 +581,11 @@ void circt::populateLlhdToCorePipeline(
   modulePM.addPass(llhd::createMem2RegPass());
   modulePM.addPass(llhd::createHoistSignalsPass());
   modulePM.addPass(llhd::createHoistNetsPass());
-  modulePM.addPass(llhd::createDeseqPass());
+  {
+    llhd::DeseqPassOptions options;
+    options.recordProcess = true;
+    modulePM.addPass(llhd::createDeseqPass(options));
+  }
   modulePM.addPass(llhd::createLowerProcessesPass());
   modulePM.addPass(mlir::createCSEPass());
   modulePM.addPass(mlir::createCanonicalizerPass());
@@ -603,6 +607,10 @@ void circt::populateLlhdToCorePipeline(
   modulePM.addPass(llhd::createSig2RegPass());
   modulePM.addPass(mlir::createCSEPass());
   modulePM.addPass(mlir::createCanonicalizerPass());
+
+  // Registers written by nonblocking assignments read the new value of
+  // same-edge registers written by blocking assignments.
+  modulePM.addPass(llhd::createForwardBlockingRegistersPass());
 
   // Map `seq.firreg` with array type and `hw.array_inject` self-feedback to
   // `seq.firmem` ops.

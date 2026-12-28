@@ -42,6 +42,21 @@ def InlineCallsPass : Pass<"llhd-inline-calls", "ModuleOp"> {
   let dependentDialects = ["mlir::cf::ControlFlowDialect"];
 }
 
+def ForwardBlockingRegistersPass
+    : Pass<"llhd-forward-blocking-registers", "hw::HWModuleOp"> {
+  let summary = "Let nonblocking registers read same-edge blocking writes";
+  let description = [{
+    Make a register marked `seq.nonblocking` read the value a register of the
+    same clock that was written by a blocking assignment holds after the clock
+    edge, as a Verilog simulator does when the blocking write runs before the
+    nonblocking one on the same edge, in another process. Uses the process
+    numbers Deseq records as `llhd.deseq_process` (and removes them); a Deseq
+    register without `seq.nonblocking` comes from a blocking assignment.
+    Registers with an asynchronous reset are left alone.
+  }];
+  let dependentDialects = ["circt::comb::CombDialect"];
+}
+
 def Sig2RegPass : Pass<"llhd-sig2reg", "hw::HWModuleOp"> {
   let summary = "Promote LLHD signals and nets to SSA values.";
   let description = [{
@@ -90,6 +105,11 @@ def LowerProcessesPass : Pass<"llhd-lower-processes", "hw::HWModuleOp"> {
 
 def DeseqPass : Pass<"llhd-deseq", "hw::HWModuleOp"> {
   let summary = "Convert sequential processes to registers";
+  let options = [
+    Option<"recordProcess", "record-process", "bool", "false",
+           "Record on each register the number of the process it comes from "
+           "(`llhd.deseq_process`), for ForwardBlockingRegisters">,
+  ];
   let dependentDialects = [
     "comb::CombDialect",
     "hw::HWDialect",

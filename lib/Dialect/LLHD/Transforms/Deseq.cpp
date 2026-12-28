@@ -203,8 +203,13 @@ static ValueField getValueField(Value value) {
 
 /// The work horse promoting processes into concrete registers.
 struct Deseq {
-  Deseq(ProcessOp process) : process(process) {}
+  Deseq(ProcessOp process, std::optional<unsigned> processIndex)
+      : process(process), processIndex(processIndex) {}
   LogicalResult deseq();
+  /// The number of the process within its module, recorded on the registers
+  /// as `llhd.deseq_process` if set (see ForwardBlockingRegisters, which
+  /// removes it).
+  std::optional<unsigned> processIndex;
   /// Whether `deseq` replaced the process with registers (and erased it).
   bool replaced = false;
 
@@ -1815,6 +1820,12 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   if (process->hasAttr("seq.constant_event"))
     reg->setAttr("seq.constant_event", builder.getUnitAttr());
 
+  // Record which process the register comes from: registers of one process
+  // see each other's writes in program order already (Mem2Reg).
+  if (processIndex)
+    reg->setAttr("llhd.deseq_process",
+                 builder.getI32IntegerAttr(*processIndex));
+
   // If the original `llhd.drv` had a delta delay, turn it into an immediate
   // `llhd.assign` since the delay behavior is now captured by the register op.
   TimeAttr attr;
@@ -2076,6 +2087,7 @@ ValueRange Deseq::specializeProcess(FixedValues fixedValues) {
 
 namespace {
 struct DeseqPass : public llhd::impl::DeseqPassBase<DeseqPass> {
+  using DeseqPassBase::DeseqPassBase;
   void runOnOperation() override;
 };
 } // namespace
@@ -2151,7 +2163,10 @@ static void eraseObservers(ProcessOp process) {
 
 void DeseqPass::runOnOperation() {
   SmallVector<ProcessOp> processes(getOperation().getOps<ProcessOp>());
-  for (auto process : processes) {
+  for (auto [index, process] : llvm::enumerate(processes)) {
+    std::optional<unsigned> processIndex;
+    if (recordProcess)
+      processIndex = index;
     // A clocked process that also prints or ends the simulation, such as
     // `always @(posedge clk) begin cyc <= cyc + 1; if (cyc == 9) $finish; end`,
     // is split in two: a copy without the observer ops computes the process
@@ -2165,7 +2180,7 @@ void DeseqPass::runOnOperation() {
       auto copy = cast<ProcessOp>(builder.clone(*process));
       eraseObservers(copy);
       process.replaceAllUsesWith(copy.getResults());
-      Deseq deseq(copy);
+      Deseq deseq(copy, processIndex);
       if (failed(deseq.deseq())) {
         signalPassFailure();
         return;
@@ -2190,7 +2205,7 @@ void DeseqPass::runOnOperation() {
       process.erase();
       continue;
     }
-    if (failed(Deseq(process).deseq())) {
+    if (failed(Deseq(process, processIndex).deseq())) {
       signalPassFailure();
       return;
     }
