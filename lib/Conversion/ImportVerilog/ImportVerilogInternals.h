@@ -87,6 +87,10 @@ struct FlattenedIfacePort {
   /// position of the element in declaration order (see
   /// `collectInterfaceElements`); 0 otherwise.
   unsigned elementIndex = 0;
+  /// For a member of an interface instance nested in the connected one
+  /// (`p.inner.member`), the names of the nested instances from the connected
+  /// instance down to the member's instance; empty otherwise.
+  SmallVector<StringRef, 1> nestedPath;
 };
 
 /// Lowering information for an expanded interface instance. Maps each interface
