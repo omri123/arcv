@@ -564,6 +564,10 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
         // Mark the process as an `initial` procedure: arcilator treats it as
         // a timing coroutine, like Verilator (see its LowerProcesses).
         newOp->setAttr("llhd.initial", rewriter.getUnitAttr());
+        // Keep the mark of an `initial` procedure whose assignments are
+        // time-zero changes of an event (see ImportVerilog).
+        if (op->hasAttr("llhd.time_zero_writes"))
+          newOp->setAttr("llhd.time_zero_writes", rewriter.getUnitAttr());
         // Keep the mark of a design that can finish (see ImportVerilog).
         if (op->hasAttr("llhd.design_finishes"))
           newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());

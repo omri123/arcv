@@ -1164,6 +1164,14 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // The marker of an `initial` procedure whose writes are time-zero changes of
+  // an event is kept.
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}llhd.initial, llhd.time_zero_writes} {
+  moore.procedure initial attributes {llhd.time_zero_writes} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // Combinational procedures are marked (`always @*` by ImportVerilog).
   // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}llhd.nba_as_blocking} {
   moore.procedure always attributes {llhd.nba_as_blocking} {

@@ -1375,6 +1375,11 @@ struct ModuleVisitor : public BaseVisitor {
     if (kind == moore::ProcedureKind::Always && timed &&
         timed->timing.kind == slang::ast::TimingControlKind::ImplicitEvent)
       procOp->setAttr("llhd.nba_as_blocking", builder.getUnitAttr());
+    // Mark an `initial` procedure without timing controls whose assignments
+    // are changes of an event at time zero that the pipeline would otherwise
+    // fold into constants (see `Context::writesTimeZeroEventSource`).
+    if (procNode && context.writesTimeZeroEventSource(*procNode))
+      procOp->setAttr("llhd.time_zero_writes", builder.getUnitAttr());
     return success();
   }
 
