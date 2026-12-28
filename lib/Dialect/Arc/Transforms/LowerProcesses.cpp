@@ -141,7 +141,7 @@ private:
 
 /// Check whether a value depends on a register, through combinational logic
 /// and signals.
-static bool dependsOnRegister(Value value) {
+static bool dependsOnRegister(Value value, SymbolTable &symbolTable) {
   SmallVector<Value> worklist{value};
   DenseSet<Value> seen;
   while (!worklist.empty()) {
@@ -160,7 +160,29 @@ static bool dependsOnRegister(Value value) {
       for (auto *user : probeOp.getSignal().getUsers())
         if (auto driveOp = dyn_cast<llhd::DriveLikeOp>(user))
           worklist.push_back(driveOp.getValue());
+      worklist.push_back(probeOp.getSignal());
       continue;
+    }
+    // A signal depends on the values driven onto it.
+    if (isa<llhd::SignalOp>(op)) {
+      for (auto *user : current.getUsers())
+        if (auto driveOp = dyn_cast<llhd::DriveLikeOp>(user);
+            driveOp && driveOp.getDriven() == current)
+          worklist.push_back(driveOp.getValue());
+      continue;
+    }
+    // An output of a child instance (a value or a signal reference, as for a
+    // hierarchical reference into the child) depends on what the child
+    // module outputs there. The child's inputs are its block arguments; the
+    // instance's operands stand for them.
+    if (auto instOp = dyn_cast<hw::InstanceOp>(op)) {
+      if (auto module = symbolTable.lookup<hw::HWModuleOp>(
+              instOp.getModuleNameAttr().getAttr())) {
+        auto outputOp =
+            cast<hw::OutputOp>(module.getBodyBlock()->getTerminator());
+        worklist.push_back(
+            outputOp.getOperand(cast<OpResult>(current).getResultNumber()));
+      }
     }
     worklist.append(op->operand_begin(), op->operand_end());
   }
@@ -199,7 +221,8 @@ LogicalResult ProcessLowering::checkMultiEventSampling() {
   WalkResult result = body.walk([&](Operation *op) {
     for (auto operand : op->getOperands()) {
       if (body.isAncestor(operand.getParentRegion()) ||
-          observed.contains(operand) || !dependsOnRegister(operand))
+          observed.contains(operand) ||
+          !dependsOnRegister(operand, symbolTable))
         continue;
       processOp.emitOpError()
           << "waits for different events and reads a register it does not "
