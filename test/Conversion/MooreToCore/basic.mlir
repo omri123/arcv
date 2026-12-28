@@ -2527,7 +2527,8 @@ func.func @QueuePopFront() -> !moore.i16 {
 
 // CHECK-LABEL: llhd.coroutine private @myTask
 // CHECK-SAME: (%arg0: !llhd.ref<i1>)
-moore.coroutine private @myTask(%arg0: !moore.ref<l1>) {
+// CHECK-SAME: attributes {llhd.static_lifetime = "instance"}
+moore.coroutine private @myTask(%arg0: !moore.ref<l1>) attributes {moore.static_lifetime = "instance"} {
   // CHECK: llhd.return
   moore.return
 }

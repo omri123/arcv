@@ -55,9 +55,22 @@ static bool isNonSuspendingCoroutine(CoroutineOp op) {
 /// inlined directly into an `llhd.process` without results: its waits become
 /// waits of the process, which resume within the inlined body, and its halts
 /// halt the process, as the caller never resumes after them.
-static bool canInlineCoroutineAt(CoroutineOp op, Operation *call) {
+///
+/// The activations of a static task share its arguments and locals; inlined,
+/// every call would get its own copy. That is only equivalent when activations
+/// cannot overlap: `sharedStaticCoroutines` holds the static coroutines that
+/// may suspend and are reached from more than one process, or whose storage
+/// is shared beyond a module instance; they are not inlined.
+static bool
+canInlineCoroutineAt(CoroutineOp op, Operation *call,
+                     const DenseSet<Operation *> *sharedStaticCoroutines) {
   if (isNonSuspendingCoroutine(op))
     return true;
+  if (sharedStaticCoroutines && sharedStaticCoroutines->contains(op))
+    return false;
+  // A process with results cannot take the waits: they would have to yield
+  // its results. (ImportVerilog's processes have no results at this point;
+  // this is a safeguard.)
   auto processOp = dyn_cast<ProcessOp>(call->getParentOp());
   if (!processOp || processOp.getNumResults() != 0)
     return false;
@@ -105,13 +118,17 @@ static void observeSignalsOutsideProcess(ProcessOp processOp) {
 /// nested within `llhd.process`, `llhd.final`, and `llhd.combinational` ops to
 /// be inlined.
 struct FunctionInliner : public InlinerInterface {
-  using InlinerInterface::InlinerInterface;
+  FunctionInliner(MLIRContext *context,
+                  const DenseSet<Operation *> *sharedStaticCoroutines)
+      : InlinerInterface(context),
+        sharedStaticCoroutines(sharedStaticCoroutines) {}
+  const DenseSet<Operation *> *sharedStaticCoroutines;
 
   bool isLegalToInline(Operation *call, Operation *callable,
                        bool wouldBeCloned) const override {
     // Only inline `func.func` ops and coroutines that never suspend.
     if (auto coroutine = dyn_cast<CoroutineOp>(callable)) {
-      if (!canInlineCoroutineAt(coroutine, call))
+      if (!canInlineCoroutineAt(coroutine, call, sharedStaticCoroutines))
         return false;
     } else if (!isa<func::FuncOp>(callable)) {
       return false;
@@ -176,13 +193,65 @@ struct InlineCallsPass
     : public llhd::impl::InlineCallsPassBase<InlineCallsPass> {
   using CallStack = SmallSetVector<Operation *, 8>;
   void runOnOperation() override;
+  void findSharedStaticCoroutines(const SymbolTable &symbolTable);
+  DenseSet<Operation *> sharedStaticCoroutines;
   LogicalResult runOnRegion(Region &region, const SymbolTable &symbolTable,
                             CallStack &callStack);
 };
 } // namespace
 
+/// Find the static coroutines whose activations may overlap or whose storage
+/// is shared between module instances (see `canInlineCoroutineAt`): those
+/// marked `llhd.static_lifetime = "global"`, and those marked `"instance"`
+/// that are reached, directly or through other coroutines, from more than one
+/// process.
+void InlineCallsPass::findSharedStaticCoroutines(
+    const SymbolTable &symbolTable) {
+  sharedStaticCoroutines.clear();
+  DenseMap<Operation *, SmallSetVector<Operation *, 4>> callees;
+  SmallVector<Operation *> processes;
+  getOperation().walk([&](Operation *op) {
+    if (isa<ProcessOp>(op))
+      processes.push_back(op);
+    auto call = dyn_cast<CallCoroutineOp>(op);
+    if (!call)
+      return;
+    Operation *caller = call->getParentOp();
+    while (caller && !isa<ProcessOp, CoroutineOp, FinalOp, CombinationalOp,
+                          hw::HWModuleOp>(caller))
+      caller = caller->getParentOp();
+    if (auto *callee = symbolTable.lookup(call.getCalleeAttr().getAttr()))
+      callees[caller].insert(callee);
+  });
+  DenseMap<Operation *, unsigned> numReachingProcesses;
+  for (auto *process : processes) {
+    DenseSet<Operation *> seen;
+    SmallVector<Operation *> worklist(callees[process].begin(),
+                                      callees[process].end());
+    while (!worklist.empty()) {
+      auto *op = worklist.pop_back_val();
+      if (!seen.insert(op).second)
+        continue;
+      ++numReachingProcesses[op];
+      auto it = callees.find(op);
+      if (it != callees.end())
+        worklist.append(it->second.begin(), it->second.end());
+    }
+  }
+  for (auto coroutine : getOperation().getOps<CoroutineOp>()) {
+    auto lifetime =
+        coroutine->getAttrOfType<StringAttr>("llhd.static_lifetime");
+    if (!lifetime)
+      continue;
+    if (lifetime.getValue() != "instance" ||
+        numReachingProcesses.lookup(coroutine) > 1)
+      sharedStaticCoroutines.insert(coroutine);
+  }
+}
+
 void InlineCallsPass::runOnOperation() {
   auto &symbolTable = getAnalysis<SymbolTable>();
+  findSharedStaticCoroutines(symbolTable);
   if (failed(failableParallelForEach(
           &getContext(), getOperation().getOps<hw::HWModuleOp>(),
           [&](auto module) {
@@ -195,7 +264,7 @@ void InlineCallsPass::runOnOperation() {
 LogicalResult InlineCallsPass::runOnRegion(Region &region,
                                            const SymbolTable &symbolTable,
                                            CallStack &callStack) {
-  FunctionInliner inliner(&getContext());
+  FunctionInliner inliner(&getContext(), &sharedStaticCoroutines);
   InlinerConfig config;
   SmallVector<Operation *> callsToErase;
   SmallSetVector<ProcessOp, 4> processesWithInlinedWaits;
@@ -238,7 +307,8 @@ LogicalResult InlineCallsPass::runOnRegion(Region &region,
       // place for a later lowering to deal with.
       Region *body = nullptr;
       if (auto coroutineOp = dyn_cast<CoroutineOp>(calledOp)) {
-        if (!canInlineCoroutineAt(coroutineOp, &op)) {
+        if (!canInlineCoroutineAt(coroutineOp, &op,
+                                  &sharedStaticCoroutines)) {
           LLVM_DEBUG(llvm::dbgs()
                      << "- Skipping suspending coroutine " << op << "\n");
           continue;

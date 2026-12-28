@@ -276,6 +276,48 @@ llhd.coroutine private @waitClk(%clk: i1) {
   llhd.return
 }
 
+// A static task that may suspend shares its arguments and locals between all
+// activations. It is inlined only if a single process reaches it and its
+// storage is per module instance (`"instance"`); otherwise the activations of
+// separate copies could overlap.
+// CHECK-LABEL: @StaticTasks
+hw.module @StaticTasks(in %clk: i1) {
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.call_coroutine @staticOnce
+    llhd.call_coroutine @staticOnce(%clk) : (i1) -> ()
+    // CHECK: llhd.call_coroutine @staticTwice(%clk)
+    llhd.call_coroutine @staticTwice(%clk) : (i1) -> ()
+    // CHECK: llhd.call_coroutine @staticGlobal(%clk)
+    llhd.call_coroutine @staticGlobal(%clk) : (i1) -> ()
+    llhd.halt
+  }
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK: llhd.call_coroutine @staticTwice(%clk)
+    llhd.call_coroutine @staticTwice(%clk) : (i1) -> ()
+    llhd.halt
+  }
+}
+
+llhd.coroutine private @staticOnce(%clk: i1) attributes {llhd.static_lifetime = "instance"} {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
+llhd.coroutine private @staticTwice(%clk: i1) attributes {llhd.static_lifetime = "instance"} {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
+llhd.coroutine private @staticGlobal(%clk: i1) attributes {llhd.static_lifetime = "global"} {
+  llhd.wait (%clk : i1), ^bb1
+^bb1:
+  llhd.return
+}
+
 // A recursive coroutine cannot be fully inlined; the call that closes the
 // cycle is left in place.
 // CHECK-LABEL: @RecursiveCoroutine

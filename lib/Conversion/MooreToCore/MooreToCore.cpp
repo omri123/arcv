@@ -660,6 +660,8 @@ struct CoroutineOpConversion : public OpConversionPattern<CoroutineOp> {
     newOp.setSymVisibilityAttr(op.getSymVisibilityAttr());
     if (auto dpiExport = op->getAttr("circt.dpi.export"))
       newOp->setAttr("circt.dpi.export", dpiExport);
+    if (auto lifetime = op->getAttr("moore.static_lifetime"))
+      newOp->setAttr("llhd.static_lifetime", lifetime);
     rewriter.inlineRegionBefore(op.getBody(), newOp.getBody(),
                                 newOp.getBody().end());
     if (failed(rewriter.convertRegionTypes(&newOp.getBody(), *typeConverter,
@@ -815,15 +817,18 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
         // An argument of a task (coroutine): a reference argument refers to
         // storage of the caller that stays valid while the task waits, so the
         // wait reads it again after the suspension; a value argument does not
-        // change during the call, like a constant.
-        // An argument of a task (coroutine; a task is isolated from above,
-        // so every block argument outside the wait is one of its arguments):
-        // a reference argument refers to storage of the caller that stays
-        // valid while the task waits, so the wait reads it again after the
-        // suspension; a value argument does not change during the call, like
-        // a constant.
-        if (isa<BlockArgument>(value) && inCoroutine)
-          continue;
+        // change during the call, like a constant. The arguments are the
+        // block arguments of the coroutine's entry block; that block may
+        // already have been detached by the conversion of the coroutine's
+        // signature, in which case it has no parent. (A task is isolated from
+        // above, so a detached block here cannot be a module's.)
+        if (auto arg = dyn_cast<BlockArgument>(value); arg && inCoroutine) {
+          Block *owner = arg.getOwner();
+          Operation *parent = owner->getParentOp();
+          if (!parent || (owner->isEntryBlock() &&
+                          isa<CoroutineOp, llhd::CoroutineOp>(parent)))
+            continue;
+        }
         // Anything else must be computed inside the wait, without side
         // effects other than reads (`moore.read` and reference selects).
         if (!op || !isInsideWait(value))

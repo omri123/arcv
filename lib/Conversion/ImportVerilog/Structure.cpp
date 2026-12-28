@@ -2903,6 +2903,26 @@ Context::declareCallableImpl(const slang::ast::SubroutineSymbol &subroutine,
     // Create a coroutine for tasks (which can suspend).
     auto op = moore::CoroutineOp::create(builder, loc, qualifiedName, funcTy);
     setVisibilityAndExportAttr(op);
+    // All activations of a static task share its arguments and locals (IEEE
+    // 1800-2017 13.3.1): one copy per module instance for a task declared in
+    // a module, one copy in all for any other. Record which for a task that
+    // may suspend (activations of the others never overlap), so that calls
+    // whose activations may overlap are not inlined into separate copies.
+    SuspensionFinder suspension;
+    subroutine.getBody().visit(suspension);
+    if (subroutine.defaultLifetime == slang::ast::VariableLifetime::Static &&
+        !subroutine.thisVar && suspension.found) {
+      const slang::ast::Scope *scope = subroutine.getParentScope();
+      while (scope && (scope->asSymbol().kind ==
+                           slang::ast::SymbolKind::GenerateBlock ||
+                       scope->asSymbol().kind ==
+                           slang::ast::SymbolKind::GenerateBlockArray))
+        scope = scope->asSymbol().getParentScope();
+      bool perInstance =
+          scope && scope->asSymbol().kind == slang::ast::SymbolKind::InstanceBody;
+      op->setAttr("moore.static_lifetime",
+                  builder.getStringAttr(perInstance ? "instance" : "global"));
+    }
     lowering = std::make_unique<FunctionLowering>(op);
     insertedOp = op;
   } else {
