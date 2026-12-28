@@ -5303,9 +5303,29 @@ static void numberUnnamedBlocks(
   }
 }
 
+unsigned
+Context::getNumInstances(const slang::ast::DefinitionSymbol &definition) {
+  if (!instanceCounts) {
+    instanceCounts.emplace();
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::InstanceSymbol &inst) {
+          ++(*instanceCounts)[&inst.getDefinition()];
+          visitor.visitDefault(inst);
+        },
+        [&](auto &visitor, const slang::ast::GenerateBlockSymbol &block) {
+          if (!block.isUninstantiated)
+            visitor.visitDefault(block);
+        }));
+  }
+  return instanceCounts->lookup(&definition);
+}
+
 Context::HierName Context::getHierName(const slang::ast::Scope *scope) {
   HierName result;
   std::string text;
+  // Set for a class in a module: the name continues with the path of the
+  // module's instance instead of the path of the caller.
+  bool absoluteInstancePath = false;
   auto prepend = [&](llvm::StringRef name) {
     text = "." + name.str() + text;
   };
@@ -5388,6 +5408,35 @@ Context::HierName Context::getHierName(const slang::ast::Scope *scope) {
         scope = s;
         continue;
       }
+      // The path of the module's only instance (see the class case below).
+      if (absoluteInstancePath) {
+        for (auto *inst = body.parentInstance; inst;) {
+          // A top-level instance is named by itself.
+          auto *parent = inst->getParentScope();
+          auto name = parent && parent->asSymbol().kind ==
+                                    slang::ast::SymbolKind::Root
+                          ? std::string(inst->name)
+                          : getInstanceHierName(*inst);
+          if (name.empty()) {
+            result.exact = false;
+            result.text = text;
+            return result;
+          }
+          text = "." + name + text;
+          // `getInstanceHierName` includes the generate blocks between the
+          // instance and the module that instantiates it.
+          auto *s = inst->getParentScope();
+          while (s &&
+                 s->asSymbol().kind != slang::ast::SymbolKind::InstanceBody)
+            s = s->asSymbol().getParentScope();
+          inst = s ? s->asSymbol().as<slang::ast::InstanceBodySymbol>()
+                         .parentInstance
+                   : nullptr;
+        }
+        result.text = text.substr(1);
+        result.absolute = true;
+        return result;
+      }
       result.text = text;
       return result;
     }
@@ -5401,17 +5450,40 @@ Context::HierName Context::getHierName(const slang::ast::Scope *scope) {
       result.absolute = true;
       return result;
     case slang::ast::SymbolKind::ClassType: {
-      // A class in a package or the compilation unit: `pk.C.method`. Classes
-      // declared elsewhere are not named here.
+      // A class in a package or the compilation unit: `pk.C.method`. A class
+      // in a module that has only one instance is named after that instance,
+      // whichever instance calls the method: `top.u.C.method` (with several
+      // instances Verilator names the first one for all of them, which is
+      // left unnamed here). Specializations of parameterized classes and
+      // classes declared elsewhere are not named.
       auto *parent = sym.getParentScope();
       auto parentKind =
           parent ? parent->asSymbol().kind : slang::ast::SymbolKind::Unknown;
-      if (parentKind != slang::ast::SymbolKind::Package &&
-          parentKind != slang::ast::SymbolKind::CompilationUnit) {
+      bool named = parentKind == slang::ast::SymbolKind::Package ||
+                   parentKind == slang::ast::SymbolKind::CompilationUnit;
+      if (!named && !sym.as<slang::ast::ClassType>().genericClass) {
+        auto *s = parent;
+        while (s && (s->asSymbol().kind ==
+                         slang::ast::SymbolKind::GenerateBlock ||
+                     s->asSymbol().kind ==
+                         slang::ast::SymbolKind::GenerateBlockArray))
+          s = s->asSymbol().getParentScope();
+        auto *body =
+            s ? s->asSymbol().as_if<slang::ast::InstanceBodySymbol>()
+              : nullptr;
+        if (body)
+          named = body->getDefinition().definitionKind ==
+                      slang::ast::DefinitionKind::Module &&
+                  getNumInstances(body->getDefinition()) == 1;
+      }
+      if (!named) {
         result.exact = false;
         result.text = text;
         return result;
       }
+      absoluteInstancePath = parentKind != slang::ast::SymbolKind::Package &&
+                             parentKind !=
+                                 slang::ast::SymbolKind::CompilationUnit;
       prepend(sym.name);
       break;
     }

@@ -944,6 +944,11 @@ struct Context {
   DenseMap<const slang::ast::InstanceBodySymbol *,
            DenseMap<const slang::ast::Scope *, unsigned>>
       unnamedBlockNumbers;
+  /// The number of instances of a module in the design (see
+  /// `getHierName`). Counted on first use.
+  unsigned getNumInstances(const slang::ast::DefinitionSymbol &definition);
+  std::optional<DenseMap<const slang::ast::DefinitionSymbol *, unsigned>>
+      instanceCounts;
 
   /// Variable to track the value of the current function's implicit `this`
   /// reference
