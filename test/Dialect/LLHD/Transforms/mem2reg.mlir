@@ -1517,6 +1517,62 @@ hw.module @DisjointProjectionsPromotedIndependently(in %u: !hw.array<4xi8>, in %
   }
 }
 
+// Projections that only other processes use do not make the signal a slot of
+// this process: two processes that each write their own element of an array
+// keep writing that element (`always_comb a[0] = v; always_comb a[1] = w;`),
+// also when the other process uses the same element or a dynamic index.
+// CHECK-LABEL: @ProjectionsOfOtherProcessesIgnored
+hw.module @ProjectionsOfOtherProcessesIgnored(in %u: !hw.array<4xi8>, in %v: i8, in %w: i8, in %i: i2) {
+  %c0_i2 = hw.constant 0 : i2
+  %c1_i2 = hw.constant 1 : i2
+  // CHECK: %a = llhd.sig
+  %a = llhd.sig %u : <!hw.array<4xi8>>
+  // CHECK-NEXT: [[A0:%.+]] = llhd.sig.array_get %a[%c0_i2]
+  // CHECK-NEXT: llhd.process {
+  llhd.process {
+    // CHECK-NOT: llhd.prb
+    %1 = llhd.sig.array_get %a[%c0_i2] : <!hw.array<4xi8>>
+    // CHECK: llhd.assign [[A0]], %v
+    llhd.assign %1, %v : i8
+    // CHECK-NOT: llhd.assign %a,
+    // CHECK: llhd.halt
+    llhd.halt
+  }
+  // CHECK: [[A1:%.+]] = llhd.sig.array_get %a[%c1_i2]
+  // CHECK-NEXT: llhd.process {
+  llhd.process {
+    // CHECK-NOT: llhd.prb
+    %1 = llhd.sig.array_get %a[%c1_i2] : <!hw.array<4xi8>>
+    // CHECK: llhd.assign [[A1]], %w
+    llhd.assign %1, %w : i8
+    // CHECK-NOT: llhd.assign %a,
+    // CHECK: llhd.halt
+    llhd.halt
+  }
+  // The same element as the first process, and a dynamic index.
+  // CHECK: [[A2:%.+]] = llhd.sig.array_get %a[%c0_i2]
+  // CHECK-NEXT: llhd.process {
+  llhd.process {
+    // CHECK-NOT: llhd.prb
+    %1 = llhd.sig.array_get %a[%c0_i2] : <!hw.array<4xi8>>
+    // CHECK: llhd.assign [[A2]], %w
+    llhd.assign %1, %w : i8
+    // CHECK-NOT: llhd.assign %a,
+    // CHECK: llhd.halt
+    llhd.halt
+  }
+  // CHECK: llhd.process {
+  llhd.process {
+    // CHECK-NEXT: [[P:%.+]] = llhd.prb %a
+    // CHECK-NEXT: [[INJ:%.+]] = hw.array_inject [[P]][%i], %v
+    %1 = llhd.sig.array_get %a[%i] : <!hw.array<4xi8>>
+    llhd.assign %1, %v : i8
+    // CHECK-NEXT: llhd.assign %a, [[INJ]]
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
 // A dynamic projection can alias any of its siblings, so the parent signal is
 // promoted as a whole even though the other projection has a constant index.
 // CHECK-LABEL: @DynamicProjectionPromotesParent

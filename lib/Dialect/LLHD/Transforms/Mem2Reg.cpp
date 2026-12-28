@@ -779,6 +779,26 @@ struct PromotionTree {
   SmallVector<std::unique_ptr<Node>, 8> nodes;
 };
 
+/// Check whether a projection is used by an operation in the given region,
+/// directly or through further projections. Projections that only other
+/// regions use (the element writes of other processes) do not constrain the
+/// slots of this region.
+static bool isUsedInRegion(Operation *projection, Region &region) {
+  SmallVector<Operation *> worklist{projection};
+  while (!worklist.empty()) {
+    auto *op = worklist.pop_back_val();
+    if (region.isAncestor(op->getParentRegion()))
+      return true;
+    for (auto *user : op->getUsers()) {
+      if (region.isAncestor(user->getParentRegion()))
+        return true;
+      if (isProjection(user))
+        worklist.push_back(user);
+    }
+  }
+  return false;
+}
+
 PromotionTree::Node *PromotionTree::buildFrom(Operation *signal,
                                               Region &region) {
   // Create root node.
@@ -813,6 +833,8 @@ PromotionTree::Node *PromotionTree::buildFrom(Operation *signal,
         curNode->isSlot |= inRegion;
         accesses.push_back(user);
       } else if (isa<SigExtractOp, SigArrayGetOp, SigStructExtractOp>(user)) {
+        if (!isUsedInRegion(user, region))
+          continue;
         auto range = getProjectionRange(user);
         // We can't reason about this projection: bail out.
         if (!range)
