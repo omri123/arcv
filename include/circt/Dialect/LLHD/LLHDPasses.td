@@ -93,6 +93,10 @@ def HoistSignalsPass : Pass<"llhd-hoist-signals"> {
   let options = [
     Option<"combinationalOnly", "combinational-only", "bool", "false",
            "Only hoist probes out of `llhd.combinational` ops">,
+    Option<"markFoldedBlocking", "mark-folded-blocking", "bool", "false",
+           "Mark a hoisted nonblocking drive into which a blocking "
+           "assignment to the same slot was folded "
+           "(`llhd.blocking_folded`), for ForwardBlockingRegisters">,
   ];
 }
 

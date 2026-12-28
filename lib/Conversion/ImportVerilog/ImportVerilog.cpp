@@ -579,7 +579,13 @@ void circt::populateLlhdToCorePipeline(
     modulePM.addPass(mlir::createSROA());
   }
   modulePM.addPass(llhd::createMem2RegPass());
-  modulePM.addPass(llhd::createHoistSignalsPass());
+  {
+    // Mark the nonblocking drives that absorb a blocking write of the same
+    // process, for ForwardBlockingRegisters.
+    llhd::HoistSignalsPassOptions options;
+    options.markFoldedBlocking = true;
+    modulePM.addPass(llhd::createHoistSignalsPass(options));
+  }
   modulePM.addPass(llhd::createHoistNetsPass());
   {
     llhd::DeseqPassOptions options;

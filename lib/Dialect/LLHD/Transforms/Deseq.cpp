@@ -1826,6 +1826,13 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
     reg->setAttr("llhd.deseq_process",
                  builder.getI32IntegerAttr(*processIndex));
 
+  // Keep HoistSignals' mark of a drive into which a blocking assignment of the
+  // same process was folded: the register's variable is also written by a
+  // blocking assignment, which ForwardBlockingRegisters must know.
+  if (processIndex && drive.op->hasAttr("llhd.blocking_folded"))
+    reg->setAttr("llhd.blocking_folded", builder.getUnitAttr());
+  drive.op->removeAttr("llhd.blocking_folded");
+
   // If the original `llhd.drv` had a delta delay, turn it into an immediate
   // `llhd.assign` since the delay behavior is now captured by the register op.
   TimeAttr attr;
@@ -2210,4 +2217,8 @@ void DeseqPass::runOnOperation() {
       return;
     }
   }
+
+  // HoistSignals' mark is only meaningful on the registers created above.
+  getOperation().walk(
+      [](DriveOp driveOp) { driveOp->removeAttr("llhd.blocking_folded"); });
 }

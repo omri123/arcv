@@ -331,7 +331,8 @@ namespace {
 struct DriveHoister {
   using RangedValue = std::pair<Value, std::optional<ProjectionRange>>;
 
-  DriveHoister(ProcessOp processOp) : processOp(processOp) {}
+  DriveHoister(ProcessOp processOp, bool markFoldedBlocking)
+      : processOp(processOp), markFoldedBlocking(markFoldedBlocking) {}
   void hoist();
 
   void findHoistableSlots();
@@ -343,6 +344,15 @@ struct DriveHoister {
 
   /// The process we are hoisting drives out of.
   ProcessOp processOp;
+
+  /// Whether to mark a hoisted delta drive into which a blocking assignment
+  /// was folded (see `foldedSlots`).
+  bool markFoldedBlocking;
+
+  /// The slots whose blocking assignment was folded into their delta drive.
+  /// The fold drops the blocking write, which ForwardBlockingRegisters needs
+  /// to know about.
+  llvm::SmallDenseSet<Value, 4> foldedSlots;
 
   /// The slots for which we are trying to hoist drives. Mostly `llhd.sig` ops
   /// in practice. This establishes a deterministic order for slots, such that
@@ -488,6 +498,7 @@ void DriveHoister::collectDriveSets() {
     else
       driveOp.getEnableMutable().clear();
     assignOp.erase();
+    foldedSlots.insert(driveOp.getDriven());
     // Update the operands recorded for the delta drive at this terminator.
     auto &operands = driveSets[driveOp.getDriven()].operands[terminator];
     operands.value = DriveValue(newValue);
@@ -892,6 +903,12 @@ void DriveHoister::hoistDrives() {
     else
       newDrive =
           DriveOp::create(builder, slot.getLoc(), slot, value, delay, enable);
+    // The process also writes this slot with a blocking assignment, which the
+    // fold above dropped: record that for ForwardBlockingRegisters (via
+    // Deseq, which removes the mark).
+    if (markFoldedBlocking && foldedSlots.contains(slot))
+      newDrive->setAttr("llhd.blocking_folded",
+                        UnitAttr::get(builder.getContext()));
     LLVM_DEBUG(llvm::dbgs() << "- Add " << *newDrive << "\n");
 
     // Remove the old drives inside of the process.
@@ -934,6 +951,6 @@ void HoistSignalsPass::runOnOperation() {
   for (auto *region : regions) {
     ProbeHoister(*region).hoist();
     if (auto processOp = dyn_cast<ProcessOp>(region->getParentOp()))
-      DriveHoister(processOp).hoist();
+      DriveHoister(processOp, markFoldedBlocking).hoist();
   }
 }

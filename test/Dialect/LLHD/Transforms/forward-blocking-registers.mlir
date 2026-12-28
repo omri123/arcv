@@ -83,3 +83,19 @@ hw.module @NoForward(in %clk: !seq.clock, in %clk2: !seq.clock, in %rst: i1, in 
   %o = hw.struct_create (%r1, %r2, %r3, %r4, %r5, %r6, %mixedq) : !hw.struct<a: i8, b: i8, c: i8, d: i8, e: i8, f: i8, g: i8>
   hw.output %o : !hw.struct<a: i8, b: i8, c: i8, d: i8, e: i8, f: i8, g: i8>
 }
+
+// Not forwarded: a target that its own process also writes with a blocking
+// assignment (`q <= a; if (c) q = 7;`, marked by HoistSignals and Deseq): it
+// has no shadow copy in Verilator either. The mark is removed.
+// CHECK-LABEL: @NoForwardBlockingFolded
+hw.module @NoForwardBlockingFolded(in %clk: !seq.clock, in %c1: i8, out q: i8, out p: i8) {
+  // CHECK: [[NEXT:%.+]] = comb.add %a, %c1
+  // CHECK: %q = seq.firreg %a clock %clk {seq.nonblocking} : i8
+  // CHECK: %p = seq.firreg [[NEXT]] clock %clk {seq.nonblocking} : i8
+  // CHECK-NOT: llhd.blocking_folded
+  %next = comb.add %a, %c1 : i8
+  %a = seq.firreg %next clock %clk {llhd.deseq_process = 0 : i32} : i8
+  %q = seq.firreg %a clock %clk {llhd.blocking_folded, llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  %p = seq.firreg %a clock %clk {llhd.deseq_process = 1 : i32, seq.nonblocking} : i8
+  hw.output %q, %p : i8, i8
+}

@@ -30,16 +30,20 @@
 // - blocking writes in the reader's process (Verilator splits them into
 //   processes of their own, which may run before the writer);
 // - writer processes that also have nonblocking assignments, and nonblocking
-//   targets that are also written elsewhere (their order depends on ranks and
-//   fanout in Verilator's dependency graph);
+//   targets that are also written elsewhere or by a blocking assignment of
+//   their own process (their order depends on ranks and fanout in Verilator's
+//   dependency graph);
 // - asynchronous resets, other clocks, registers in other modules.
 //
 // Deseq records on each register the process it comes from
 // (`llhd.deseq_process`); a register of Deseq without `seq.nonblocking` comes
-// from a blocking assignment. Registers of the reader's own process are not
-// forwarded: Mem2Reg already gave the reader the values its process wrote
-// before the read, and a read before the write must see the old value. The
-// pass removes the process numbers.
+// from a blocking assignment. HoistSignals and Deseq mark a nonblocking
+// register whose process also writes its variable with a blocking assignment
+// (`llhd.blocking_folded`), since that write is folded away before Deseq.
+// Registers of the reader's own process are not forwarded: Mem2Reg already
+// gave the reader the values its process wrote before the read, and a read
+// before the write must see the old value. The pass removes the process
+// numbers and the marks.
 //
 //===----------------------------------------------------------------------===//
 
@@ -118,6 +122,12 @@ void ForwardBlockingRegistersPass::runOnOperation() {
     if (llvm::any_of(reader->getUsers(),
                      [](Operation *user) { return isa<DriveLikeOp>(user); }))
       continue;
+    // Nor a variable that its own process also writes with a blocking
+    // assignment (`q <= a; if (c) q = 7;`): Verilator gives it no shadow copy
+    // either. HoistSignals dropped that write when it folded it into the
+    // nonblocking drive, and marked the drive (`llhd.blocking_folded`).
+    if (reader->hasAttr("llhd.blocking_folded"))
+      continue;
     // Only a direct read of the other register: Verilator does not evaluate
     // combinational logic between the blocking write and the nonblocking
     // read again, unless it substitutes it into the reader, which is not
@@ -140,7 +150,9 @@ void ForwardBlockingRegistersPass::runOnOperation() {
     reader.getNextMutable().assign(getNewValue(source, builder));
   }
 
-  // The process numbers are only meaningful to this pass.
-  for (auto reg : module.getBodyBlock()->getOps<seq::FirRegOp>())
+  // The process numbers and marks are only meaningful to this pass.
+  for (auto reg : module.getBodyBlock()->getOps<seq::FirRegOp>()) {
     reg->removeAttr("llhd.deseq_process");
+    reg->removeAttr("llhd.blocking_folded");
+  }
 }
