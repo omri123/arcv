@@ -2532,6 +2532,30 @@ moore.coroutine private @myTask(%arg0: !moore.ref<l1>) {
   moore.return
 }
 
+// A change event on a select of a task's reference argument with an index
+// that is a value argument of the task (`task w(input int k, ref bit [3:0] a);
+// @(a[k]);`) is compared before and after the wait: the reference is read
+// again after the suspension, and the value argument does not change.
+// CHECK-LABEL: llhd.coroutine private @WaitSelectOfArgument
+// CHECK-SAME: (%arg0: i32, %arg1: !llhd.ref<i4>)
+moore.coroutine private @WaitSelectOfArgument(%arg0: !moore.i32, %arg1: !moore.ref<i4>) {
+  // CHECK: [[OBS:%.+]] = llhd.prb %arg1
+  // CHECK: llhd.prb %arg1
+  // CHECK: [[BEFORE:%.+]] = comb.extract {{%.+}} from 0 : (i4) -> i1
+  // CHECK: llhd.wait ([[OBS]], %arg0 : i4, i32), [[CHECK:\^.+]]
+  // CHECK: [[CHECK]]:
+  // CHECK: llhd.prb %arg1
+  // CHECK: [[AFTER:%.+]] = comb.extract {{%.+}} from 0 : (i4) -> i1
+  // CHECK: [[CHANGED:%.+]] = comb.icmp bin ne [[BEFORE]], [[AFTER]]
+  // CHECK: cf.cond_br [[CHANGED]]
+  moore.wait_event {
+    %0 = moore.read %arg1 : ref<i4>
+    %1 = moore.dyn_extract %0 from %arg0 : i4, i32 -> i1
+    moore.detect_event any %1 : i1
+  }
+  moore.return
+}
+
 // CHECK-LABEL: hw.module @CoroutineLowering
 moore.module @CoroutineLowering() {
   %clk = moore.variable : <l1>

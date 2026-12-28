@@ -784,6 +784,8 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
     // `moore.read`s and constants. A value defined outside the wait (a module
     // port, say) is the same SSA value before and after, so a comparison would
     // never see a change.
+    bool inCoroutine = op->getParentOfType<CoroutineOp>() ||
+                       op->getParentOfType<llhd::CoroutineOp>();
     auto isComparable = [&](Value input) {
       if (!isa<IntType>(input.getType()))
         return false;
@@ -809,6 +811,18 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
         if (op && op->hasTrait<OpTrait::ConstantLike>())
           continue;
         if (op && isModuleStorage(op))
+          continue;
+        // An argument of a task (coroutine): a reference argument refers to
+        // storage of the caller that stays valid while the task waits, so the
+        // wait reads it again after the suspension; a value argument does not
+        // change during the call, like a constant.
+        // An argument of a task (coroutine; a task is isolated from above,
+        // so every block argument outside the wait is one of its arguments):
+        // a reference argument refers to storage of the caller that stays
+        // valid while the task waits, so the wait reads it again after the
+        // suspension; a value argument does not change during the call, like
+        // a constant.
+        if (isa<BlockArgument>(value) && inCoroutine)
           continue;
         // Anything else must be computed inside the wait, without side
         // effects other than reads (`moore.read` and reference selects).
