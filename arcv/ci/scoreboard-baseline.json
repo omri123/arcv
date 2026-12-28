@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT d15a8a3",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT d15a8a3; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e277e53",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT e277e53; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -46,7 +46,7 @@
      "tests": 27
     },
     "13": {
-     "arc_build": 8,
+     "arc_build": 12,
      "cv": 12,
      "tests": 13
     },
@@ -116,7 +116,7 @@
      "tests": 71
     },
     "7": {
-     "arc_build": 41,
+     "arc_build": 42,
      "cv": 73,
      "tests": 102
     },
@@ -139,15 +139,15 @@
     "tests": 71
    },
    "simulation": {
-    "arc_build": 115,
-    "arc_sim": 93,
+    "arc_build": 120,
+    "arc_sim": 97,
     "arc_sim_unchecked": 21,
-    "arc_sim_wrong": 0,
+    "arc_sim_wrong": 1,
     "cv": 181,
     "tests": 257
    },
    "total": {
-    "arc_build": 392,
+    "arc_build": 397,
     "cv": 494,
     "tests": 668
    },
@@ -235,7 +235,7 @@
   },
   "probe/d09_sva": {
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.delay': %16 = \"ltl.delay\"(%2) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
+    "arc_build": "error: failed to legalize operation 'ltl.delay': %14 = \"ltl.delay\"(%2) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
    },
    "feature": "concurrent assertion (SVA) + cover property",
    "kind": "design",
@@ -1855,13 +1855,10 @@
   "sv-tests/chapter-13/13.3--task-label.sv": {
    "category": "should-pass",
    "chapter": "13",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'llhd.call_coroutine': \"llhd.call_coroutine\"() <{callee = @mytask}> : () -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1869,13 +1866,10 @@
   "sv-tests/chapter-13/13.3--task.sv": {
    "category": "should-pass",
    "chapter": "13",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'llhd.call_coroutine': \"llhd.call_coroutine\"() <{callee = @mytask}> : () -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1883,13 +1877,10 @@
   "sv-tests/chapter-13/13.3.1--task-automatic.sv": {
    "category": "should-pass",
    "chapter": "13",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'llhd.call_coroutine': \"llhd.call_coroutine\"() <{callee = @mytask}> : () -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -1898,12 +1889,12 @@
    "category": "should-pass",
    "chapter": "13",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'llhd.call_coroutine': \"llhd.call_coroutine\"(%3) <{callee = @mytask}> : (i32) -> ()"
+    "arc_sim": "assert failed: ( 1 != 1)"
    },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "wrong",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -2226,7 +2217,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.implication': %19 = \"ltl.implication\"(%17, %18) : (i1, i1) -> !ltl.property"
+    "arc_build": "error: failed to legalize operation 'ltl.implication': %19 = \"ltl.implication\"(%18, %17) : (i1, i1) -> !ltl.property"
    },
    "simulation": false,
    "stages": {
@@ -2286,7 +2277,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.implication': %15 = \"ltl.implication\"(%13, %14) : (i1, i1) -> !ltl.property"
+    "arc_build": "error: failed to legalize operation 'ltl.implication': %15 = \"ltl.implication\"(%14, %13) : (i1, i1) -> !ltl.property"
    },
    "simulation": false,
    "stages": {
@@ -2306,7 +2297,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.clocked_assert': \"verif.clocked_assert\"(%10, %11) <{edge = 0 : i32}> : (i1, i1) -> ()"
+    "arc_build": "error: failed to legalize operation 'verif.clocked_assert': \"verif.clocked_assert\"(%11, %10) <{edge = 0 : i32}> : (i1, i1) -> ()"
    },
    "simulation": false,
    "stages": {
@@ -2333,7 +2324,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'verif.clocked_assume': \"verif.clocked_assume\"(%10, %11) <{edge = 0 : i32}> : (i1, i1) -> ()"
+    "arc_build": "error: failed to legalize operation 'verif.clocked_assume': \"verif.clocked_assume\"(%11, %10) <{edge = 0 : i32}> : (i1, i1) -> ()"
    },
    "simulation": false,
    "stages": {
@@ -2559,7 +2550,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.delay': %15 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
+    "arc_build": "error: failed to legalize operation 'ltl.delay': %14 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
    },
    "simulation": false,
    "stages": {
@@ -2579,7 +2570,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.delay': %15 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
+    "arc_build": "error: failed to legalize operation 'ltl.delay': %14 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
    },
    "simulation": false,
    "stages": {
@@ -2599,7 +2590,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.delay': %15 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
+    "arc_build": "error: failed to legalize operation 'ltl.delay': %14 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
    },
    "simulation": false,
    "stages": {
@@ -2612,7 +2603,7 @@
    "category": "should-pass",
    "chapter": "16",
    "errors": {
-    "arc_build": "error: failed to legalize operation 'ltl.delay': %15 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
+    "arc_build": "error: failed to legalize operation 'ltl.delay': %14 = \"ltl.delay\"(%13) <{delay = 1 : i64, length = 0 : i64}> : (i1) -> !ltl.sequence"
    },
    "simulation": false,
    "stages": {
@@ -8107,7 +8098,7 @@
    "category": "should-pass",
    "chapter": "7",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.call' op operand type mismatch: operand #0"
+    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
    },
    "simulation": true,
    "stages": {
@@ -8120,13 +8111,10 @@
   "sv-tests/chapter-7/arrays/unpacked/subroutines.sv": {
    "category": "should-pass",
    "chapter": "7",
-   "errors": {
-    "arc_build": "error: failed to legalize operation 'llhd.call_coroutine' that was explicitly marked illegal: \"llhd.call_coroutine\"(%10) <{callee = @fun}> : (!hw.array<3xi32>) -> ()"
-   },
    "simulation": true,
    "stages": {
-    "arc_build": "fail",
-    "arc_sim": "blocked",
+    "arc_build": "pass",
+    "arc_sim": "pass",
     "cv": "pass"
    },
    "suite": "sv-tests"
@@ -8146,7 +8134,7 @@
    "category": "should-pass",
    "chapter": "7",
    "errors": {
-    "arc_build": "error: 'arc.coroutine.call' op operand type mismatch: operand #0"
+    "arc_build": "error: 'arc.coroutine.instance' op is on a combinational loop"
    },
    "simulation": true,
    "stages": {
