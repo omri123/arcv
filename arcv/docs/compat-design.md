@@ -359,6 +359,14 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
 - A process resumed by a clock edge sees the values that registers on that clock had
   before the edge, as with Verilator: `$display`, conditions and assertions in a clocked
   process print and test pre-edge values (cases `display_edge`, `counter`).
+- `eval()` evaluates the model again while its next wake-up is the current time: a process
+  that waits for `#0` resumes in the same time step, before `eval()` returns, as with
+  Verilator (case `zero_delay`; before, such a process never resumed). A time step that never
+  ends stops with Verilator's error (`Inactive region did not converge after '--converge-limit'
+  of N tries`, N = `--converge-limit`, default 10000). `--sched-zero-delay`
+  is accepted without effect: Verilator's default already gives full `#0` support to every
+  design that can execute one. `--no-sched-zero-delay` stays rejected (Verilator stops at
+  run time on an executed `#0`; the model would continue).
 - `eventsPending()` / `nextTimeSlot()` are mapped to Arc's "next wake-up" slot. Delays in
   an `initial` block driven this way give Verilator's result (case `delays`).
 - `final()` stores the context time and the inputs, as `eval()` does, and runs the final

@@ -85,6 +85,10 @@ IGNORED_FLAGS = {
     "debug-check": "Verilator internal checks",
     "no-debug-check": "Verilator internal checks",
     "quiet-build": "the build's output goes to a log file, not to the console",
+    # Verilator's default already gives full `#0` support to every design that
+    # can execute one (a `#0` or a delay unknown at compile time); arcv always
+    # does.
+    "sched-zero-delay": "#0 delays always have full scheduling support",
     "no-unlimited-stack": "the model does not change the stack limit",
     "fdedup": "Verilator optimizer switch",
     "debug-partition": "Verilator internal checks",
@@ -107,7 +111,7 @@ IGNORED_VALUED = {
     "unroll-count": "", "unroll-stmts": "",
     "output-split": "", "output-split-cfuncs": "", "output-split-ctrace": "",
     "output-groups": "",
-    "converge-limit": "", "inline-mult": "", "if-depth": "",
+    "inline-mult": "", "if-depth": "",
     "compiler": "", "clk": "", "decorations": "",
     "trace-depth": "", "trace-max-array": "", "trace-max-width": "",
     "trace-threads": "",
@@ -171,6 +175,7 @@ Implemented:
   -CFLAGS <f>  -LDFLAGS <f>  -MAKEFLAGS <f>  -j [<n>] | --build-jobs <n>
   --make gmake   -O0..-O3   --getenv <var>   --get-supported <feature>
   --runtime-debug   --prof-c   --compiler-include <h>   --generate-key
+  --converge-limit <n> (time steps that never end: `#0` loops)
   --version  -V  --help  --help-compat
 
 Accepted and ignored (no effect, and no difference in the simulation):
@@ -233,6 +238,7 @@ class Options:
         self.searchdirs = []  # -I, +incdir+ and -y directories in command-line order
         self.compiler_includes = []  # --compiler-include headers (absolute paths)
         self.profc = False  # --prof-c / --prof-cfuncs: build with the profiler (-pg)
+        self.converge_limit = 10000  # --converge-limit (Verilator's default)
 
 
 VERILOG_EXT = (".v", ".sv", ".vh", ".svh", ".vp", ".svp", ".vlt", ".verilog")
@@ -392,6 +398,11 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.timing = True
             elif name == "no-timing":
                 opts.timing = False
+            elif name == "converge-limit":
+                v = value(a)
+                if not v.isdigit():
+                    die(f"option '{a}' requires a number")
+                opts.converge_limit = max(1, int(v))
             elif name == "relative-includes":
                 opts.relative_includes = True
             elif name == "hierarchical":
@@ -1019,7 +1030,7 @@ class {p}___024root {{
 
 
 def gen_source(p, top, ports, sym, trace_code, tunit=-12, tprec=-12, stop_site=None,
-               model_reports_stop=False):
+               model_reports_stop=False, converge_limit=10000):
     shadows = "\n".join(f"    {x.ctype} {x.cname}{{}};" for x in ports if not x.aliased)
     inits = []
     for x in ports:
@@ -1195,7 +1206,22 @@ void {p}::eval_step() {{
     }}
     uint64_t status;
     if (!impl.terminationSeen) {{
-        status = impl.call([&] {{ return arcRuntimeEval(impl.instance); }});
+        status = impl.call([&] {{
+            uint64_t st = arcRuntimeEval(impl.instance);
+            // A process that waits for `#0` wakes again in this time step:
+            // Verilator's eval() runs it before returning, and nextTimeSlot()
+            // only names later times.  Evaluate until nothing is due now.
+            // As with Verilator, a time step that never ends (a process that
+            // keeps waiting for `#0`) is an error after --converge-limit tries.
+            for (uint64_t n = 0; st == 0 && impl.slot(kArcNextWakeupFs) == impl.slot(kArcTimeFs);
+                 ++n) {{
+                if (n == {converge_limit}u)
+                    VL_FATAL_MT("{top}", 0, "", "Inactive region did not converge after "
+                                "'--converge-limit' of {converge_limit} tries");
+                st = arcRuntimeEval(impl.instance);
+            }}
+            return st;
+        }});
     }} else {{
         // A Verilator model keeps evaluating after $finish: processes woken
         // by input changes still run.  The Arc runtime would skip the model,
@@ -2193,7 +2219,7 @@ def main(argv):
         write(f"{prefix}__pch.h", pch)
         stop_site = stop_sites[0] if len(stop_sites) == 1 else None
         write(f"{prefix}.cpp", gen_source(prefix, top, ports, own_sym, trace_code, tunit, tprec,
-                                          stop_site, self_stop))
+                                          stop_site, self_stop, opts.converge_limit))
         if opts.main:
             main_cpp = os.path.join(mdir, f"{prefix}__main.cpp")
             write(f"{prefix}__main.cpp", gen_main(prefix, top, opts.timing, delays))

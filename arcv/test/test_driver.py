@@ -800,6 +800,42 @@ class Flow(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"^VL-KEY-[A-Za-z0-9+/]{86}==\n$")
 
+    def test_zero_delay(self):
+        """`#0` wakes the process again in the same time step, as with Verilator 5.054
+        (output recorded from it, with and without --sched-zero-delay)."""
+        expect = ["x=2 t=0", "i=5 t=0", "one t=1", "end t=3",
+                  "- zero_delay.sv:13: Verilog $finish"]
+        for i, flags in enumerate(([], ["--sched-zero-delay"])):
+            mdir = os.path.join(self.dir, f"z{i}")
+            p = run_arcv("--binary", "-j", "2", "--Mdir", mdir, *flags,
+                         os.path.join(CASES, "zero_delay.sv"))
+            self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+            r = subprocess.run([os.path.join(mdir, "Vzero_delay")], capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(r.returncode, 0)
+            out = r.stdout.replace(CASES + os.sep, "").splitlines()
+            self.assertEqual(out[:len(expect)], expect)
+        # Two processes: one reads what the other writes between `#0` steps.
+        mdir = os.path.join(self.dir, "two")
+        p = run_arcv("--binary", "-j", "2", "--Mdir", mdir, os.path.join(CASES, "zero_delay_two.sv"))
+        self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+        r = subprocess.run([os.path.join(mdir, "Vzero_delay_two")], capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.stdout.splitlines()[:2], ["b=12334 a=4 t=0", "a=4"])
+
+    def test_zero_delay_forever(self):
+        """A time step that never ends stops with Verilator's error after --converge-limit tries."""
+        for flags, limit in (([], 10000), (["--converge-limit", "50"], 50)):
+            mdir = os.path.join(self.dir, f"f{limit}")
+            p = run_arcv("--binary", "-j", "2", "--Mdir", mdir, *flags,
+                         os.path.join(CASES, "zero_delay_forever.sv"))
+            self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+            r = subprocess.run([os.path.join(mdir, "Vzero_delay_forever")], capture_output=True,
+                               text=True, timeout=60)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("Inactive region did not converge after '--converge-limit' of "
+                          f"{limit} tries", r.stdout + r.stderr)
+
     def test_delays_need_timing(self):
         """Delays without --timing are an error, not a silently different simulation."""
         src = os.path.join(CASES, "delays.sv")
