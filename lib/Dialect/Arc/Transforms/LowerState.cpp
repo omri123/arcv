@@ -174,6 +174,10 @@ struct ModuleLowering {
   /// The values that have already been lowered.
   DenseMap<std::pair<Value, Phase>, Value> loweredValues;
 
+  /// The time-zero runs of static trigger blocks that are emitted after all
+  /// coroutines (see `lower(CoroutineInstanceOp)`).
+  SmallVector<std::function<void()>> deferredTimeZeroRuns;
+
   /// The allocated input ports.
   SmallVector<Value> allocatedInputs;
   /// The allocated states as a mapping from op results to `arc.alloc_state`
@@ -267,7 +271,6 @@ struct ModuleLowering {
   /// `isStaticTrigger`.
   bool isStaticTrigger(CoroutineInstanceOp op);
   bool isTriggerNetLogic(Value value);
-  bool isTriggerBlock(CoroutineInstanceOp op);
   DenseMap<Operation *, bool> staticTriggers;
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
@@ -348,23 +351,23 @@ LogicalResult ModuleLowering::run() {
   // Lower the coroutine instances first, in the order in which the events they
   // are sensitive to occur. A process that is resumed by a clock edge runs
   // before the processes resumed by the state elements that update on that
-  // edge. Among coroutines resumed at the same rank, blocks triggered by their
-  // events (see `isTriggerBlock`) run after the others, as in Verilator, which
-  // resumes the processes waiting for time or events (and, at time zero,
-  // starts the `initial` blocks) before it runs the blocks triggered in that
-  // step: a `$fatal` in an `initial` block ends the simulation before a block
-  // triggered at time zero runs, and the lines the processes print come
-  // first. This only affects the order of side effects, such as the lines
-  // printed during one evaluation. Everything a coroutine depends on is
-  // lowered on demand, before it.
-  SmallVector<std::pair<std::pair<unsigned, bool>, CoroutineInstanceOp>>
-      coroutines;
+  // edge. This only affects the order of side effects, such as the lines
+  // printed during one evaluation. Everything a coroutine depends on is lowered
+  // on demand.
+  SmallVector<std::pair<unsigned, CoroutineInstanceOp>> coroutines;
   for (auto op : moduleOp.getBodyBlock()->getOps<CoroutineInstanceOp>())
-    coroutines.push_back({{getWakeRank(op), isTriggerBlock(op)}, op});
+    coroutines.push_back({getWakeRank(op), op});
   llvm::stable_sort(coroutines, llvm::less_first());
   for (auto [rank, op] : coroutines)
     if (failed(lowerOp(op)))
       return failure();
+
+  // At time zero, Verilator runs every `initial` block up to its first wait
+  // before any block triggered by an event. The time-zero run of a static
+  // trigger block whose results nothing reads therefore comes after all
+  // coroutines (see `lower(CoroutineInstanceOp)`).
+  for (auto &emit : deferredTimeZeroRuns)
+    emit();
 
   // Lower the remaining ops.
   for (auto &op : moduleOp.getOps()) {
@@ -1487,14 +1490,6 @@ bool ModuleLowering::isTriggerNetLogic(Value value) {
   // a child, a supply net): Verilator folds the net and never triggers the
   // block, whatever its readers.
   return variable;
-}
-
-/// Whether a coroutine instance is a block that its events trigger, as
-/// ImportVerilog marks it (`seq.static_trigger` or `seq.trigger_block`: an
-/// `always @(...) S` block whose `S` cannot suspend). Verilator runs such
-/// blocks after the processes that resume in the same time step (see `run`).
-bool ModuleLowering::isTriggerBlock(CoroutineInstanceOp op) {
-  return op->hasAttr("seq.static_trigger") || op->hasAttr("seq.trigger_block");
 }
 
 /// If the signal probed by `op` is only assigned results of one coroutine
@@ -2684,7 +2679,7 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
 
   // Call the coroutine with the given arguments and store what it returns.
   // Returns the new observe mask (null if the coroutine has no arguments).
-  auto emitCall = [&](ValueRange callInputs) -> Value {
+  auto emitCall = [=, &module = module](ValueRange callInputs) mutable -> Value {
     auto oldState = StateReadOp::create(module.builder, loc, stateSlot);
     auto oldPc = StateReadOp::create(module.builder, loc, pcSlot);
 
@@ -2761,12 +2756,56 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       auto notStarted =
           comb::XorOp::create(module.builder, loc, started, trueValue);
       rerun = comb::AndOp::create(module.builder, loc, rerun, notStarted);
-      rerun = comb::AndOp::create(module.builder, loc, rerun, changeAllowed);
       StateWriteOp::create(module.builder, loc, startedSlot, trueValue);
-      auto rerunOp = scf::IfOp::create(module.builder, loc, rerun,
-                                       /*withElseRegion=*/false);
-      module.builder.setInsertionPoint(rerunOp.thenYield());
-      emitCall(inputs);
+      if (op->use_empty()) {
+        // Nothing reads the block's results: its time-zero run (the event at
+        // time zero) is emitted after all coroutines, as in Verilator, where
+        // every `initial` block runs up to its first wait before any
+        // triggered block. Only the time-zero run moves; later runs stay here.
+        auto rerunSlot = AllocStateOp::create(
+            module.allocBuilder, loc,
+            StateType::get(module.builder.getI1Type()), module.storageArg);
+        StateWriteOp::create(
+            module.builder, loc, rerunSlot,
+            comb::AndOp::create(module.builder, loc, rerun, changeAllowed));
+        SmallVector<Value> callInputs(inputs.begin(), inputs.end());
+        Value arcContext = module.arcContext;
+        module.deferredTimeZeroRuns.push_back([=, &module = module]() mutable {
+          auto &builder = module.builder;
+          auto i8Type = builder.getI8Type();
+          auto pending = StateReadOp::create(builder, loc, rerunSlot);
+          auto falseValue =
+              hw::ConstantOp::create(builder, loc, builder.getI1Type(), 0);
+          StateWriteOp::create(builder, loc, rerunSlot, falseValue);
+          // A `$fatal` or `$stop` before it in this evaluation ends the
+          // simulation before the block runs.
+          auto status =
+              GetTerminationStatusOp::create(builder, loc, arcContext);
+          auto failureStatus =
+              hw::ConstantOp::create(builder, loc, i8Type, kTerminateFailure);
+          auto notFailed = comb::ICmpOp::create(
+              builder, loc, comb::ICmpPredicate::ne, status, failureStatus);
+          auto run = comb::AndOp::create(builder, loc, pending, notFailed);
+          auto runOp =
+              scf::IfOp::create(builder, loc, run, /*withElseRegion=*/false);
+          {
+            OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPoint(runOp.thenYield());
+            emitCall(callInputs);
+          }
+          auto curWakeup = StateReadOp::create(builder, loc, wakeupSlot);
+          auto nextWakeup = GetNextWakeupOp::create(builder, loc, arcContext);
+          auto minWakeup =
+              arith::MinUIOp::create(builder, loc, curWakeup, nextWakeup);
+          SetNextWakeupOp::create(builder, loc, arcContext, minWakeup);
+        });
+      } else {
+        rerun = comb::AndOp::create(module.builder, loc, rerun, changeAllowed);
+        auto rerunOp = scf::IfOp::create(module.builder, loc, rerun,
+                                         /*withElseRegion=*/false);
+        module.builder.setInsertionPoint(rerunOp.thenYield());
+        emitCall(inputs);
+      }
     }
   }
 

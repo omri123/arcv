@@ -689,22 +689,6 @@ hw.module @StaticTriggerNets(in %a: i8) {
   }
 }
 
-// The marker of a block triggered by its events is kept too.
-
-// CHECK-LABEL: hw.module @TriggerBlock
-// CHECK: arc.coroutine.instance @TriggerBlock.llhd.process(%a) sensitive [true] {seq.trigger_block}
-hw.module @TriggerBlock(in %a: i8) {
-  llhd.process attributes {seq.trigger_block} {
-    cf.br ^bb1
-  ^bb1:
-    llhd.wait (%a : i8), ^bb2
-  ^bb2:
-    %f = sim.fmt.dec %a : i8
-    sim.proc.print %f
-    cf.br ^bb1
-  }
-}
-
 // A `ub.unreachable` (after a `$fatal`) halts the process with zero results.
 // CHECK-LABEL: arc.coroutine.define @Unreachable.llhd.process
 // CHECK-SAME: ({{%.+}}: i1) -> (i32, i1, i1, i64)

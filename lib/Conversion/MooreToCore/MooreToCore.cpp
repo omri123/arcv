@@ -594,8 +594,6 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
       newOp->setAttr("seq.static_trigger", rewriter.getUnitAttr());
     if (auto nets = op->getAttr("seq.trigger_nets"))
       newOp->setAttr("seq.trigger_nets", nets);
-    if (op->hasAttr("seq.trigger_block"))
-      newOp->setAttr("seq.trigger_block", rewriter.getUnitAttr());
     // Keep the mark of a design that can finish (see ImportVerilog).
     if (op->hasAttr("llhd.design_finishes"))
       newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());

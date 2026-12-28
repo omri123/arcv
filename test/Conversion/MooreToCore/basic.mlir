@@ -1145,13 +1145,6 @@ moore.module @Procedures() {
     moore.return
   }
 
-  // The marker of a block triggered by its events is kept.
-  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.trigger_block} {
-  moore.procedure always attributes {seq.trigger_block} {
-    func.call @dummyA() : () -> ()
-    moore.return
-  }
-
   // The marker of a static trigger block is kept.
   // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.static_trigger} {
   moore.procedure always attributes {seq.static_trigger} {

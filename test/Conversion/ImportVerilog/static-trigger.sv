@@ -93,37 +93,37 @@ module StaticTrigger;
   // operator, a cast, a function call: not a static trigger. Logic of
   // variables without a concatenation is a simple clock (see
   // simple-clock.sv).
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge {a[2], b[0]}) $display("c1");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge {2{en}}) $display("c2");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(negedge {a[1], {b[0], en}}) $display("c3");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge (en & {a[0], b[0]})) $display("c4");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge {a, b}[0]) $display("c8");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge (en ? a[0] : b[0])) $display("c5");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge bit'(a)) $display("c6");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge f(a)) $display("c7");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge ps) $display("c9");
   // A variable index (it may be out of range).
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(posedge a[idx]) $display("c10");
 
   // A change event on a select or an expression: not a static trigger; a
   // simple clock if it is logic of variables.
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a[0]) $display("s");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a[2:1]) $display("r");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(a + b) $display("e");
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
+  // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(b or a[0]) $display("m");
 
   // The event control is a statement of the body, not the body: a process.
@@ -155,10 +155,10 @@ module HierTrigger;
   always @(u.x) $display("down");
   // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
   always @(u.n or v[1].x) $display("net, array");
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(u.g.y) $display("generate");
   // A select of one is not a whole variable.
-  // CHECK: moore.procedure always attributes {seq.trigger_block} {
+  // CHECK: moore.procedure always {
   always @(u.x[0]) $display("select");
 endmodule
 
@@ -227,19 +227,4 @@ endmodule
 
 module TriggerNetsAdd(input logic [7:0] d, output logic [7:0] r);
   assign r = d + 1;
-endmodule
-
-// Any other `always @(...) S` block whose `S` cannot suspend is a block that
-// Verilator triggers by its events too (`seq.trigger_block`); a block that
-// waits inside its body is not.
-// CHECK-LABEL: moore.module @TriggerBlocks
-module TriggerBlocks;
-  bit [3:0] a;
-  int n;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.trigger_block} {
-  always @(a[1]) n++;
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
-  always begin @(a[1]); n++; end
-  // CHECK: moore.procedure always attributes {seq.simple_clock} {
-  always @(a[1]) begin #1 n++; end
 endmodule
