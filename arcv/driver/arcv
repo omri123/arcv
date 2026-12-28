@@ -402,7 +402,12 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 v = value(a)
                 if not v.isdigit():
                     die(f"option '{a}' requires a number")
-                opts.converge_limit = max(1, int(v))
+                # Below 2, Verilator stops in its settle and active regions too,
+                # which the model does not count: refuse rather than differ.
+                if int(v) < 2:
+                    die(f"unsupported: {a} {v} (with a limit below 2 Verilator also stops in "
+                        "regions other than the zero-delay one, which arcv does not count)")
+                opts.converge_limit = int(v)
             elif name == "relative-includes":
                 opts.relative_includes = True
             elif name == "hierarchical":
@@ -1213,12 +1218,13 @@ void {p}::eval_step() {{
             // only names later times.  Evaluate until nothing is due now.
             // As with Verilator, a time step that never ends (a process that
             // keeps waiting for `#0`) is an error after --converge-limit tries.
-            for (uint64_t n = 0; st == 0 && impl.slot(kArcNextWakeupFs) == impl.slot(kArcTimeFs);
-                 ++n) {{
-                if (n == {converge_limit}u)
-                    VL_FATAL_MT("{top}", 0, "", "Inactive region did not converge after "
-                                "'--converge-limit' of {converge_limit} tries");
+            for (uint64_t n = 0; st == 0 && impl.slot(kArcNextWakeupFs) == impl.slot(kArcTimeFs);) {{
                 st = arcRuntimeEval(impl.instance);
+                if (++n == {converge_limit}u) {{
+                    {p}__arcvFlushModelOutput();
+                    VL_FATAL_MT("", 0, "", "DIDNOTCONVERGE: Inactive region did not converge after "
+                                "'--converge-limit' of {converge_limit} tries");
+                }}
             }}
             return st;
         }});

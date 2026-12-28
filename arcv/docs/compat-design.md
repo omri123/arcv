@@ -362,8 +362,12 @@ used as data, a latch, `eval()` without an input change, and two clocks rising i
 - `eval()` evaluates the model again while its next wake-up is the current time: a process
   that waits for `#0` resumes in the same time step, before `eval()` returns, as with
   Verilator (case `zero_delay`; before, such a process never resumed). A time step that never
-  ends stops with Verilator's error (`Inactive region did not converge after '--converge-limit'
-  of N tries`, N = `--converge-limit`, default 10000). `--sched-zero-delay`
+  ends stops as with Verilator once the number of `#0` passes in one `eval()` call reaches
+  `--converge-limit` (default 10000): `%Error-DIDNOTCONVERGE: Inactive region did not converge
+  after '--converge-limit' of N tries`, `Aborting...`, exit status 1, after the model's own output
+  of that call. The limit applies only to these `#0` passes, not to Verilator's other regions
+  (active, NBA, settle), which the model does not count; a limit below 2, which stops Verilator in
+  those regions too, is refused. `--sched-zero-delay`
   is accepted without effect: Verilator's default already gives full `#0` support to every
   design that can execute one. `--no-sched-zero-delay` stays rejected (Verilator stops at
   run time on an executed `#0`; the model would continue).

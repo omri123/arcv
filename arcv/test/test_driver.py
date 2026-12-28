@@ -824,7 +824,9 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.stdout.splitlines()[:2], ["b=12334 a=4 t=0", "a=4"])
 
     def test_zero_delay_forever(self):
-        """A time step that never ends stops with Verilator's error after --converge-limit tries."""
+        """A time step that never ends stops with Verilator's error once the number of `#0`
+        passes reaches --converge-limit; the model's own output comes first (output and
+        exit status recorded from Verilator 5.054)."""
         for flags, limit in (([], 10000), (["--converge-limit", "50"], 50)):
             mdir = os.path.join(self.dir, f"f{limit}")
             p = run_arcv("--binary", "-j", "2", "--Mdir", mdir, *flags,
@@ -832,9 +834,28 @@ class Flow(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr[-4000:])
             r = subprocess.run([os.path.join(mdir, "Vzero_delay_forever")], capture_output=True,
                                text=True, timeout=60)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn("Inactive region did not converge after '--converge-limit' of "
-                          f"{limit} tries", r.stdout + r.stderr)
+            self.assertEqual(r.returncode, 1)
+            self.assertEqual((r.stdout + r.stderr).splitlines(),
+                             ["start",
+                              "%Error-DIDNOTCONVERGE: Inactive region did not converge after "
+                              f"'--converge-limit' of {limit} tries", "Aborting..."])
+        # Exactly the limit: three `#0` passes with --converge-limit 3 already fail.
+        mdir = os.path.join(self.dir, "f3")
+        p = run_arcv("--binary", "-j", "2", "--Mdir", mdir, "--converge-limit", "3",
+                     os.path.join(CASES, "zero_delay_three.sv"))
+        self.assertEqual(p.returncode, 0, p.stderr[-4000:])
+        r = subprocess.run([os.path.join(mdir, "Vzero_delay_three")], capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual((r.stdout + r.stderr).splitlines(),
+                         ["three",
+                          "%Error-DIDNOTCONVERGE: Inactive region did not converge after "
+                          "'--converge-limit' of 3 tries", "Aborting..."])
+        # A limit below 2 is refused: Verilator then stops in other regions as well.
+        p = run_arcv("--binary", "--Mdir", os.path.join(self.dir, "f1"), "--converge-limit", "1",
+                     os.path.join(CASES, "zero_delay_three.sv"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("unsupported: --converge-limit 1", p.stderr)
 
     def test_delays_need_timing(self):
         """Delays without --timing are an error, not a silently different simulation."""
