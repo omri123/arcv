@@ -169,3 +169,24 @@ func.func @Aggregate(%c: i1, %a: !hw.array<2xi8>, %x: i8) -> !hw.array<2xi8> {
   %m = comb.mux %c, %t2, %a : !hw.array<2xi8>
   return %m : !hw.array<2xi8>
 }
+
+// The condition of one group is a mux of another group that is converted
+// first; the second branch uses the first branch's result.
+// CHECK-LABEL: func.func @CondFromMux
+func.func @CondFromMux(%c: i1, %d: i1, %a: i8, %b: i8) -> (i8, i8) {
+  // CHECK:      [[R:%.+]]:2 = scf.if %arg0 -> (i1, i8) {
+  // CHECK:      [[N:%.+]] = scf.if [[R]]#0 -> (i8) {
+  // CHECK-NEXT:   comb.add
+  // CHECK-NEXT:   comb.mul
+  // CHECK:      return [[N]], [[R]]#1
+  %t0 = comb.icmp eq %a, %b : i8
+  %t1 = comb.xor %t0, %d : i1
+  %m = comb.mux %c, %t1, %d : i1
+  %u0 = comb.add %a, %b : i8
+  %u1 = comb.mul %u0, %a : i8
+  %n = comb.mux %m, %u1, %b : i8
+  %v0 = comb.sub %a, %b : i8
+  %v1 = comb.and %v0, %a : i8
+  %m2 = comb.mux %c, %v1, %a : i8
+  return %n, %m2 : i8, i8
+}

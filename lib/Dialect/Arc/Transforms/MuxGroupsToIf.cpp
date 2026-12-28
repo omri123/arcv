@@ -279,6 +279,9 @@ bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
       thenValues.push_back(mux.getTrueValue());
       elseValues.push_back(mux.getFalseValue());
     }
+    // The muxes' current condition: if it was the result of a mux of an
+    // earlier group, it has been replaced by that group's `scf.if` result.
+    cond = muxes.front().getCond();
     OpBuilder builder(point);
     auto ifOp =
         scf::IfOp::create(builder, point->getLoc(), types, cond,
