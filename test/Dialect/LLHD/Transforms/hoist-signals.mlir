@@ -489,8 +489,8 @@ func.func private @use_i42(%arg0: i42)
 func.func private @use_inout_i42(%arg0: !llhd.ref<i42>)
 func.func private @maybe_side_effecting()
 
-// A uniform constant drive is only hoisted as a constant if the process cannot
-// observe the signal's initializer before its first suspension.
+// A uniform constant drive is only hoisted as a constant if the process does
+// not read the signal. Otherwise the process keeps being the signal's writer.
 // CHECK-LABEL: @ConstantDriveOfSignalWithInit
 hw.module @ConstantDriveOfSignalWithInit() {
   %c3_i42 = hw.constant 3 : i42
@@ -521,21 +521,70 @@ hw.module @ConstantDriveOfSignalWithInit() {
     llhd.halt
   }
   // CHECK: llhd.drv %b, %c3_i42{{.*}} after
-  // The process reads `c`, but drives it with its initializer: the constant is
-  // hoisted directly.
+  // The process reads `c` and drives it with its initializer: the constant is
+  // still carried through a process result.
   // CHECK: %c = llhd.sig
   %c = llhd.sig %c3_i42 : <i42>
   %pc = llhd.prb %c : i42
-  // CHECK: llhd.process {
+  // CHECK: [[RC:%.+]] = llhd.process -> i42 {
   llhd.process {
     func.call @use_i42(%pc) : (i42) -> ()
     // CHECK-NOT: llhd.drv
     llhd.drv %c, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt %c3_i42{{.*}} : i42
+    llhd.halt
+  }
+  // CHECK: llhd.drv %c, [[RC]] after
+  // The process does not read `e`, which has the constant as initializer: the
+  // constant is hoisted directly.
+  // CHECK: %e = llhd.sig
+  %e = llhd.sig %c3_i42 : <i42>
+  // CHECK: llhd.process {
+  llhd.process {
+    // CHECK-NOT: llhd.drv
+    llhd.drv %e, %c3_i42 after %0 : i42
     // CHECK: llhd.halt{{$}}
     llhd.halt
   }
-  // CHECK: llhd.drv %c, %c3_i42{{.*}} after
+  // CHECK: llhd.drv %e, %c3_i42{{.*}} after
   %0 = llhd.constant_time <0ns, 1d>
+}
+
+// A signal without initializer that a process assigns a constant to and reads
+// back after a delay (`a = 200; #1 $display(a);`): the constant is carried
+// through a process result, next to the enable.
+// CHECK-LABEL: @ConstantAssignOfSignalWithoutInit
+hw.module @ConstantAssignOfSignalWithoutInit() {
+  %c3_i42 = hw.constant 3 : i42
+  %delay = llhd.constant_time <1ns, 0d>
+  // CHECK: %a = llhd.sig : <i42>
+  %a = llhd.sig : <i42>
+  // CHECK: [[PA:%.+]] = llhd.prb %a
+  %pa = llhd.prb %a : i42
+  // CHECK: [[R:%.+]]:2 = llhd.process -> i42, i1 {
+  llhd.process {
+    // CHECK-NOT: llhd.assign
+    llhd.assign %a, %c3_i42 : i42
+    // CHECK: llhd.wait yield ({{.*}} : i42, i1), delay
+    llhd.wait delay %delay, ^bb1
+  ^bb1:
+    func.call @use_i42(%pa) : (i42) -> ()
+    // CHECK: llhd.halt {{.*}} : i42, i1
+    llhd.halt
+  }
+  // CHECK: llhd.assign %a, [[R]]#0 if [[R]]#1 : i42
+  // The same signal without a read in the process: the constant is hoisted.
+  // CHECK: %b = llhd.sig : <i42>
+  %b = llhd.sig : <i42>
+  // CHECK: [[RB:%.+]] = llhd.process -> i1 {
+  llhd.process {
+    // CHECK-NOT: llhd.assign
+    llhd.assign %b, %c3_i42 : i42
+    llhd.wait delay %delay, ^bb1
+  ^bb1:
+    llhd.halt
+  }
+  // CHECK: llhd.assign %b, %c3_i42{{.*}} if [[RB]] : i42
 }
 
 // A probe behind the edge check of a clocked process, with no other effects

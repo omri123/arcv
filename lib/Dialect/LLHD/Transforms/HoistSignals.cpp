@@ -724,8 +724,11 @@ void DriveHoister::finalizeDriveSets() {
     // signal, it can observe the difference (`int a = 7; initial begin b = a;
     // a = 3; end`). Carry the value through a process result in that case,
     // such that later passes see that the signal is driven by the process.
-    if (driveSet.uniform.value &&
-        hasDifferentInit(slot, driveSet.uniform.value) && isReadByProcess(slot))
+    // Do so also when the signal has no initializer or the same one: a process
+    // that reads a signal it drives is then still seen as the signal's writer
+    // (`a = 200; #1 $display(a);`), instead of a drive outside the process
+    // whose enable is a process result while the process reads the signal.
+    if (driveSet.uniform.value && isReadByProcess(slot))
       driveSet.uniform.value = DriveValue();
   }
 
