@@ -597,6 +597,13 @@ struct ProcedureOpConversion : public OpConversionPattern<ProcedureOp> {
     // Keep the mark of a design that can finish (see ImportVerilog).
     if (op->hasAttr("llhd.design_finishes"))
       newOp->setAttr("llhd.design_finishes", rewriter.getUnitAttr());
+    // Mark a combinational procedure (`always_comb`, `always_latch`, and
+    // `always @*` as marked by ImportVerilog): LLHD's Mem2Reg turns its
+    // nonblocking assignments into blocking ones, as Verilator does.
+    if (op->hasAttr("llhd.nba_as_blocking") ||
+        op.getKind() == ProcedureKind::AlwaysComb ||
+        op.getKind() == ProcedureKind::AlwaysLatch)
+      newOp->setAttr("llhd.nba_as_blocking", rewriter.getUnitAttr());
 
     // We need to add an empty entry block because it is not allowed in MLIR to
     // branch back to the entry block. Instead we put the logic in the second

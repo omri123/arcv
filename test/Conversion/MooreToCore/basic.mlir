@@ -1152,6 +1152,13 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // Combinational procedures are marked (`always @*` by ImportVerilog).
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}llhd.nba_as_blocking} {
+  moore.procedure always attributes {llhd.nba_as_blocking} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // TODO: moore.procedure always_comb
   // TODO: moore.procedure always_latch
 }
@@ -1369,7 +1376,7 @@ moore.module @WaitEvent() {
 
   // CHECK: [[PRB_A:%.+]] = llhd.prb %a
   // CHECK: [[PRB_B:%.+]] = llhd.prb %b
-  // CHECK: llhd.process {{(attributes \{llhd.design_finishes\} )?}}{
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}llhd.nba_as_blocking} {
   %cond = moore.constant 0 : i1
   moore.procedure always_comb {
     // CHECK:   cf.br ^[[BB1:.+]]
@@ -1390,7 +1397,7 @@ moore.module @WaitEvent() {
   }
 
   // CHECK: [[PRB_E:%.+]] = llhd.prb %e
-  // CHECK: llhd.process {{(attributes \{llhd.design_finishes\} )?}}{
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}llhd.nba_as_blocking} {
   // CHECK:   cf.br ^[[BB1:.+]]
   // CHECK: ^[[BB1]]:
   // CHECK:   llhd.prb %e

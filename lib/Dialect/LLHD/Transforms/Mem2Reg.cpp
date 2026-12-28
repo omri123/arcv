@@ -2226,6 +2226,25 @@ struct Mem2RegPass : public llhd::impl::Mem2RegPassBase<Mem2RegPass> {
 } // namespace
 
 void Mem2RegPass::runOnOperation() {
+  // In a combinational procedure (`always_comb`, `always_latch`, `always @*`,
+  // marked by ImportVerilog), a nonblocking assignment takes effect as a
+  // blocking one, as in Verilator (COMBDLY). Calls are inlined by now, so this
+  // also covers the subroutines such a procedure calls. The mark is only used
+  // here.
+  getOperation()->walk([&](ProcessOp processOp) {
+    if (!processOp->hasAttr("llhd.nba_as_blocking"))
+      return;
+    processOp->removeAttr("llhd.nba_as_blocking");
+    processOp.walk([&](DriveOp driveOp) {
+      if (!isDeltaDrive(driveOp))
+        return;
+      OpBuilder builder(driveOp);
+      AssignOp::create(builder, driveOp.getLoc(), driveOp.getSignal(),
+                       driveOp.getValue(), driveOp.getEnable());
+      driveOp.erase();
+    });
+  });
+
   SmallVector<Region *> regions;
   getOperation()->walk<WalkOrder::PreOrder>([&](Operation *op) {
     if (isa<ProcessOp, FinalOp, CombinationalOp, CoroutineOp>(op)) {

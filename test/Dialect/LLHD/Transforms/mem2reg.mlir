@@ -1762,3 +1762,22 @@ hw.module @SkipWaitCapturedSlot(in %u: !hw.array<2xi8>, in %v: i8, in %w: i8) {
     llhd.halt
   }
 }
+
+// In a process marked as a combinational procedure, a nonblocking assignment
+// takes effect as a blocking one (Verilator's COMBDLY rule); the mark is
+// removed.
+// CHECK-LABEL: @NonblockingAsBlocking
+hw.module @NonblockingAsBlocking(in %u: i42, in %v: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %delta = llhd.constant_time <0ns, 1d>
+  %a = llhd.sig %c0_i42 : <i42>
+  // CHECK: llhd.process {
+  llhd.process attributes {llhd.nba_as_blocking} {
+    // CHECK-NEXT: llhd.assign %a, %v : i42
+    // CHECK-NEXT: llhd.halt
+    llhd.drv %a, %u after %delta : i42
+    llhd.assign %a, %v : i42
+    llhd.drv %a, %v after %delta : i42
+    llhd.halt
+  }
+}

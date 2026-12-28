@@ -618,3 +618,29 @@ hw.module @NoFoldBlockingIntoDeltaDriveWithDelay(in %u: i42, in %v: i42) {
     llhd.wait delay %t, ^bb1
   }
 }
+
+// A fold is only applied once the slot is known to be hoisted: here another
+// wait has only a blocking drive of the slot, so the slot stays in the
+// process and its drives are left as they are.
+// CHECK-LABEL: @NoFoldUnhoistableSlot
+hw.module @NoFoldUnhoistableSlot(in %clk: i1, in %u: i42, in %v: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %delta = llhd.constant_time <0ns, 1d>
+  %a = llhd.sig %c0_i42 : <i42>
+  // CHECK: llhd.process {
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    // CHECK: llhd.assign %a, %u : i42
+    // CHECK-NEXT: llhd.drv %a, %v after
+    // CHECK-NEXT: llhd.wait (%clk : i1), ^bb2
+    llhd.assign %a, %u : i42
+    llhd.drv %a, %v after %delta : i42
+    llhd.wait (%clk : i1), ^bb2
+  ^bb2:
+    // CHECK: llhd.assign %a, %v : i42
+    // CHECK-NEXT: llhd.wait (%clk : i1), ^bb1
+    llhd.assign %a, %v : i42
+    llhd.wait (%clk : i1), ^bb1
+  }
+}

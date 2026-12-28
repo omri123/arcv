@@ -1361,6 +1361,15 @@ struct ModuleVisitor : public BaseVisitor {
         break;
       }
     }
+    // Mark an `always @*` procedure: like Verilator (its COMBDLY rule), a
+    // nonblocking assignment there, also in a subroutine it calls, takes
+    // effect as a blocking one, as in `always_comb` and `always_latch` (see
+    // MooreToCore and LLHD's Mem2Reg). An `always` with an explicit event
+    // list keeps its nonblocking assignments.
+    auto *timed = body.as_if<slang::ast::TimedStatement>();
+    if (kind == moore::ProcedureKind::Always && timed &&
+        timed->timing.kind == slang::ast::TimingControlKind::ImplicitEvent)
+      procOp->setAttr("llhd.nba_as_blocking", builder.getUnitAttr());
     return success();
   }
 

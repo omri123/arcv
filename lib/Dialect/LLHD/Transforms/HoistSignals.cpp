@@ -458,12 +458,20 @@ void DriveHoister::collectDriveSets() {
   // 1d> if eb` before the same terminator: the delta drive becomes
   // `llhd.drv %s, (eb ? b : a) after <0ns, 1d> if (ea | eb)` and the assign
   // is erased. Only memory-effect-free ops lie between the two drives and the
-  // terminator, so nothing reads the slot in between.
-  SmallVector<Operation *> foldedAssigns;
-  auto foldAssignIntoDeltaDrive = [&](AssignOp assignOp, DriveOp driveOp,
-                                      Operation *terminator) -> bool {
-    if (assignOp.getValue().getType() != driveOp.getValue().getType())
-      return false;
+  // terminator, so nothing reads the slot in between. The folds are collected
+  // here and applied once the slot is known to be hoisted, so that the IR of
+  // a slot that stays in the process is left alone.
+  struct Fold {
+    AssignOp assignOp;
+    DriveOp driveOp;
+    Operation *terminator;
+  };
+  SmallVector<Fold> folds;
+  auto canFold = [&](AssignOp assignOp, DriveOp driveOp) {
+    return assignOp.getValue().getType() == driveOp.getValue().getType();
+  };
+  auto applyFold = [&](const Fold &fold) {
+    auto [assignOp, driveOp, terminator] = fold;
     OpBuilder builder(driveOp);
     auto loc = driveOp.getLoc();
     Value newValue = driveOp.getValue();
@@ -479,15 +487,12 @@ void DriveHoister::collectDriveSets() {
       driveOp.getEnableMutable().assign(newEnable);
     else
       driveOp.getEnableMutable().clear();
-    // The caller is iterating over the block; erase the assign once it is
-    // done. Dead operands are left to the canonicalizer.
-    foldedAssigns.push_back(assignOp);
+    assignOp.erase();
     // Update the operands recorded for the delta drive at this terminator.
     auto &operands = driveSets[driveOp.getDriven()].operands[terminator];
     operands.value = DriveValue(newValue);
     operands.enable =
         newEnable ? DriveValue(newEnable) : DriveValue(trueAttr);
-    return true;
   };
 
   for (auto &block : processOp.getBody()) {
@@ -543,12 +548,14 @@ void DriveHoister::collectDriveSets() {
       // both into the later delta drive, so the slot is driven once.
       if (laterDrive && isAssign && isEventControlled &&
           isDeltaDrive(laterDrive) &&
-          foldAssignIntoDeltaDrive(cast<AssignOp>(op),
-                                   cast<DriveOp>(laterDrive.getOperation()),
-                                   terminator)) {
+          canFold(cast<AssignOp>(op),
+                  cast<DriveOp>(laterDrive.getOperation()))) {
         LLVM_DEBUG(llvm::dbgs()
-                   << "- Folded assign into later delta drive: "
+                   << "- Folding assign into later delta drive: "
                    << laterDrive << "\n");
+        folds.push_back({cast<AssignOp>(op),
+                         cast<DriveOp>(laterDrive.getOperation()),
+                         terminator});
         continue;
       }
 
@@ -596,9 +603,6 @@ void DriveHoister::collectDriveSets() {
       driveSet.operands.insert({terminator, operands});
     }
   }
-  for (auto *op : foldedAssigns)
-    op->erase();
-
   // Remove slots we've found to be unhoistable.
   slots.remove_if([&](auto slot) {
     if (unhoistableSlots.contains(slot)) {
@@ -607,6 +611,11 @@ void DriveHoister::collectDriveSets() {
     }
     return false;
   });
+
+  // Apply the folds of the slots that are hoisted.
+  for (auto &fold : folds)
+    if (slots.contains(fold.driveOp.getDriven()))
+      applyFold(fold);
 }
 
 /// Check whether the signal a slot belongs to has an initializer that may

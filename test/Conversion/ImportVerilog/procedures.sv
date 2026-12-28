@@ -39,7 +39,7 @@ module Foo;
   // CHECK-NEXT: }
   always_ff @* foo();
 
-  // CHECK-STAR:      moore.procedure always {
+  // CHECK-STAR:      moore.procedure always attributes {llhd.nba_as_blocking} {
   // CHECK-STAR-NEXT:   moore.wait_event {
   // CHECK-STAR-NEXT:   }
   // CHECK-STAR-NEXT:   func.call @foo
