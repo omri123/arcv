@@ -36,6 +36,10 @@ std::optional<uint64_t> circt::arc::computeLLVMBitWidth(Type type) {
   if (auto intType = dyn_cast<IntegerType>(type))
     return intType.getWidth();
 
+  // Real values (`real`, `shortreal`) are kept as IEEE floats.
+  if (auto floatType = dyn_cast<FloatType>(type))
+    return floatType.getWidth();
+
   auto computeForArrayType = [&](auto arrayType) -> std::optional<uint64_t> {
     // Compute element width.
     auto maybeWidth = computeLLVMBitWidth(arrayType.getElementType());
