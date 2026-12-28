@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ProjectionUtils.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "mlir/Analysis/Liveness.h"
@@ -310,6 +311,17 @@ static llvm::raw_ostream &operator<<(llvm::raw_ostream &os,
   return os;
 }
 
+/// Check whether a drive is an `llhd.drv` with a delay of exactly one delta
+/// cycle, which is what a nonblocking assignment becomes.
+static bool isDeltaDrive(DriveLikeOp op) {
+  auto driveOp = dyn_cast<DriveOp>(op.getOperation());
+  if (!driveOp)
+    return false;
+  TimeAttr attr;
+  return matchPattern(driveOp.getTime(), m_Constant(&attr)) &&
+         attr.getTime() == 0 && attr.getDelta() == 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Drive Hoisting
 //===----------------------------------------------------------------------===//
@@ -430,6 +442,54 @@ void DriveHoister::collectDriveSets() {
   SmallDenseMap<Value, DriveLikeOp, 8> laterDrives;
 
   auto trueAttr = BoolAttr::get(processOp.getContext(), true);
+
+  // Whether every suspension of the process waits for events only, as in
+  // `always @(posedge clk)`: no delays and no `llhd.halt`.
+  bool isEventControlled = llvm::all_of(processOp.getBody(), [](Block &block) {
+    auto *terminator = block.getTerminator();
+    if (isa<HaltOp>(terminator))
+      return false;
+    if (auto waitOp = dyn_cast<WaitOp>(terminator))
+      return !waitOp.getDelay() && !waitOp.getObserved().empty();
+    return true;
+  });
+
+  // Fold `llhd.assign %s, a if ea` into a later `llhd.drv %s, b after <0ns,
+  // 1d> if eb` before the same terminator: the delta drive becomes
+  // `llhd.drv %s, (eb ? b : a) after <0ns, 1d> if (ea | eb)` and the assign
+  // is erased. Only memory-effect-free ops lie between the two drives and the
+  // terminator, so nothing reads the slot in between.
+  SmallVector<Operation *> foldedAssigns;
+  auto foldAssignIntoDeltaDrive = [&](AssignOp assignOp, DriveOp driveOp,
+                                      Operation *terminator) -> bool {
+    if (assignOp.getValue().getType() != driveOp.getValue().getType())
+      return false;
+    OpBuilder builder(driveOp);
+    auto loc = driveOp.getLoc();
+    Value newValue = driveOp.getValue();
+    Value newEnable;
+    if (auto eb = driveOp.getEnable()) {
+      newValue = comb::MuxOp::create(builder, loc, eb, driveOp.getValue(),
+                                     assignOp.getValue());
+      if (auto ea = assignOp.getEnable())
+        newEnable = comb::OrOp::create(builder, loc, ea, eb);
+    }
+    driveOp.getValueMutable().assign(newValue);
+    if (newEnable)
+      driveOp.getEnableMutable().assign(newEnable);
+    else
+      driveOp.getEnableMutable().clear();
+    // The caller is iterating over the block; erase the assign once it is
+    // done. Dead operands are left to the canonicalizer.
+    foldedAssigns.push_back(assignOp);
+    // Update the operands recorded for the delta drive at this terminator.
+    auto &operands = driveSets[driveOp.getDriven()].operands[terminator];
+    operands.value = DriveValue(newValue);
+    operands.enable =
+        newEnable ? DriveValue(newEnable) : DriveValue(trueAttr);
+    return true;
+  };
+
   for (auto &block : processOp.getBody()) {
     // We can only hoist drives before wait or halt terminators.
     auto *terminator = block.getTerminator();
@@ -475,6 +535,23 @@ void DriveHoister::collectDriveSets() {
 
       // Handle the case where we've seen a later drive to this slot.
       auto &laterDrive = laterDrives[slot];
+
+      // A blocking assignment followed by a nonblocking one in the same
+      // execution of an event-controlled process (`x = a; x <= b;` or, after
+      // Mem2Reg, `x <= b; x = a;`): at the end of the time step the signal
+      // holds `b` if the nonblocking assignment is enabled, else `a`. Fold
+      // both into the later delta drive, so the slot is driven once.
+      if (laterDrive && isAssign && isEventControlled &&
+          isDeltaDrive(laterDrive) &&
+          foldAssignIntoDeltaDrive(cast<AssignOp>(op),
+                                   cast<DriveOp>(laterDrive.getOperation()),
+                                   terminator)) {
+        LLVM_DEBUG(llvm::dbgs()
+                   << "- Folded assign into later delta drive: "
+                   << laterDrive << "\n");
+        continue;
+      }
+
       if (laterDrive) {
         // If there is a later drive with the same delay and enable condition,
         // we can simply ignore this drive.
@@ -519,6 +596,8 @@ void DriveHoister::collectDriveSets() {
       driveSet.operands.insert({terminator, operands});
     }
   }
+  for (auto *op : foldedAssigns)
+    op->erase();
 
   // Remove slots we've found to be unhoistable.
   slots.remove_if([&](auto slot) {

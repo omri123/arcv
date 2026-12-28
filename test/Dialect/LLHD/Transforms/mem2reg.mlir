@@ -568,37 +568,39 @@ hw.module @DelayedDrives(in %u: i42, in %v: i42, in %bool: i1) {
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }
-  // Later blocking drives erase earlier delayed drives.
+  // Later blocking drives do not erase earlier delayed drives: in Verilog,
+  // `a <= u; a = v;` leaves `u` in `a` at the end of the time step.
   // CHECK: llhd.process
   llhd.process {
-    // CHECK-NOT: llhd.assign %a, %u
     // CHECK-NEXT: llhd.assign %a, %v
+    // CHECK-NEXT: [[T:%.+]] = llhd.constant_time <0ns, 1d>
+    // CHECK-NEXT: llhd.drv %a, %u after [[T]]
     llhd.drv %a, %u after %1 : i42
     llhd.assign %a, %v : i42
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }
+  // A blocking drive on one path keeps the earlier delayed drive alive on
+  // both paths.
   // CHECK: llhd.process
   llhd.process {
     // CHECK-NOT: llhd.drv
     llhd.drv %a, %u after %1 : i42
     // CHECK-NEXT: hw.constant 0 : i42
     // CHECK-NEXT: hw.constant false
-    // CHECK-NEXT: cf.cond_br %bool, ^bb1, ^bb2({{%c0_i42.*}}, {{%false.*}}, %u, {{%true.*}} : i42, i1, i42, i1)
+    // CHECK-NEXT: cf.cond_br %bool, ^bb1, ^bb2({{%c0_i42.*}}, {{%false.*}} : i42, i1)
     cf.cond_br %bool, ^bb1, ^bb2
   ^bb1:
     // CHECK-NEXT: ^bb1:
     // CHECK-NOT: llhd.drv
     llhd.assign %a, %v : i42
-    // CHECK-NEXT: hw.constant 0 : i42
-    // CHECK-NEXT: hw.constant false
-    // CHECK-NEXT: cf.br ^bb2(%v, {{%true.*}}, {{%c0_i42.*}}, {{%false.*}} : i42, i1, i42, i1)
+    // CHECK-NEXT: cf.br ^bb2(%v, {{%true.*}} : i42, i1)
     cf.br ^bb2
   ^bb2:
-    // CHECK-NEXT: ^bb2([[ABLK:%.+]]: i42, [[ABLKCOND:%.+]]: i1, [[ADEL:%.+]]: i42, [[ADELCOND:%.+]]: i1):
+    // CHECK-NEXT: ^bb2([[ABLK:%.+]]: i42, [[ABLKCOND:%.+]]: i1):
     // CHECK-NEXT: llhd.assign %a, [[ABLK]] if [[ABLKCOND]]
     // CHECK-NEXT: [[T:%.+]] = llhd.constant_time <0ns, 1d>
-    // CHECK-NEXT: llhd.drv %a, [[ADEL]] after [[T]] if [[ADELCOND]]
+    // CHECK-NEXT: llhd.drv %a, %u after [[T]] :
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }
@@ -1266,7 +1268,7 @@ hw.module @SameSuccessorCondBr(in %clk : i1) {
   %cnt = llhd.sig %c0_i32 : <i32>
   %proc:2 = llhd.process -> i1, i1 {
     cf.br ^bb1(%clk, %c0_i32, %false, %c0_i32, %false, %false, %false : i1, i32, i1, i32, i1, i1, i1)
-  // CHECK: ^bb1({{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i1, {{.*}}: i1, {{.*}}: i32):
+  // CHECK: ^bb1({{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i32, {{.*}}: i1, {{.*}}: i1, {{.*}}: i1, {{.*}}: i32, {{.*}}: i32):
   ^bb1(%0: i1, %1: i32, %2: i1, %3: i32, %4: i1, %5: i1, %6: i1):
     llhd.assign %cnt, %1 if %2 : i32
     llhd.drv %cnt, %3 after %t_delta if %4 : i32
@@ -1279,7 +1281,7 @@ hw.module @SameSuccessorCondBr(in %clk : i1) {
   ^bb3:
     %11 = comb.add %8, %c1_i32 : i32
     %12 = comb.icmp sgt %8, %c5_i32 : i32
-    // CHECK: cf.cond_br {{.*}}, ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32), ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32)
+    // CHECK: cf.cond_br {{.*}}, ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32, i32), ^bb1({{.*}} : i1, i32, i1, i32, i1, i1, i1, i32, i32)
     cf.cond_br %12, ^bb1(%clk, %c5_i32, %true, %c0_i32, %false, %true, %true : i1, i32, i1, i32, i1, i1, i1), ^bb1(%clk, %8, %false, %11, %true, %false, %false : i1, i32, i1, i32, i1, i1, i1)
   }
 }

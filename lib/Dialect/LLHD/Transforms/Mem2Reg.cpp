@@ -1468,16 +1468,16 @@ void Promoter::propagateForward(LatticeNode *node, bool optimisticMerges,
     return;
   }
 
-  // Drives propagate the driven value as a reaching def. Blocking drives kill
-  // earlier non-blocking drives. This reflects Verilog and VHDL behaviour,
-  // where a drive sequence like
+  // Drives propagate the driven value as a reaching def. The blocking and the
+  // delta (nonblocking) flavors are tracked separately: a later delta drive
+  // replaces an earlier one, and a blocking drive replaces the blocking def
+  // but leaves a pending delta drive alone. In Verilog,
   //
-  //   a <= #10ns 42; // A
-  //   a <= 43;       // B
-  //   a = 44;        // C
+  //   a <= 43; // B
+  //   a = 44;  // C
   //
-  // would see (B) override (A), because it happens earlier, and (C) override
-  // (B), because it in turn happens earlier.
+  // makes `a` read 44 right after (C), and 43 once the nonblocking update of
+  // (B) happens at the end of the time step.
   if (auto *drive = dyn_cast<DriveNode>(node)) {
     Def *blocking = drive->valueBefore->blockingReachingDef;
     Def *delayed = drive->valueBefore->delayedReachingDef;
@@ -1503,8 +1503,6 @@ void Promoter::propagateForward(LatticeNode *node, bool optimisticMerges,
       delayed = drive->def;
     } else {
       blocking = drive->def;
-      // A blocking drive kills any pending delta drive at the same slot.
-      delayed = nullptr;
     }
     update(drive->valueAfter, blocking, delayed);
     return;

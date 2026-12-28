@@ -562,3 +562,59 @@ hw.module @HoistProbesBehindEdgeCheck(in %clk: i1) {
     cf.br ^bb1
   }
 }
+
+// A blocking and a nonblocking drive of one signal before the same wait of an
+// event-controlled process (`x <= b; x = a;` or `x = a; x <= b;` in
+// `always @(posedge clk)`): the signal holds `b` at the end of the time step
+// if the nonblocking drive is enabled, else `a`. Both are folded into one
+// delta drive, which is then hoisted.
+// CHECK-LABEL: @FoldBlockingIntoDeltaDrive
+hw.module @FoldBlockingIntoDeltaDrive(in %clk: i1, in %u: i42, in %v: i42, in %p: i1, in %q: i1) {
+  %c0_i42 = hw.constant 0 : i42
+  %delta = llhd.constant_time <0ns, 1d>
+  %a = llhd.sig %c0_i42 : <i42>
+  %b = llhd.sig %c0_i42 : <i42>
+  %c = llhd.sig %c0_i42 : <i42>
+  // CHECK: [[RES:%.+]]:4 = llhd.process -> i42, i1, i42, i42 {
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    // CHECK: [[AV:%.+]] = comb.mux %q, %v, %u
+    // CHECK-NEXT: [[AE:%.+]] = comb.or %p, %q
+    // CHECK-NEXT: [[CV:%.+]] = comb.mux %q, %u, %v
+    // CHECK-NEXT: llhd.wait yield ([[AV]], [[AE]], %v, [[CV]] : i42, i1, i42, i42), (%clk : i1)
+    llhd.assign %a, %u if %p : i42
+    llhd.drv %a, %v after %delta if %q : i42
+    // An unconditional delta drive makes the blocking one irrelevant.
+    llhd.assign %b, %u if %p : i42
+    llhd.drv %b, %v after %delta : i42
+    // An unconditional blocking drive holds whenever the delta drive is off.
+    llhd.assign %c, %v : i42
+    llhd.drv %c, %u after %delta if %q : i42
+    llhd.wait (%clk : i1), ^bb1
+  }
+  // CHECK: llhd.drv %a, [[RES]]#0 after {{%.+}} if [[RES]]#1 :
+  // CHECK-NEXT: llhd.drv %b, [[RES]]#2 after {{%.+}} :
+  // CHECK-NEXT: llhd.drv %c, [[RES]]#3 after {{%.+}} :
+}
+
+// The fold only applies to processes that wait for events only. A process
+// with a delay keeps both drives (a blocking write there is visible to other
+// processes before the nonblocking update).
+// CHECK-LABEL: @NoFoldBlockingIntoDeltaDriveWithDelay
+hw.module @NoFoldBlockingIntoDeltaDriveWithDelay(in %u: i42, in %v: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %delta = llhd.constant_time <0ns, 1d>
+  %t = llhd.constant_time <1ns, 0d>
+  %a = llhd.sig %c0_i42 : <i42>
+  // CHECK: llhd.process {
+  llhd.process {
+    cf.br ^bb1
+  ^bb1:
+    // CHECK: llhd.assign %a, %u
+    // CHECK-NEXT: llhd.drv %a, %v after
+    llhd.assign %a, %u : i42
+    llhd.drv %a, %v after %delta : i42
+    llhd.wait delay %t, ^bb1
+  }
+}
