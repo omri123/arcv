@@ -293,3 +293,21 @@ hw.module @SkipProcessDrivenThroughPromotedSignal(out o : i42) {
   %py = llhd.prb %y : i42
   hw.output %py : i42
 }
+
+// A signal nested in another op that is only driven, never read, is removed
+// with its drives (the return variable of an inlined function whose result
+// was folded).
+// CHECK-LABEL: hw.module @RemoveUnreadNestedSignal
+hw.module @RemoveUnreadNestedSignal(out o: i8) {
+  %c90_i8 = hw.constant 90 : i8
+  // CHECK: llhd.combinational
+  // CHECK-NOT: llhd.sig
+  // CHECK-NOT: llhd.assign
+  // CHECK: llhd.yield
+  %0 = llhd.combinational -> i8 {
+    %1 = llhd.sig %c90_i8 : <i8>
+    llhd.assign %1, %c90_i8 : i8
+    llhd.yield %c90_i8 : i8
+  }
+  hw.output %0 : i8
+}

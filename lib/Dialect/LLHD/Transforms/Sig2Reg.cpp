@@ -102,6 +102,28 @@ void Sig2RegPass::runOnOperation() {
     op->erase();
   signalsToErase.clear();
   processDependentValues.clear();
+
+  // Signals nested in other ops (such as the local variables of an inlined
+  // function in an `llhd.combinational`) that are only driven and never read
+  // have no effect; remove them with their drives.
+  SmallVector<SignalOp> unread;
+  getOperation().walk([&](SignalOp op) {
+    if (op->getParentOp() == getOperation())
+      return;
+    if (llvm::all_of(op->getUsers(), [&](Operation *user) {
+          auto driveOp = dyn_cast<DriveLikeOp>(user);
+          return driveOp && driveOp.getDriven() == op.getResult();
+        }))
+      unread.push_back(op);
+  });
+  for (auto op : unread) {
+    SmallPtrSet<Operation *, 4> users(op->getUsers().begin(),
+                                      op->getUsers().end());
+    for (auto *user : users)
+      user->erase();
+    op.erase();
+    ++numUnused;
+  }
 }
 
 void Sig2RegPass::promote(Operation *op) {
