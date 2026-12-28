@@ -1500,9 +1500,18 @@ CoroutineInstanceOp ModuleLowering::getSignalWriter(llhd::ProbeOp op) {
     if (isa<llhd::ProbeOp>(user))
       continue;
     auto assignOp = dyn_cast<llhd::AssignOp>(user);
-    if (!assignOp || !isWriterResult(assignOp.getValue()))
+    if (!assignOp)
+      return {};
+    // A constant value with an enable that is a result of the writer (a
+    // process that assigns the same constant before every suspension) only
+    // changes the signal when the writer runs, too.
+    auto *valueOp = assignOp.getValue().getDefiningOp();
+    bool constantValue = valueOp && valueOp->hasTrait<OpTrait::ConstantLike>();
+    if (!constantValue && !isWriterResult(assignOp.getValue()))
       return {};
     if (assignOp.getEnable() && !isWriterResult(assignOp.getEnable()))
+      return {};
+    if (constantValue && !assignOp.getEnable())
       return {};
   }
   return writer;

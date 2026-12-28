@@ -1698,6 +1698,29 @@ hw.module @CoroutineReadsOwnSignal(out o: i42) {
   hw.output %o : i42
 }
 
+// The same for a signal that the coroutine assigns a constant, with only the
+// enable a result of the coroutine (`in = 2; #1 $display(out);` with
+// `assign out = in + 1`): the coroutine reads `out` from the contents of the
+// signal's storage before it runs. Reading it in the New phase would make the
+// coroutine depend on itself.
+// CHECK-LABEL: arc.model @CoroutineReadsOwnConstantSignal
+hw.module @CoroutineReadsOwnConstantSignal(out o: i42) {
+  %c1_i42 = hw.constant 1 : i42
+  %c2_i42 = hw.constant 2 : i42
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      [[OLD:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK-NEXT: [[ARG:%.+]] = comb.add [[OLD]], %c1_i42
+  // CHECK:      arc.coroutine.call @SelfEnCoroutine({{%.+}}, {{%.+}}, [[ARG]])
+  // CHECK:      scf.if
+  // CHECK-NEXT:   arc.state_write [[S]] = %c2_i42 : <i42>
+  %s = llhd.sig name "s" : <i42>
+  %p = llhd.prb %s : i42
+  %out = comb.add %p, %c1_i42 : i42
+  %r:2 = arc.coroutine.instance @SelfEnCoroutine(%out) sensitive [false] : (i42) -> (i42, i1)
+  llhd.assign %s, %c2_i42 if %r#1 : i42
+  hw.output %r#0 : i42
+}
+
 // The edge detector of a clock that may start nonzero starts at the clock's
 // initial value if every such clock of the module is simple (a single source
 // with its static initial value, through inversions and bit selections) and
