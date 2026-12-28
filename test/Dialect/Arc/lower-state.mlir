@@ -2122,11 +2122,17 @@ hw.module @StaticTriggerBlock() {
   // CHECK:   [[TRUE:%.+]] = hw.constant true
   // CHECK:   [[NOTSTARTED:%.+]] = comb.xor [[STARTEDVAL]], [[TRUE]] : i1
   // CHECK:   [[NOTYET:%.+]] = comb.and [[ANY]], [[NOTSTARTED]] : i1
-  // CHECK:   [[AGAIN:%.+]] = comb.and [[NOTYET]], {{%.+}} : i1
   // CHECK:   arc.state_write [[STARTED]] = [[TRUE]] : <i1>
-  // CHECK:   scf.if [[AGAIN]] {
-  // CHECK:     arc.coroutine.call @TriggerBlock({{%.+}}, {{%.+}}, [[ARG]])
-  // CHECK:   }
+  // CHECK:   [[AGAIN:%.+]] = comb.and [[NOTYET]], {{%.+}} : i1
+  // CHECK:   arc.state_write [[PENDINGSLOT:%.+]] = [[AGAIN]] : <i1>
+  // CHECK: }
+  // The time-zero run comes after all coroutines, unless the simulation
+  // failed before it.
+  // CHECK: [[PENDING:%.+]] = arc.state_read [[PENDINGSLOT]] : <i1>
+  // CHECK: arc.state_write [[PENDINGSLOT]] = {{%.+}} : <i1>
+  // CHECK: [[GO:%.+]] = comb.and [[PENDING]], {{%.+}} : i1
+  // CHECK: scf.if [[GO]] {
+  // CHECK:   arc.coroutine.call @TriggerBlock({{%.+}}, {{%.+}}, [[ARG]])
   // CHECK: }
   %c5 = hw.constant 5 : i8
   %a = llhd.sig %c5 : <i8>
@@ -2158,8 +2164,8 @@ arc.coroutine.define @Writer() -> (i8, i0, i64) {
 // CHECK: }
 // CHECK: comb.mux {{.*}} : i8
 // CHECK: arc.coroutine.call @TriggerBlock
-// CHECK: arc.coroutine.call @TriggerBlock
 // CHECK: comb.mux {{.*}} : i8
+// CHECK: arc.coroutine.call @TriggerBlock
 // CHECK: arc.coroutine.call @TriggerBlock
 // CHECK: arc.coroutine.call @TriggerBlock
 hw.module @StaticTriggerStateAndResult(in %clock: !seq.clock, in %d: i8) {
@@ -2327,10 +2333,11 @@ arc.coroutine.define @HaltTriggerBlock(%arg0: i8) -> (i1, i64) {
 // CHECK-LABEL: arc.model @StaticTriggerWithFailureStop
 // CHECK: comb.mux {{.*}} : i8
 // CHECK: arc.coroutine.call @FatalTriggerBlock
-// CHECK: arc.coroutine.call @FatalTriggerBlock
 // CHECK-NOT: comb.mux {{.*}} : i8
 // CHECK: arc.coroutine.call @HaltTriggerBlock
 // CHECK-NOT: arc.coroutine.call @HaltTriggerBlock
+// CHECK: arc.coroutine.call @FatalTriggerBlock
+// CHECK-NOT: arc.coroutine.call
 hw.module @StaticTriggerWithFailureStop() {
   %c5 = hw.constant 5 : i8
   %a = llhd.sig %c5 : <i8>
@@ -2531,4 +2538,82 @@ hw.module @SignalOfState(in %clk: !seq.clock, out o: i42) {
   %1 = arc.state @IdI42Arc(%0) clock %clk latency 1 : (i42) -> i42
   llhd.assign %it, %1 : i42
   hw.output %0 : i42
+}
+
+// The time-zero run of a static trigger block whose results nothing reads comes
+// after all coroutines (here after `@DelayBlock`); its later runs stay in
+// place.
+
+// CHECK-LABEL: arc.model @StaticTriggerTimeZeroLast
+// CHECK: arc.coroutine.call @Writer
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @DelayBlock
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @StaticTriggerTimeZeroLast(in %b: i8) {
+  %c0 = hw.constant 0 : i8
+  %a = llhd.sig %c0 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  arc.coroutine.instance @DelayBlock(%b) sensitive [false] : (i8) -> ()
+  %1 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %1 : i8
+}
+
+// The time-zero runs of static trigger blocks keep their order among
+// themselves: the deferred run of `@TriggerBlock` moves after `@DelayBlock`,
+// a coroutine lowered after it, but is emitted before the block whose result
+// is read (`@ResultTriggerBlock`), which keeps its run in place. That block
+// reads the termination status only after the deferred run, so a `$fatal` or
+// `$stop` in the deferred run also stops it (`StaticTriggerTimeZeroFatal`).
+
+arc.coroutine.define @ResultTriggerBlock(%arg0: i8) -> (i8, i1, i64) {
+  %never = hw.constant -1 : i64
+  %true = hw.constant true
+  cf.br ^bb1(%arg0 : i8)
+^bb1(%0: i8):
+  arc.coroutine.yield (%0, %true, %never : i8, i1, i64), ^bb2(%0 : i8)
+^bb2(%1: i8, %2: i8):
+  %f = sim.fmt.dec %1 : i8
+  sim.proc.print %f
+  cf.br ^bb1(%1 : i8)
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerTimeZeroKeepOrder
+// CHECK: arc.coroutine.call @Writer
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @DelayBlock
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @TriggerBlock
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @ResultTriggerBlock
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @ResultTriggerBlock
+// CHECK-NOT: arc.coroutine.call
+hw.module @StaticTriggerTimeZeroKeepOrder(in %b: i8, out o: i8) {
+  %c0 = hw.constant 0 : i8
+  %a = llhd.sig %c0 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  arc.coroutine.instance @DelayBlock(%b) sensitive [false] : (i8) -> ()
+  %w = arc.coroutine.instance @ResultTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> i8
+  %1 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %1 : i8
+  hw.output %w : i8
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerTimeZeroFatal
+// CHECK: arc.coroutine.call @FatalTriggerBlock
+// CHECK: arc.coroutine.call @FatalTriggerBlock
+// CHECK: arc.get_termination_status
+// CHECK-NOT: arc.coroutine.call
+// CHECK: arc.coroutine.call @ResultTriggerBlock
+hw.module @StaticTriggerTimeZeroFatal(out o: i8) {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @FatalTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  %w = arc.coroutine.instance @ResultTriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> i8
+  hw.output %w : i8
 }
