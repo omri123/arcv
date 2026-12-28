@@ -18,3 +18,22 @@ arc.model @aggregates io !hw.modty<> {
   // CHECK: arc.state_write {{%.+}} = {{%.+}} : <!hw.array<4xi8>>{{$}}
   arc.state_write %0 = %a : <!hw.array<4xi8>>
 }
+
+// More than ten: the first ten names and a count.
+// CHECK-LABEL: arc.model @many
+// expected-warning @below {{12 signal(s) not traced: tracing supports only signals of integer type (`a0`, `a1`, `a2`, `a3`, `a4`, `a5`, `a6`, `a7`, `a8`, `a9` and 2 more)}}
+arc.model @many io !hw.modty<> {
+^bb0(%arg0: !arc.storage):
+  arc.alloc_state %arg0 {name = "a0"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a1"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a2"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a3"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a4"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a5"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a6"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a7"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a8"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a9"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a10"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  arc.alloc_state %arg0 {name = "a11"} : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+}

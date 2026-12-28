@@ -117,9 +117,13 @@ void AllocateStatePass::runOnOperation() {
                 << untracedNames.size()
                 << " signal(s) not traced: tracing supports only signals of "
                    "integer type (";
-    llvm::interleaveComma(untracedNames, diag, [&](StringAttr name) {
-      diag << "`" << name.getValue() << "`";
-    });
+    // The first names, and how many more: a model can have thousands.
+    constexpr size_t maxListed = 10;
+    llvm::interleaveComma(
+        ArrayRef(untracedNames).take_front(maxListed), diag,
+        [&](StringAttr name) { diag << "`" << name.getValue() << "`"; });
+    if (untracedNames.size() > maxListed)
+      diag << " and " << (untracedNames.size() - maxListed) << " more";
     diag << ")";
   }
 }
