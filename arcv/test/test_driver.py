@@ -153,6 +153,11 @@ class CommandLine(unittest.TestCase):
         self.assertIn("coverage is not collected", o.no_effect[3])
         self.assertIn("debugging output", o.no_effect[4])
 
+    def test_hierarchical_warns(self):
+        o = parse("--hierarchical", "t.v")
+        self.assertEqual((o.vfiles, o.unsupported), (["t.v"], []))
+        self.assertIn("built as one model", o.no_effect[0])
+
     def test_build_and_language_options_ignored(self):
         o = parse("--quiet-build", "--no-debug-check", "--no-unlimited-stack",
                   "--threads-max-mtasks", "1", "+systemverilogext+v", "+1800-2017ext+sv", "t.v")

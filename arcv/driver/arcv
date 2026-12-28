@@ -182,7 +182,7 @@ Accepted with a warning (Verilator's behaviour is not provided):
   --coverage  --coverage-line|toggle|user|expr|underscore|branch|fsm|per-instance
   --coverage-max-width <n>  --coverage-max-bins <n>
   --debug  --debugi[-<src>] <n>  --dumpi-<x> <n>  --debug-emitv  (no Verilator dumps)
-  --runtime-debug  --prof-c  --prof-cfuncs  --bbox-sys
+  --runtime-debug  --prof-c  --prof-cfuncs  --bbox-sys  --hierarchical
   +verilog1995ext+<e>  +verilog2001ext+<e>  +1364-<year>ext+<e>
   --language <other>  --threads <n> with n > 1
 
@@ -389,6 +389,10 @@ def parse_args(argv, opts, basedir=None, depth=0):
                 opts.timing = False
             elif name == "relative-includes":
                 opts.relative_includes = True
+            elif name == "hierarchical":
+                opts.no_effect.append(
+                    f"{a}: hierarchical blocks are not built separately; the design is built "
+                    "as one model (the simulation is the same)")
             elif name == "x-initial-edge":
                 opts.no_effect.append(
                     f"{a}: not implemented; no edge is generated when an initial value is "
