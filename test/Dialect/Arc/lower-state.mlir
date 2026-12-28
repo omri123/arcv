@@ -2120,6 +2120,35 @@ arc.coroutine.define @Writer() -> (i8, i0, i64) {
   arc.coroutine.halt %c1, %c0_i0, %never : i8, i0, i64
 }
 
+// Blocks triggered by their events run after the other coroutines, even where
+// they come first: Verilator resumes the processes waiting for time or events (and starts
+// the `initial` blocks at time zero) before it runs the triggered blocks. Here
+// the trigger block is declared first and the other coroutine (`@Printer`,
+// independent of it) last.
+
+arc.coroutine.define @Printer() -> (i0, i64) {
+  %never = hw.constant -1 : i64
+  %c0_i0 = hw.constant 0 : i0
+  %c7 = hw.constant 7 : i8
+  %f = sim.fmt.dec %c7 : i8
+  sim.proc.print %f
+  arc.coroutine.halt %c0_i0, %never : i0, i64
+}
+
+// CHECK-LABEL: arc.model @StaticTriggerAfterProcesses
+// CHECK: arc.coroutine.call @Writer
+// CHECK: arc.coroutine.call @Printer
+// CHECK: arc.coroutine.call @TriggerBlock
+hw.module @StaticTriggerAfterProcesses() {
+  %c5 = hw.constant 5 : i8
+  %a = llhd.sig %c5 : <i8>
+  %0 = llhd.prb %a : i8
+  arc.coroutine.instance @TriggerBlock(%0) sensitive [true] {seq.static_trigger} : (i8) -> ()
+  %1 = arc.coroutine.instance @Writer() sensitive [] : () -> i8
+  llhd.assign %a, %1 : i8
+  arc.coroutine.instance @Printer() sensitive [] : () -> ()
+}
+
 // A state and a coroutine result as sensitive arguments: the value before time
 // zero is the state's initial value and zero.
 
