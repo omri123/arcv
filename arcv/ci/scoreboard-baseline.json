@@ -5,8 +5,8 @@
   "sv_tests_commit": "422e7fbba6c62a91334ca7558b18a4bbb8e93ff5",
   "timeout": 60.0,
   "tools": {
-   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 2422921",
-   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 2422921; slang version 11.0.385+44dc55f99"
+   "arcilator": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 14e31e2",
+   "circt-verilog": "LLVM version 24.0.0git; Optimized build with assertions.; CIRCT 14e31e2; slang version 11.0.385+44dc55f99"
   }
  },
  "schema": 2,
@@ -41,8 +41,8 @@
      "tests": 85
     },
     "12": {
-     "arc_build": 18,
-     "cv": 21,
+     "arc_build": 19,
+     "cv": 22,
      "tests": 27
     },
     "13": {
@@ -126,8 +126,8 @@
      "tests": 44
     },
     "9": {
-     "arc_build": 22,
-     "cv": 25,
+     "arc_build": 23,
+     "cv": 26,
      "tests": 45
     }
    },
@@ -147,8 +147,8 @@
     "tests": 257
    },
    "total": {
-    "arc_build": 397,
-    "cv": 494,
+    "arc_build": 399,
+    "cv": 496,
     "tests": 668
    },
    "uvm_excluded": 92
@@ -1800,13 +1800,10 @@
   "sv-tests/chapter-12/12.7.6--forever.sv": {
    "category": "should-pass",
    "chapter": "12",
-   "errors": {
-    "cv": "error: unsupported statement: Disable"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "blocked",
-    "cv": "fail"
+    "arc_build": "pass",
+    "cv": "pass"
    },
    "suite": "sv-tests"
   },
@@ -9631,13 +9628,10 @@
   "sv-tests/chapter-9/9.6.2--disable.sv": {
    "category": "should-pass",
    "chapter": "9",
-   "errors": {
-    "cv": "error: unsupported statement: Disable"
-   },
    "simulation": false,
    "stages": {
-    "arc_build": "blocked",
-    "cv": "fail"
+    "arc_build": "pass",
+    "cv": "pass"
    },
    "suite": "sv-tests"
   },
@@ -9645,7 +9639,7 @@
    "category": "should-pass",
    "chapter": "9",
    "errors": {
-    "cv": "error: unsupported statement: Disable"
+    "cv": "error: unsupported `disable` in a procedure that may start another process"
    },
    "simulation": false,
    "stages": {
