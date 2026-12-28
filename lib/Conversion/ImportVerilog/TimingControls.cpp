@@ -318,6 +318,9 @@ struct SimpleClockChecker {
   /// time zero (see `Context::writesTimeZeroEventSource`).
   llvm::function_ref<bool(const slang::ast::ProceduralBlockSymbol &)>
       keepsTimeZeroWrites;
+  /// Set while checking the connection of an instance port that has a default
+  /// value (see `isSimpleInputPort`).
+  bool portWithDefault = false;
 
   /// Whether an expression only buffers, inverts or selects constant bits of
   /// a single named value. Verilator inlines a net driven by such an
@@ -370,7 +373,17 @@ struct SimpleClockChecker {
   /// net inlined into the events reading it (see `hasSingleReader`).
   bool isInlinedDriver(const slang::ast::ValueSymbol &net,
                        const slang::ast::Expression &driver) {
-    return isAliasShaped(driver) || hasSingleReader(net);
+    if (isAliasShaped(driver) || hasSingleReader(net))
+      return true;
+    // Verilator replaces a net (or port) driven by a constant of the design by
+    // the constant, whatever reads it; a port with a default value holds the
+    // default before the nets settle.
+    if (hasDefaultValue(net) || portWithDefault)
+      return false;
+    auto saved = visitedNets;
+    bool constant = isDesignConstant(driver);
+    visitedNets = std::move(saved);
+    return constant;
   }
 
   /// An input port of a module that nothing inside the module drives, whose
@@ -433,6 +446,8 @@ struct SimpleClockChecker {
       // The port is a net of the actual: Verilator gives a port connected to
       // a member of an unpacked struct a variable of its own (see
       // `isVariablePath`).
+      llvm::SaveAndRestore withDefault(
+          portWithDefault, instancePort->getInitializer() != nullptr);
       bool simple = actual && isInlinedDriver(symbol, *actual) &&
                     isSimple(*actual, /*viaNet=*/true);
       visitedNets = std::move(saved);
@@ -1003,6 +1018,14 @@ struct SimpleClockChecker {
       return isInterfaceMember(hier->symbol) && isSimpleValue(hier->symbol);
     }
     if (auto *named = expr.as_if<slang::ast::NamedValueExpression>()) {
+      // A constant of the design: Verilator folds it into the event (but not
+      // through a port with a default value, which holds the default before
+      // the nets settle).
+      auto saved = visitedNets;
+      bool constant = !portWithDefault && isDesignConstant(expr);
+      visitedNets = std::move(saved);
+      if (constant)
+        return true;
       if (auto *net = named->symbol.as_if<slang::ast::NetSymbol>())
         return isSimpleNet(*net);
       return isPlainVariable(named->symbol);
