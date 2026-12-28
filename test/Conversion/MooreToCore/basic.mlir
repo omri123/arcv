@@ -1130,6 +1130,14 @@ moore.module @Procedures() {
     moore.return
   }
 
+  // The marker of a procedure whose events are constants of the design is
+  // kept.
+  // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.constant_event, seq.simple_clock} {
+  moore.procedure always attributes {seq.constant_event, seq.simple_clock} {
+    func.call @dummyA() : () -> ()
+    moore.return
+  }
+
   // The marker of a static trigger block is kept.
   // CHECK: llhd.process attributes {{{(llhd.design_finishes, )?}}seq.static_trigger} {
   moore.procedure always attributes {seq.static_trigger} {

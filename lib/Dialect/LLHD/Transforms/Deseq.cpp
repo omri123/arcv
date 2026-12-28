@@ -1812,6 +1812,8 @@ LogicalResult Deseq::implementRegister(DriveInfo &drive) {
   // at the clock's initial value.
   if (process->hasAttr("seq.simple_clock"))
     reg->setAttr("seq.simple_clock", builder.getUnitAttr());
+  if (process->hasAttr("seq.constant_event"))
+    reg->setAttr("seq.constant_event", builder.getUnitAttr());
 
   // If the original `llhd.drv` had a delta delay, turn it into an immediate
   // `llhd.assign` since the delay behavior is now captured by the register op.

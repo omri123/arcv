@@ -203,11 +203,17 @@ struct ModuleLowering {
     /// initial values are their static values (see `getClockInfo`); `simple`
     /// is set and `source` is null.
     SmallVector<Value, 2> logicSources;
+    /// The clock is computed from constants only; `logicSources` holds the
+    /// clock itself.
+    bool constant = false;
   };
   DenseMap<Value, ClockInfo> clockInfos;
   /// The sources of simple clocks whose edge detectors start at the clock's
   /// initial value. See `decideInitialClocks`.
   DenseSet<Value> initialClockSources;
+  /// The consumers and clocks of states marked `seq.constant_event` whose
+  /// clock is a constant: they never see an edge. See `decideInitialClocks`.
+  DenseSet<std::pair<Operation *, Value>> noEdgeConsumers;
   /// The previous enable and the value it was lowered to. This is used to reuse
   /// previous if ops for the same enable value.
   std::pair<Value, Value> prevEnable;
@@ -576,8 +582,10 @@ ModuleLowering::ClockInfo ModuleLowering::getClockInfo(Value clock) {
     // clock itself stands for its source.
     SmallVector<Value, 2> sources;
     if (collectLogicSources(clock, sources)) {
-      if (sources.empty())
+      if (sources.empty()) {
         sources.push_back(clock);
+        info.constant = true;
+      }
       info.simple = true;
       info.logicSources = std::move(sources);
     }
@@ -780,9 +788,13 @@ ModuleLowering::ClockInfo ModuleLowering::getChainClockInfo(Value clock) {
 /// edge of one clock domain can change a relation to another domain whose
 /// first edge stays wrong (both counted a spurious edge before).
 ///
+/// A state marked `seq.constant_event` whose clock is a constant never sees an
+/// edge, whatever the other consumers of that constant are.
+///
 /// A consumer of a clock that may start nonzero and keeps starting at zero, in
 /// a design with a newly accepted coroutine, is an error: see below.
 LogicalResult ModuleLowering::decideInitialClocks() {
+  noEdgeConsumers.clear();
   DenseMap<Value, bool> sourceOk;
   SmallVector<std::pair<Operation *, Value>> consumers;
   // The signals, state results and module inputs a clock that is not simple
@@ -816,6 +828,16 @@ LogicalResult ModuleLowering::decideInitialClocks() {
     auto info = getClockInfo(clock);
     if (!info.mayStartNonzero)
       return;
+    // A constant clock of a state whose events are constants of the design
+    // (`seq.constant_event`, see ImportVerilog's `isDesignConstant`) never has
+    // an edge. It does not take part in the decision for the other consumers
+    // of the same constant value: a value that an `initial` block assigns is
+    // an edge at time zero in a simulator, but the pipeline may fold it into
+    // the same constant.
+    if (info.constant && op->hasAttr("seq.constant_event")) {
+      noEdgeConsumers.insert({op, clock});
+      return;
+    }
     consumers.push_back({op, clock});
     if (!info.simple) {
       vetoSources(clock);
@@ -2934,6 +2956,9 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
 /// The value indicating a posedge of a clock in this evaluation, detected once
 /// per clock (see `detectPosedge`).
 Value OpLowering::getPosedge(Value clock) {
+  if (module.noEdgeConsumers.contains({op, clock}))
+    return hw::ConstantOp::create(module.builder, clock.getLoc(),
+                                  module.builder.getI1Type(), 0);
   auto &posedge = module.loweredPosedges[clock];
   if (!posedge) {
     auto loweredClock = lowerValue(clock, Phase::New);

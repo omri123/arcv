@@ -544,6 +544,20 @@ hw.module @SimpleClockMarkers(in %clock: !seq.clock, in %a: i4, in %b: i4, out x
   hw.output %0, %4 : i4, i4
 }
 
+// A state is marked `seq.constant_event` only if all registers it absorbs are.
+// CHECK-LABEL: hw.module @ConstantEventMarkers
+hw.module @ConstantEventMarkers(in %a: i4, in %b: i4, out x: i4, out y: i4) {
+  %clock = seq.const_clock high
+  // CHECK-DAG: arc.state {{@.+}}(%a) clock {{%.+}} latency 1 {seq.constant_event, seq.simple_clock}
+  %0 = seq.compreg %a, %clock {seq.constant_event, seq.simple_clock} : i4
+  // CHECK-DAG: arc.state {{@.+}}({{%.+}}) clock {{%.+}} latency 1 {seq.simple_clock} : (i4) -> i4
+  %1 = comb.and %a, %b : i4
+  %2 = seq.compreg %1, %clock {seq.constant_event, seq.simple_clock} : i4
+  %3 = seq.compreg %1, %clock {seq.simple_clock} : i4
+  %4 = comb.xor %2, %3 : i4
+  hw.output %0, %4 : i4, i4
+}
+
 // A state result is marked `arc.static_init` if all registers mapped to it
 // carry `seq.static_init`.
 // CHECK-LABEL: hw.module @StaticInitMarkers

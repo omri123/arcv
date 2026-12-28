@@ -597,18 +597,23 @@ void Converter::extractArcs(HWModuleOp module) {
 
 /// Carry the markers of absorbed registers over to the state that replaces
 /// them. A state counts as written by nonblocking assignments, and as clocked
-/// by a simple clock (`seq.simple_clock`), only if all its registers are (and
+/// by a simple clock (`seq.simple_clock`) or by a constant of the design
+/// (`seq.constant_event`), only if all its registers are (and
 /// it was before, if it already existed); it counts as having an asynchronous
 /// reset if any of them had one.
 static void transferRegisterMarkers(StateOp stateOp,
                                     ArrayRef<seq::CompRegOp> regs,
                                     bool wasNonblocking,
-                                    bool wasSimpleClock) {
+                                    bool wasSimpleClock,
+                                    bool wasConstantEvent) {
   bool nonblocking = wasNonblocking && llvm::all_of(regs, [](auto reg) {
     return reg->hasAttr("seq.nonblocking");
   });
   bool simpleClock = wasSimpleClock && llvm::all_of(regs, [](auto reg) {
     return reg->hasAttr("seq.simple_clock");
+  });
+  bool constantEvent = wasConstantEvent && llvm::all_of(regs, [](auto reg) {
+    return reg->hasAttr("seq.constant_event");
   });
   bool asyncReset = stateOp->hasAttr("arc.async_reset") ||
                     llvm::any_of(regs, [](auto reg) {
@@ -631,6 +636,10 @@ static void transferRegisterMarkers(StateOp stateOp,
     stateOp->setAttr("seq.simple_clock", UnitAttr::get(context));
   else
     stateOp->removeAttr("seq.simple_clock");
+  if (constantEvent)
+    stateOp->setAttr("seq.constant_event", UnitAttr::get(context));
+  else
+    stateOp->removeAttr("seq.constant_event");
 }
 
 /// Mark the results of a state whose initial value is the static value of the
@@ -726,6 +735,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     auto arc = dyn_cast<StateOp>(callOp.getOperation());
     bool wasNonblocking = !arc || arc->hasAttr("seq.nonblocking");
     bool wasSimpleClock = !arc || arc->hasAttr("seq.simple_clock");
+    bool wasConstantEvent = !arc || arc->hasAttr("seq.constant_event");
     if (arc) {
       arc.getClockMutable().assign(clock);
       arc.setLatency(arc.getLatency() + 1);
@@ -739,7 +749,7 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     }
 
     transferRegisterMarkers(arc, absorbedRegs, wasNonblocking,
-                            wasSimpleClock);
+                            wasSimpleClock, wasConstantEvent);
     transferStaticInitMarkers(
         arc, absorbedRegs,
         llvm::to_vector(llvm::seq<unsigned>(0, absorbedRegs.size())));
@@ -883,7 +893,8 @@ LogicalResult Converter::absorbRegs(HWModuleOp module) {
     if (reset)
       arcOp.getResetMutable().assign(reset);
     transferRegisterMarkers(arcOp, regOps, /*wasNonblocking=*/true,
-                            /*wasSimpleClock=*/true);
+                            /*wasSimpleClock=*/true,
+                            /*wasConstantEvent=*/true);
     transferStaticInitMarkers(arcOp, regOps, regToOutputMapping);
     setResetValues(arcOp, resetValues);
     if (tapRegisters && llvm::any_of(names, [](auto name) {

@@ -58,15 +58,17 @@ module SimpleClock;
   // One term that is not simple makes the procedure not simple.
   // CHECK: moore.procedure always_ff attributes {seq.static_trigger} {
   always_ff @(posedge r or negedge g) if (!g) a2 <= 0; else a2 <= 8;
-  // A net with a delay, a variable of a combinational procedure, an instance
-  // output: not simple. A constant element of an unpacked array is.
+  // A net with a delay, a variable of a combinational procedure: not simple.
+  // A constant element of an unpacked array is. An instance output that a
+  // constant drives inside the instance is a constant of the design (see
+  // `DesignConstants`).
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge dl) a <= 9;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge comb) a <= 10;
   // CHECK: moore.procedure always attributes {seq.simple_clock} {
   always @(posedge ua[0]) a <= 11;
-  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(posedge q) a <= 12;
   Child u(.i(clk), .o(q));
 endmodule
@@ -300,23 +302,155 @@ module UnconnectedChild(input bit i);
 endmodule
 
 // A net that nothing drives holds a constant, like an unconnected port: a
-// simple clock, also inverted.
+// simple clock, also inverted, and a constant of the design (see below).
 // CHECK-LABEL: moore.module @UndrivenNets
 module UndrivenNets;
   wire u;
   tri1 t;
   int a, b, c;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(negedge u) a <= a + 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(posedge t) b <= b + 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(posedge ~u) c <= c + 1;
   supply1 s1;
   supply0 s0;
   int d, e;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(posedge s1) d <= d + 1;
-  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
   always @(negedge s0) e <= e + 1;
+endmodule
+
+// An event expression that is a constant of the design never has an edge, not
+// even at time zero: Verilator folds literals and parameters, and nets and
+// ports that only such constants drive, before it decides which nets to keep
+// as variables. Such a procedure is marked `seq.constant_event` (and is a
+// simple clock), however many edge kinds read the value. A variable that only
+// its declaration initializes is not such a constant (Verilator keeps a net
+// of logic of it as a variable), nor is a value that an `initial` block
+// assigns, nor a delayed assignment.
+// CHECK-LABEL: moore.module @DesignConstants
+module DesignConstants;
+  bit clk;
+  bit v = 1;
+  bit w;
+  initial w = 1;
+  logic t;
+  assign t = 1'b1;
+  wire d;
+  assign #2 d = 1'b1;
+  wire o1, o2, o3, o4;
+  ConstantOut #(1) s1(.o(o1));
+  UndrivenOut s2(.o(o2));
+  InitialOut s3(.o(o3));
+  ConstantOut #(0) s4(.o(o4));
+  TiedChild c1(.c(1'b1));
+  TiedChild c2(.c(1'b1 ^ 1'b0));
+  MixedChild m1(.c(1'b1));
+  MixedChild m2(.c(clk));
+  VarChild x1(.c(v));
+  InitialChild i1(.c(w));
+  DefaultChild f1();
+  ContAssignChild a1(.c(t));
+  DelayedChild l1(.c(d));
+  int a, b, c, e, f, g;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(posedge o1) a <= a + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(negedge o1) b <= b + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(posedge o2) c <= c + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge o3) e <= e + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(negedge o3) f <= f + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(negedge (o4 | 1'b0)) g <= g + 1;
+endmodule
+
+// CHECK-LABEL: moore.module private @ConstantOut
+module ConstantOut #(parameter bit P = 1)(output wire o);
+  assign o = P;
+endmodule
+
+// CHECK-LABEL: moore.module private @UndrivenOut
+module UndrivenOut(output wire o);
+endmodule
+
+// CHECK-LABEL: moore.module private @InitialOut
+module InitialOut(output bit o);
+  initial o = 1;
+endmodule
+
+// Tied to constants at every instance.
+// CHECK-LABEL: moore.module private @TiedChild
+module TiedChild(input wire c);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
+endmodule
+
+// Tied to a constant at one instance and to a variable at the other: a simple
+// clock at both (a port tied to a constant is folded whatever reads it), not a
+// constant.
+// CHECK-LABEL: moore.module private @MixedChild
+module MixedChild(input wire c);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
+endmodule
+
+// A variable that only its declaration initializes: a simple clock, not a
+// constant.
+// CHECK-LABEL: moore.module private @VarChild
+module VarChild(input wire c);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
+endmodule
+
+// A variable that an `initial` block assigns: not a constant.
+// CHECK-LABEL: moore.module private @InitialChild
+module InitialChild(input wire c);
+  int n;
+  // CHECK: moore.procedure always attributes {seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+endmodule
+
+// An unconnected input port with a constant default.
+// CHECK-LABEL: moore.module private @DefaultChild
+module DefaultChild(input wire c = 1'b1);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
+endmodule
+
+// A variable that only a continuous assignment of a constant drives.
+// CHECK-LABEL: moore.module private @ContAssignChild
+module ContAssignChild(input wire c);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.constant_event, seq.simple_clock, seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
+endmodule
+
+// A delayed assignment of a constant changes at its delay: not a constant.
+// CHECK-LABEL: moore.module private @DelayedChild
+module DelayedChild(input wire c);
+  int n, m;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge c) n <= n + 1;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(negedge c) m <= m + 1;
 endmodule
