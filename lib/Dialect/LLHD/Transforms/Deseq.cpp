@@ -2119,10 +2119,12 @@ static bool hasOnlyObserverEffects(ProcessOp process) {
 /// Remove the observer ops from a process, and then the ops that only computed
 /// their operands (format strings, `llhd.current_time`).
 static void eraseObservers(ProcessOp process) {
-  SmallVector<Operation *> worklist;
+  // A set, since an op that feeds several operands of erased ops would
+  // otherwise be queued more than once and visited after it was erased.
+  SetVector<Operation *> worklist;
   process.getBody().walk([&](Operation *op) {
     if (isObserver(op))
-      worklist.push_back(op);
+      worklist.insert(op);
   });
   while (!worklist.empty()) {
     auto *op = worklist.pop_back_val();
@@ -2140,7 +2142,7 @@ static void eraseObservers(ProcessOp process) {
       auto effects = dyn_cast<MemoryEffectOpInterface>(def);
       if (isMemoryEffectFree(def) ||
           (effects && effects.onlyHasEffect<MemoryEffects::Read>()))
-        worklist.push_back(def);
+        worklist.insert(def);
     }
   }
 }

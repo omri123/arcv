@@ -1712,6 +1712,40 @@ hw.module @SplitObservers(in %clock: i1, in %d: i42) {
   llhd.drv %3, %1 after %0 if %2 : i42
 }
 
+// The copy drops the ops that only feed the observers, also an op that feeds
+// several operands of one of them (it used to be visited after it was erased).
+// CHECK-LABEL: @SplitObserversSharedOperand(
+hw.module @SplitObserversSharedOperand(in %clock: i1, in %d: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: llhd.process {
+  // CHECK:   [[DEC:%.+]] = sim.fmt.dec %d
+  // CHECK:   [[CAT:%.+]] = sim.fmt.concat ([[DEC]], [[DEC]])
+  // CHECK:   sim.proc.print [[CAT]]
+  // CHECK: }
+  // CHECK-NOT: llhd.process
+  // CHECK-NOT: sim.fmt
+  // CHECK: seq.firreg
+  %1, %2 = llhd.process -> i42, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%c0_i42, %false : i42, i1)
+  ^bb1(%3: i42, %4: i1):
+    llhd.wait yield (%3, %4 : i42, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%5: i1):
+    %6 = comb.xor bin %5, %true : i1
+    %7 = comb.and bin %6, %clock : i1
+    cf.cond_br %7, ^bb3, ^bb1(%c0_i42, %false : i42, i1)
+  ^bb3:
+    %dec = sim.fmt.dec %d : i42
+    %cat = sim.fmt.concat (%dec, %dec)
+    sim.proc.print %cat
+    cf.br ^bb1(%d, %true : i42, i1)
+  }
+  %3 = llhd.sig : <i42>
+  llhd.drv %3, %1 after %0 if %2 : i42
+}
+
 // If the copy without observers cannot become a register (here: two waits),
 // the process stays as it was.
 // CHECK-LABEL: @SplitObserversFails(
