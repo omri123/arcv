@@ -190,3 +190,15 @@ func.func @CondFromMux(%c: i1, %d: i1, %a: i8, %b: i8) -> (i8, i8) {
   %m2 = comb.mux %c, %v1, %a : i8
   return %n, %m2 : i8, i8
 }
+
+// Zero-width muxes stay muxes.
+// CHECK-LABEL: func.func @ZeroWidth
+func.func @ZeroWidth(%c: i1, %a: i0, %x: i8) -> (i0, i8) {
+  // CHECK-NOT: scf.if %arg0 -> (i0
+  // CHECK: comb.mux %arg0, {{.*}} : i0
+  %t0 = comb.add %a, %a : i0
+  %t1 = comb.mul %t0, %a : i0
+  %t2 = comb.xor %t1, %a : i0
+  %m = comb.mux %c, %t2, %a : i0
+  return %m, %x : i0, i8
+}

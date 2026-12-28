@@ -308,6 +308,8 @@ bool MuxGroupsToIfPass::convertGroup(Block &block, Value cond,
       mux.getResult().replaceAllUsesWith(result);
       mux.erase();
     }
+    // The cache is keyed by operation; the erased muxes may have entries.
+    writeCache.clear();
     ++numIfsCreated;
     numMuxesReplaced += muxes.size();
     worklist.push_back(ifOp.thenBlock());
@@ -324,11 +326,13 @@ void MuxGroupsToIfPass::runOnBlock(Block &block,
   // converting it first moves them into its regions, where they are
   // converted in turn.
   llvm::MapVector<Value, SmallVector<comb::MuxOp>> groups;
-  // Only integer muxes: aggregate-typed `scf.if` results are not lowered by
-  // the array and struct lowerings that run later.
+  // Only integer muxes of nonzero width: aggregate-typed `scf.if` results are
+  // not lowered by the array and struct lowerings that run later, and `i0`
+  // values are removed later as well.
   for (auto &op : block)
     if (auto mux = dyn_cast<comb::MuxOp>(op))
-      if (isa<IntegerType>(mux.getType()))
+      if (auto type = dyn_cast<IntegerType>(mux.getType());
+          type && type.getWidth() > 0)
         groups[mux.getCond()].push_back(mux);
   SmallVector<Value> conds;
   for (auto &[cond, muxes] : groups)
