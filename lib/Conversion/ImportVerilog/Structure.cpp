@@ -486,6 +486,27 @@ isStaticTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
   return !finder.found;
 }
 
+/// Whether an `always` procedure is a block that Verilator triggers by its
+/// events: its body is a statement under an event control (`always @(...) S`)
+/// and `S` cannot suspend, whatever the events are (`isStaticTriggerBlock`
+/// also requires events that arcilator compares at time zero). Verilator runs
+/// such blocks after the processes that resume in the same time step; see
+/// Arc's LowerState.
+static bool isTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
+  if (node.procedureKind != slang::ast::ProceduralBlockKind::Always &&
+      node.procedureKind != slang::ast::ProceduralBlockKind::AlwaysFF)
+    return false;
+  auto *timed = node.getBody().as_if<slang::ast::TimedStatement>();
+  if (!timed)
+    return false;
+  if (!timed->timing.as_if<slang::ast::EventListControl>() &&
+      !timed->timing.as_if<slang::ast::SignalEventControl>())
+    return false;
+  SuspensionFinder finder;
+  timed->stmt.visit(finder);
+  return !finder.found;
+}
+
 /// Whether a procedure can suspend anywhere but at its leading event or delay
 /// control (`always @(posedge clk) begin ... @(negedge clk); ... end`).
 static bool
@@ -1308,7 +1329,7 @@ struct ModuleVisitor : public BaseVisitor {
   // Handle procedures.
   LogicalResult
   convertProcedure(moore::ProcedureKind kind, const slang::ast::Statement &body,
-                   bool staticTrigger = false,
+                   bool staticTrigger = false, bool triggerBlock = false,
                    const slang::ast::ProceduralBlockSymbol *procNode = nullptr) {
     if (body.as_if<slang::ast::ConcurrentAssertionStatement>())
       return context.convertStatement(body);
@@ -1346,6 +1367,11 @@ struct ModuleVisitor : public BaseVisitor {
     // compares its events against their values before time zero.
     if (staticTrigger)
       procOp->setAttr("seq.static_trigger", builder.getUnitAttr());
+    // Mark any other block that Verilator triggers by its events (see
+    // `isTriggerBlock`; a static trigger block is one): arcilator runs such
+    // blocks after the other processes.
+    else if (triggerBlock)
+      procOp->setAttr("seq.trigger_block", builder.getUnitAttr());
     // The previous value of its change events on nets of logic (see
     // `Context::classifyTriggerNets`): arcilator compares against the logic of
     // the values before time zero, or against zero for a net Verilator keeps.
@@ -1415,7 +1441,7 @@ struct ModuleVisitor : public BaseVisitor {
         [&] { context.hierScope = prevHierScope; });
     return convertProcedure(convertProcedureKind(procNode.procedureKind),
                             procNode.getBody(), isStaticTriggerBlock(procNode),
-                            &procNode);
+                            isTriggerBlock(procNode), &procNode);
   }
 
   // Handle generate block.

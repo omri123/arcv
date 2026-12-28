@@ -267,6 +267,7 @@ struct ModuleLowering {
   /// `isStaticTrigger`.
   bool isStaticTrigger(CoroutineInstanceOp op);
   bool isTriggerNetLogic(Value value);
+  bool isTriggerBlock(CoroutineInstanceOp op);
   DenseMap<Operation *, bool> staticTriggers;
   unsigned getUpdateRank(Value value);
   unsigned getWakeRank(CoroutineInstanceOp op);
@@ -347,12 +348,19 @@ LogicalResult ModuleLowering::run() {
   // Lower the coroutine instances first, in the order in which the events they
   // are sensitive to occur. A process that is resumed by a clock edge runs
   // before the processes resumed by the state elements that update on that
-  // edge. This only affects the order of side effects, such as the lines
-  // printed during one evaluation. Everything a coroutine depends on is lowered
-  // on demand.
-  SmallVector<std::pair<unsigned, CoroutineInstanceOp>> coroutines;
+  // edge. Among coroutines resumed at the same rank, blocks triggered by their
+  // events (see `isTriggerBlock`) run after the others, as in Verilator, which
+  // resumes the processes waiting for time or events (and, at time zero,
+  // starts the `initial` blocks) before it runs the blocks triggered in that
+  // step: a `$fatal` in an `initial` block ends the simulation before a block
+  // triggered at time zero runs, and the lines the processes print come
+  // first. This only affects the order of side effects, such as the lines
+  // printed during one evaluation. Everything a coroutine depends on is
+  // lowered on demand, before it.
+  SmallVector<std::pair<std::pair<unsigned, bool>, CoroutineInstanceOp>>
+      coroutines;
   for (auto op : moduleOp.getBodyBlock()->getOps<CoroutineInstanceOp>())
-    coroutines.push_back({getWakeRank(op), op});
+    coroutines.push_back({{getWakeRank(op), isTriggerBlock(op)}, op});
   llvm::stable_sort(coroutines, llvm::less_first());
   for (auto [rank, op] : coroutines)
     if (failed(lowerOp(op)))
@@ -1479,6 +1487,14 @@ bool ModuleLowering::isTriggerNetLogic(Value value) {
   // a child, a supply net): Verilator folds the net and never triggers the
   // block, whatever its readers.
   return variable;
+}
+
+/// Whether a coroutine instance is a block that its events trigger, as
+/// ImportVerilog marks it (`seq.static_trigger` or `seq.trigger_block`: an
+/// `always @(...) S` block whose `S` cannot suspend). Verilator runs such
+/// blocks after the processes that resume in the same time step (see `run`).
+bool ModuleLowering::isTriggerBlock(CoroutineInstanceOp op) {
+  return op->hasAttr("seq.static_trigger") || op->hasAttr("seq.trigger_block");
 }
 
 /// If the signal probed by `op` is only assigned results of one coroutine
