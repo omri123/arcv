@@ -167,6 +167,8 @@ void circt::populateArcStateLoweringPipeline(
   if (options.muxToIfMinOps > 0)
     pm.addPass(arc::createMuxGroupsToIf(
         {options.muxToIfMinOps, options.muxToIfMaxAggregateBits}));
+  if (options.cloneIntoBranches > 0)
+    pm.addPass(arc::createCloneIntoBranches({options.cloneIntoBranches}));
   if (options.shouldSinkToUses)
     pm.addPass(arc::createSinkToUses());
 }

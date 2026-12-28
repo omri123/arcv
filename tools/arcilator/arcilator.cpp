@@ -166,6 +166,12 @@ static llvm::cl::opt<bool> shouldSinkToUses(
                    "live ranges"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> cloneIntoBranches(
+    "clone-into-branches",
+    llvm::cl::desc("Recompute cheap logic inside each of at most this many "
+                   "branches that use it (0 disables)"),
+    llvm::cl::init(4), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> switchSets(
     "switch-sets",
     llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
@@ -520,6 +526,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.switchSink = switchSink;
   loweringOpt.muxToIfMaxAggregateBits = muxToIfMaxAggregateBits;
   loweringOpt.shouldSinkToUses = shouldSinkToUses;
+  loweringOpt.cloneIntoBranches = cloneIntoBranches;
   loweringOpt.muxToIfMinOps = muxToIfMinOps;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;
