@@ -49,6 +49,18 @@ static std::string buildPrintTimeScaleMessage(
         target = "$root";
       }
     }
+  } else {
+    // Without an argument the message names the module the statement is in
+    // (IEEE 1800-2023 20.4.2), as Verilator prints it: the module name, not
+    // the instance path.
+    for (auto *scope = context.hierScope; scope;
+         scope = scope->asSymbol().getParentScope()) {
+      if (auto *body =
+              scope->asSymbol().as_if<slang::ast::InstanceBodySymbol>()) {
+        target = body->getDefinition().name;
+        break;
+      }
+    }
   }
 
   std::string out;
