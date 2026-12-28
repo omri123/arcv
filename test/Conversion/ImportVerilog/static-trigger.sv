@@ -142,3 +142,32 @@ module StaticTrigger;
     return x + 1;
   endfunction
 endmodule
+
+// A change event on a variable or net of another module instance, by a
+// hierarchical name (down, up, an element of an instance array), is a whole
+// variable of the flattened design: a static trigger block. A variable of a
+// generate block of another instance is not recognized (not marked).
+// CHECK-LABEL: moore.module @HierTrigger
+module HierTrigger;
+  HierChild u();
+  HierChild v[2]();
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
+  always @(u.x) $display("down");
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
+  always @(u.n or v[1].x) $display("net, array");
+  // CHECK: moore.procedure always {
+  always @(u.g.y) $display("generate");
+  // A select of one is not a whole variable.
+  // CHECK: moore.procedure always {
+  always @(u.x[0]) $display("select");
+endmodule
+
+module HierChild;
+  bit [3:0] x = 2;
+  wire [3:0] n = x + 1;
+  if (1) begin : g
+    bit [3:0] y = 1;
+  end
+  // CHECK: moore.procedure always attributes {{{.*}}seq.static_trigger} {
+  always @(HierTrigger.u.x) $display("up");
+endmodule

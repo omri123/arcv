@@ -369,11 +369,12 @@ static bool isWholeValueRef(const slang::ast::Expression &expr) {
   if (hier->symbol.kind != slang::ast::SymbolKind::Variable &&
       hier->symbol.kind != slang::ast::SymbolKind::Net)
     return false;
+  // A member of an interface instance, or a variable or net of another module
+  // instance: either is a variable or net of the flattened design.
   auto *body = hier->symbol.getParentScope()
                    ->asSymbol()
                    .as_if<slang::ast::InstanceBodySymbol>();
-  return body && body->getDefinition().definitionKind ==
-                     slang::ast::DefinitionKind::Interface;
+  return body != nullptr;
 }
 
 static bool isCheckedEdgeExpr(const slang::ast::Expression &expr) {
