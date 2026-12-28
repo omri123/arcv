@@ -121,6 +121,11 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Also turn array and struct muxes of at most this many "
                      "bits into branches (0: integer muxes only)"),
       llvm::cl::init(64)};
+  Option<unsigned> cloneIntoBranches{
+      *this, "clone-into-branches",
+      llvm::cl::desc("Recompute cheap logic inside each of at most this many "
+                     "branches that use it (0 disables)"),
+      llvm::cl::init(4)};
   Option<bool> shouldSinkToUses{
       *this, "sink-to-uses",
       llvm::cl::desc("Move state reads next to their first use to shorten "

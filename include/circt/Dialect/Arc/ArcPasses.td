@@ -627,6 +627,43 @@ def MuxGroupsToIf : Pass<"arc-mux-groups-to-if", "mlir::ModuleOp"> {
   ];
 }
 
+def CloneIntoBranches : Pass<"arc-clone-into-branches", "mlir::ModuleOp"> {
+  let summary = "Recompute cheap logic inside the branches that use it";
+  let description = [{
+    A two-operand `comb.and`, `comb.or` or `comb.xor`, a `comb.icmp` or a
+    `comb.extract` in an `arc.model` whose operands and result are integers
+    of at most `max-width` bits (for an extract: whose result is), and all of
+    whose users lie inside the
+    regions of at most `max-branches` `scf.if` or `scf.index_switch`
+    operations of its block, is cloned into each region block that uses it,
+    just before the first user there; the original is erased. Blocks are
+    visited outermost first and the operations of a block from the last to
+    the first, so chains of such operations move down together, also into
+    nested branches.
+
+    This is the inverse of CSE for the cheapest operations. It shortens the
+    live ranges of values that the model computes long before the branches
+    that use them, which LLVM otherwise keeps in stack slots, and the value
+    is only computed when a region that needs it is taken. The clones of one
+    branch operation are in mutually exclusive regions; with uses in several
+    branch operations the value is computed at most once per branch taken.
+    An operation that also has a use outside these regions is left alone.
+    `max-branches=0` disables the pass.
+  }];
+  let dependentDialects = ["mlir::scf::SCFDialect"];
+  let options = [
+    Option<"maxBranches", "max-branches", "unsigned", "4",
+      "Clone into the regions of at most this many branch operations (0 "
+      "disables)">,
+    Option<"maxWidth", "max-width", "unsigned", "64",
+      "Only clone operations on integers of at most this many bits">
+  ];
+  let statistics = [
+    Statistic<"numCloned", "ops-cloned", "Clones created">,
+    Statistic<"numErased", "ops-erased", "Original operations erased">,
+  ];
+}
+
 def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
   let summary = "Move state reads next to their first use";
   let description = [{
