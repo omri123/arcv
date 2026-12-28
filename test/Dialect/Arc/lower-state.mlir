@@ -1724,6 +1724,42 @@ hw.module @InitialClockFromSignal(in %d: i42, in %c: i1) {
   %q = arc.state @IdI42Arc(%d) clock %2 latency 1 {names = ["q"], seq.simple_clock} : (i42) -> i42
 }
 
+// A state whose events are constants of the design (`seq.constant_event`)
+// never sees an edge, also inverted. It takes part in the decision for the
+// other consumers of the same clock value like any other state: here an
+// unmarked consumer keeps its detector starting at zero (an `initial` block may
+// have assigned the value, which is an edge at time zero); a state marked
+// `seq.simple_clock` on another constant value starts at the clock's initial
+// value.
+// CHECK-LABEL: arc.model @ConstantEventClock
+hw.module @ConstantEventClock(in %d: i42) {
+  // CHECK-DAG: [[Q:%.+]] = arc.alloc_state %arg0 {name = "q"}
+  // CHECK-DAG: [[OLDP:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK-DAG: [[P:%.+]] = arc.alloc_state %arg0 {name = "p"}
+  // CHECK-DAG: [[N:%.+]] = arc.alloc_state %arg0 {name = "n"}
+  // CHECK-DAG: [[OLDR:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i1>
+  // CHECK:      arc.initial {
+  // CHECK:        arc.state_write [[OLDR]] = {{%.+}} : <i1>
+  // CHECK-NEXT: }
+  // CHECK:      [[F0:%.+]] = hw.constant false
+  // CHECK-NEXT: scf.if [[F0]] {
+  // CHECK:        arc.state_write [[Q]] =
+  // CHECK:      arc.state_read [[OLDP]]
+  // CHECK:      scf.if
+  // CHECK:        arc.state_write [[P]] =
+  // CHECK:      [[F1:%.+]] = hw.constant false
+  // CHECK-NEXT: scf.if [[F1]] {
+  // CHECK:        arc.state_write [[N]] =
+  // CHECK:      arc.state_read [[OLDR]]
+  %clock = seq.const_clock high
+  %q = arc.state @IdI42Arc(%d) clock %clock latency 1 {names = ["q"], seq.constant_event, seq.simple_clock} : (i42) -> i42
+  %p = arc.state @IdI42Arc(%d) clock %clock latency 1 {names = ["p"]} : (i42) -> i42
+  %nclock = seq.clock_inv %clock
+  %n = arc.state @IdI42Arc(%d) clock %nclock latency 1 {names = ["n"], seq.constant_event, seq.simple_clock} : (i42) -> i42
+  %clock2 = seq.const_clock high
+  %r = arc.state @IdI42Arc(%d) clock %clock2 latency 1 {names = ["r"], seq.simple_clock} : (i42) -> i42
+}
+
 // A clock that is a module input is a simple clock: its detectors start at the
 // input's value when the initial phase runs (the value the caller wrote
 // before it, zero if none), directly and inverted.

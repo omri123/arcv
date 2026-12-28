@@ -345,9 +345,10 @@ struct Context {
 
   /// Whether an event expression is a simple clock: a variable, its
   /// inversion or a constant bit-select of it, possibly through alias and
-  /// inverter nets (see TimingControls.cpp).
+  /// inverter nets (see TimingControls.cpp). `constant` is set if the
+  /// expression is a constant of the design, which never has an edge.
   bool isSimpleClock(const slang::ast::Expression &expr,
-                     slang::ast::EdgeKind edge);
+                     slang::ast::EdgeKind edge, bool *constant = nullptr);
   /// The instances of each canonical instance body, built on first use by
   /// `isSimpleClock`.
   std::optional<DenseMap<const slang::ast::InstanceBodySymbol *,
@@ -369,6 +370,7 @@ struct Context {
   struct ProcedureEvents {
     bool any = false;
     bool allSimple = true;
+    bool allConstant = true;
   };
   ProcedureEvents *procedureEvents = nullptr;
 
