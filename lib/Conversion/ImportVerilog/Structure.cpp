@@ -486,6 +486,150 @@ isStaticTriggerBlock(const slang::ast::ProceduralBlockSymbol &node) {
   return !finder.found;
 }
 
+/// Whether an `always` procedure is what Verilator schedules as combinational
+/// logic: `always @(a or b) S` where every event is a change of a whole
+/// variable or net, `S` only makes blocking assignments to whole variables
+/// (through `if` and `case`), calls nothing, reads nothing but the variables
+/// of its events, and nothing else drives what it assigns. No event may read
+/// what it assigns (see below). Verilator evaluates
+/// such a block once at time zero and whenever a value it reads changes, like
+/// `always_comb`.
+bool circt::ImportVerilog::isCombinationalAlways(
+    const slang::ast::ProceduralBlockSymbol &node,
+    const slang::analysis::AnalysisManager *analysis,
+    llvm::function_ref<const DenseSet<const slang::ast::ValueSymbol *> &()>
+        getEventSources) {
+  if (!analysis ||
+      node.procedureKind != slang::ast::ProceduralBlockKind::Always)
+    return false;
+  auto *timed = node.getBody().as_if<slang::ast::TimedStatement>();
+  if (!timed)
+    return false;
+  SmallVector<const slang::ast::SignalEventControl *> events;
+  if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
+    for (auto *event : list->events) {
+      auto *signal =
+          event ? event->as_if<slang::ast::SignalEventControl>() : nullptr;
+      if (!signal)
+        return false;
+      events.push_back(signal);
+    }
+  } else if (auto *signal =
+                 timed->timing.as_if<slang::ast::SignalEventControl>()) {
+    events.push_back(signal);
+  } else {
+    return false;
+  }
+  SmallPtrSet<const slang::ast::Symbol *, 8> eventValues;
+  for (auto *event : events) {
+    if (event->edge != slang::ast::EdgeKind::None || event->iffCondition)
+      return false;
+    auto *expr = &event->expr;
+    while (auto *conv = expr->as_if<slang::ast::ConversionExpression>())
+      expr = &conv->operand();
+    auto *named = expr->as_if<slang::ast::NamedValueExpression>();
+    if (!named || !named->type->isIntegral())
+      return false;
+    eventValues.insert(&named->symbol);
+  }
+  // The statements: blocks, `if`, `case`, and blocking assignments to whole
+  // integral variables.
+  bool ok = true;
+  SmallPtrSet<const slang::ast::Symbol *, 8> assigned;
+  SmallVector<const slang::ast::Expression *> reads;
+  std::function<void(const slang::ast::Statement &)> visitStmt =
+      [&](const slang::ast::Statement &stmt) {
+        if (!ok)
+          return;
+        if (auto *block = stmt.as_if<slang::ast::BlockStatement>())
+          return visitStmt(block->body);
+        if (auto *list = stmt.as_if<slang::ast::StatementList>()) {
+          for (auto *item : list->list)
+            visitStmt(*item);
+          return;
+        }
+        if (stmt.as_if<slang::ast::EmptyStatement>())
+          return;
+        if (auto *cond = stmt.as_if<slang::ast::ConditionalStatement>()) {
+          for (auto &c : cond->conditions) {
+            if (c.pattern)
+              ok = false;
+            reads.push_back(c.expr);
+          }
+          visitStmt(cond->ifTrue);
+          if (cond->ifFalse)
+            visitStmt(*cond->ifFalse);
+          return;
+        }
+        if (auto *caseStmt = stmt.as_if<slang::ast::CaseStatement>()) {
+          reads.push_back(&caseStmt->expr);
+          for (auto &item : caseStmt->items) {
+            for (auto *e : item.expressions)
+              reads.push_back(e);
+            visitStmt(*item.stmt);
+          }
+          if (caseStmt->defaultCase)
+            visitStmt(*caseStmt->defaultCase);
+          return;
+        }
+        if (auto *exprStmt = stmt.as_if<slang::ast::ExpressionStatement>()) {
+          auto *assign =
+              exprStmt->expr.as_if<slang::ast::AssignmentExpression>();
+          if (!assign || assign->isNonBlocking() || assign->timingControl) {
+            ok = false;
+            return;
+          }
+          auto *lhs = assign->left().as_if<slang::ast::NamedValueExpression>();
+          if (!lhs || lhs->symbol.kind != slang::ast::SymbolKind::Variable ||
+              !lhs->type->isIntegral()) {
+            ok = false;
+            return;
+          }
+          assigned.insert(&lhs->symbol);
+          reads.push_back(&assign->right());
+          return;
+        }
+        ok = false;
+      };
+  visitStmt(timed->stmt);
+  if (!ok || assigned.empty())
+    return false;
+  // What the expressions read: no calls, only the event values and the
+  // assigned variables.
+  for (auto *expr : reads) {
+    expr->visit(slang::ast::makeVisitor(
+        [&](auto &, const slang::ast::CallExpression &) { ok = false; },
+        [&](auto &, const slang::ast::HierarchicalValueExpression &) {
+          ok = false;
+        },
+        [&](auto &, const slang::ast::NamedValueExpression &named) {
+          auto kind = named.symbol.kind;
+          if (kind == slang::ast::SymbolKind::Parameter ||
+              kind == slang::ast::SymbolKind::EnumValue)
+            return;
+          if (!eventValues.contains(&named.symbol))
+            ok = false;
+        }));
+  }
+  if (!ok)
+    return false;
+  // Nothing else drives the assigned variables.
+  for (auto *symbol : assigned)
+    for (auto *driver :
+         analysis->getDrivers(symbol->as<slang::ast::ValueSymbol>()))
+      if (driver->containingSymbol != &node &&
+          !driver->flags.has(slang::analysis::DriverFlags::Initializer))
+        return false;
+  // No event reads the assigned variables. A block triggered by such a
+  // variable sees its change at time zero in Verilator; a block triggered by
+  // the output of an `always_comb` does not see that change in arcilator yet.
+  const auto &eventSources = getEventSources();
+  for (auto *symbol : assigned)
+    if (eventSources.contains(&symbol->as<slang::ast::ValueSymbol>()))
+      return false;
+  return true;
+}
+
 /// Whether a procedure can suspend anywhere but at its leading event or delay
 /// control (`always @(posedge clk) begin ... @(negedge clk); ... end`).
 static bool
@@ -1420,6 +1564,14 @@ struct ModuleVisitor : public BaseVisitor {
     context.hierScope = procNode.getParentScope();
     llvm::scope_exit hierScopeGuard(
         [&] { context.hierScope = prevHierScope; });
+    // A block that Verilator schedules as combinational logic (see
+    // `isCombinationalAlways`): it runs at time zero as well.
+    if (isCombinationalAlways(
+            procNode, context.analysisManager.get(),
+            [&]() -> const auto & { return context.getEventSources(); }))
+      return convertProcedure(
+          moore::ProcedureKind::AlwaysComb,
+          procNode.getBody().as<slang::ast::TimedStatement>().stmt);
     return convertProcedure(convertProcedureKind(procNode.procedureKind),
                             procNode.getBody(), isStaticTriggerBlock(procNode),
                             &procNode);

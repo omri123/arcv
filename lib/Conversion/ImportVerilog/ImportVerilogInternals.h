@@ -230,6 +230,15 @@ struct LocationKey {
   bool operator==(const LocationKey &) const = default;
 };
 
+/// Whether an `always` procedure is what Verilator schedules as combinational
+/// logic, and no event reads a variable it assigns (`getEventSources` returns
+/// the variables that events read; see Structure.cpp).
+bool isCombinationalAlways(
+    const slang::ast::ProceduralBlockSymbol &node,
+    const slang::analysis::AnalysisManager *analysis,
+    llvm::function_ref<const DenseSet<const slang::ast::ValueSymbol *> &()>
+        getEventSources);
+
 /// A helper class to facilitate the conversion from a Slang AST to MLIR
 /// operations. Keeps track of the destination MLIR module, builders, and
 /// various worklists and utilities needed for conversion.
@@ -360,7 +369,8 @@ struct Context {
   /// reads and that only such procedures write (see TimingControls.cpp).
   bool writesTimeZeroEventSource(const slang::ast::ProceduralBlockSymbol &proc);
   /// The variables that event expressions read, directly or through nets and
-  /// input ports. Built on first use by `writesTimeZeroEventSource`.
+  /// ports (see TimingControls.cpp). Built on first use.
+  const DenseSet<const slang::ast::ValueSymbol *> &getEventSources();
   std::optional<DenseSet<const slang::ast::ValueSymbol *>> eventSources;
   /// The instances of each canonical instance body, built on first use by
   /// `isSimpleClock`.

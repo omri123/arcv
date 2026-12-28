@@ -1551,8 +1551,12 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
         for (auto *d : drivers) {
           auto *writer =
               d->containingSymbol->as_if<slang::ast::ProceduralBlockSymbol>();
-          if (writer && writer->procedureKind ==
-                            slang::ast::ProceduralBlockKind::AlwaysComb)
+          if (writer && (writer->procedureKind ==
+                             slang::ast::ProceduralBlockKind::AlwaysComb ||
+                         isCombinationalAlways(*writer, analysisManager.get(),
+                                               [&]() -> const auto & {
+                                                 return getEventSources();
+                                               })))
             comb = true;
         }
         if (!comb)
@@ -1564,7 +1568,12 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
         auto *writer = drivers[0]
                            ->containingSymbol
                            ->as_if<slang::ast::ProceduralBlockSymbol>();
-        auto *stmt = writer->getBody().as_if<slang::ast::ExpressionStatement>();
+        const auto *body = &writer->getBody();
+        if (auto *timed = body->as_if<slang::ast::TimedStatement>())
+          body = &timed->stmt;
+        if (auto *block = body->as_if<slang::ast::BlockStatement>())
+          body = &block->body;
+        auto *stmt = body->as_if<slang::ast::ExpressionStatement>();
         auto *assign =
             stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>()
                  : nullptr;
@@ -1635,6 +1644,113 @@ static bool hasNoTiming(const slang::ast::Statement &stmt) {
   return !timed;
 }
 
+/// The variables that event expressions read, directly, through nets, and
+/// through input and output ports.
+const DenseSet<const slang::ast::ValueSymbol *> &Context::getEventSources() {
+  using slang::analysis::DriverFlags;
+  if (eventSources)
+    return *eventSources;
+  eventSources.emplace();
+  if (!analysisManager)
+    return *eventSources;
+  if (!instancesByBody) {
+    instancesByBody.emplace();
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+          (*instancesByBody)[getCanonicalBody(instance)].push_back(&instance);
+          visitor.visitDefault(instance);
+        }));
+  }
+  SmallVector<const slang::ast::ValueSymbol *> worklist;
+  auto addNamed = [&](const slang::ast::Expression &expr) {
+    expr.visit(slang::ast::makeVisitor(
+        [&](auto &, const slang::ast::NamedValueExpression &named) {
+          worklist.push_back(&named.symbol);
+        },
+        [&](auto &, const slang::ast::HierarchicalValueExpression &hier) {
+          worklist.push_back(&hier.symbol);
+        }));
+  };
+  DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
+  compilation.getRoot().visit(slang::ast::makeVisitor(
+      [&](auto &visitor, const slang::ast::SignalEventControl &ctrl) {
+        addNamed(ctrl.expr);
+        visitor.visitDefault(ctrl);
+      },
+      [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+        if (visitedBodies.insert(getCanonicalBody(instance)).second)
+          getCanonicalBody(instance)->visit(visitor);
+      }));
+  DenseSet<const slang::ast::ValueSymbol *> visited;
+  while (!worklist.empty()) {
+    auto *symbol = worklist.pop_back_val();
+    if (!visited.insert(symbol).second || visited.size() > 100000)
+      continue;
+    if (symbol->kind == slang::ast::SymbolKind::Variable)
+      eventSources->insert(symbol);
+    // The drivers of a net, and continuous drivers of a variable.
+    if (auto *net = symbol->as_if<slang::ast::NetSymbol>())
+      if (auto *init = net->getInitializer())
+        addNamed(*init);
+    for (auto *driver : analysisManager->getDrivers(*symbol)) {
+      if (driver->kind != slang::analysis::DriverKind::Continuous)
+        continue;
+      if (auto *assign = driver->containingSymbol
+                             ->as_if<slang::ast::ContinuousAssignSymbol>())
+        if (auto *expr = assign->getAssignment()
+                             .as_if<slang::ast::AssignmentExpression>())
+          addNamed(expr->right());
+      // The output port of an instance: the port inside the instance.
+      if (driver->flags.has(DriverFlags::OutputPort))
+        if (auto *instance =
+                driver->containingSymbol->as_if<slang::ast::InstanceSymbol>())
+          for (auto *connection : instance->getPortConnections()) {
+            auto *port = connection->port.as_if<slang::ast::PortSymbol>();
+            auto *actual = connection->getExpression();
+            if (!port || !actual ||
+                port->direction != slang::ast::ArgumentDirection::Out)
+              continue;
+            if (auto *assign =
+                    actual->as_if<slang::ast::AssignmentExpression>())
+              actual = &assign->left();
+            auto *lhs = actual->as_if<slang::ast::NamedValueExpression>();
+            if (!lhs || &lhs->symbol != symbol)
+              continue;
+            for (auto *other : getCanonicalBody(*instance)->getPortList())
+              if (auto *otherPort = other->as_if<slang::ast::PortSymbol>();
+                  otherPort && otherPort->name == port->name &&
+                  otherPort->internalSymbol)
+                if (auto *value = otherPort->internalSymbol
+                                      ->as_if<slang::ast::ValueSymbol>())
+                  worklist.push_back(value);
+          }
+    }
+    // An input port of an instance: its connection at every instance.
+    auto *body = symbol->getParentScope()
+                     ->asSymbol()
+                     .as_if<slang::ast::InstanceBodySymbol>();
+    if (!body || !body->parentInstance)
+      continue;
+    const slang::ast::PortSymbol *inputPort = nullptr;
+    for (auto *port : body->getPortList())
+      if (auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
+          portSymbol && portSymbol->internalSymbol == symbol &&
+          portSymbol->direction == slang::ast::ArgumentDirection::In)
+        inputPort = portSymbol;
+    if (!inputPort)
+      continue;
+    auto it = instancesByBody->find(getCanonicalBody(*body->parentInstance));
+    if (it == instancesByBody->end())
+      continue;
+    for (auto *instance : it->second)
+      for (auto *connection : instance->getPortConnections())
+        if (connection->port.name == inputPort->name)
+          if (auto *actual = connection->getExpression())
+            addNamed(*actual);
+  }
+  return *eventSources;
+}
+
 /// Whether an `initial` procedure without timing controls assigns a variable
 /// that an event expression reads (directly, through nets, or through input
 /// ports of instances) and that nothing else writes. The pipeline folds such
@@ -1650,107 +1766,9 @@ bool Context::writesTimeZeroEventSource(
       proc.procedureKind != slang::ast::ProceduralBlockKind::Initial ||
       !hasNoTiming(proc.getBody()))
     return false;
-  if (!eventSources) {
-    eventSources.emplace();
-    if (!instancesByBody) {
-      instancesByBody.emplace();
-      compilation.getRoot().visit(slang::ast::makeVisitor(
-          [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
-            (*instancesByBody)[getCanonicalBody(instance)].push_back(&instance);
-            visitor.visitDefault(instance);
-          }));
-    }
-    SmallVector<const slang::ast::ValueSymbol *> worklist;
-    auto addNamed = [&](const slang::ast::Expression &expr) {
-      expr.visit(slang::ast::makeVisitor(
-          [&](auto &, const slang::ast::NamedValueExpression &named) {
-            worklist.push_back(&named.symbol);
-          },
-          [&](auto &, const slang::ast::HierarchicalValueExpression &hier) {
-            worklist.push_back(&hier.symbol);
-          }));
-    };
-    DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
-    compilation.getRoot().visit(slang::ast::makeVisitor(
-        [&](auto &visitor, const slang::ast::SignalEventControl &ctrl) {
-          addNamed(ctrl.expr);
-          visitor.visitDefault(ctrl);
-        },
-        [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
-          if (visitedBodies.insert(getCanonicalBody(instance)).second)
-            getCanonicalBody(instance)->visit(visitor);
-        }));
-    DenseSet<const slang::ast::ValueSymbol *> visited;
-    while (!worklist.empty()) {
-      auto *symbol = worklist.pop_back_val();
-      if (!visited.insert(symbol).second || visited.size() > 100000)
-        continue;
-      if (symbol->kind == slang::ast::SymbolKind::Variable)
-        eventSources->insert(symbol);
-      // The drivers of a net, and continuous drivers of a variable.
-      if (auto *net = symbol->as_if<slang::ast::NetSymbol>())
-        if (auto *init = net->getInitializer())
-          addNamed(*init);
-      for (auto *driver : analysisManager->getDrivers(*symbol)) {
-        if (driver->kind != slang::analysis::DriverKind::Continuous)
-          continue;
-        if (auto *assign = driver->containingSymbol
-                               ->as_if<slang::ast::ContinuousAssignSymbol>())
-          if (auto *expr = assign->getAssignment()
-                               .as_if<slang::ast::AssignmentExpression>())
-            addNamed(expr->right());
-        // The output port of an instance: the port inside the instance.
-        if (driver->flags.has(DriverFlags::OutputPort))
-          if (auto *instance =
-                  driver->containingSymbol->as_if<slang::ast::InstanceSymbol>())
-            for (auto *connection : instance->getPortConnections()) {
-              auto *port = connection->port.as_if<slang::ast::PortSymbol>();
-              auto *actual = connection->getExpression();
-              if (!port || !actual ||
-                  port->direction != slang::ast::ArgumentDirection::Out)
-                continue;
-              if (auto *assign =
-                      actual->as_if<slang::ast::AssignmentExpression>())
-                actual = &assign->left();
-              auto *lhs = actual->as_if<slang::ast::NamedValueExpression>();
-              if (!lhs || &lhs->symbol != symbol)
-                continue;
-              for (auto *other : getCanonicalBody(*instance)->getPortList())
-                if (auto *otherPort = other->as_if<slang::ast::PortSymbol>();
-                    otherPort && otherPort->name == port->name &&
-                    otherPort->internalSymbol)
-                  if (auto *value = otherPort->internalSymbol
-                                        ->as_if<slang::ast::ValueSymbol>())
-                    worklist.push_back(value);
-            }
-      }
-      // An input port of an instance: its connection at every instance.
-      auto *body = symbol->getParentScope()
-                       ->asSymbol()
-                       .as_if<slang::ast::InstanceBodySymbol>();
-      if (!body || !body->parentInstance)
-        continue;
-      const slang::ast::PortSymbol *inputPort = nullptr;
-      for (auto *port : body->getPortList())
-        if (auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
-            portSymbol && portSymbol->internalSymbol == symbol &&
-            portSymbol->direction == slang::ast::ArgumentDirection::In)
-          inputPort = portSymbol;
-      if (!inputPort)
-        continue;
-      auto it = instancesByBody->find(getCanonicalBody(*body->parentInstance));
-      if (it == instancesByBody->end())
-        continue;
-      for (auto *instance : it->second)
-        for (auto *connection : instance->getPortConnections())
-          if (connection->port.name == inputPort->name)
-            if (auto *actual = connection->getExpression())
-              addNamed(*actual);
-    }
-  }
   // A variable read by an event that only declaration initializers and
   // `initial` procedures without timing controls write, one of them this one.
-  for (auto *symbol : *eventSources) {
+  for (auto *symbol : getEventSources()) {
     bool writtenHere = false, onlyInitial = true;
     for (auto *driver : analysisManager->getDrivers(*symbol)) {
       if (driver->flags.has(DriverFlags::Initializer))
