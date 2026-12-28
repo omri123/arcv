@@ -844,6 +844,27 @@ struct Context {
   /// the correct block.
   SmallVector<LoopFrame> loopStack;
 
+  /// The procedure whose body is being converted, if any (not set while a
+  /// subroutine body is converted). Used to decide which `disable` statements
+  /// can be lowered (see the `DisableStatement` visitor).
+  const slang::ast::ProceduralBlockSymbol *currentProcedure = nullptr;
+  /// The named blocks of the current procedure that enclose the statement
+  /// being converted and are targets of a `disable` inside them, innermost
+  /// last, with the block that follows each of them.
+  SmallVector<std::pair<const slang::ast::Symbol *, Block *>> disableFrames;
+  /// What a `disable` in a procedure needs to know about the procedure.
+  struct DisableInfo {
+    /// The named blocks of the procedure's body.
+    DenseSet<const slang::ast::Symbol *> blocks;
+    /// The procedure may start another process: it contains a `fork`, or calls
+    /// a subroutine that may (also through further calls, virtual methods
+    /// included).
+    bool mayFork = false;
+  };
+  DenseMap<const slang::ast::ProceduralBlockSymbol *, DisableInfo>
+      disableInfos;
+  const DisableInfo &getDisableInfo(const slang::ast::ProceduralBlockSymbol &);
+
   /// A listener called for every variable or net being read. This can be used
   /// to collect all variables read as part of an expression or statement, for
   /// example to populate the list of observed signals in an implicit event

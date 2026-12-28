@@ -1388,9 +1388,11 @@ struct ModuleVisitor : public BaseVisitor {
     auto *prevBody = context.staticLocalProcedureBody;
     context.hoistStaticLocals = !procedureSuspendsInBody(procNode);
     context.staticLocalProcedureBody = &procNode.getBody();
+    auto *prevProcedure = std::exchange(context.currentProcedure, &procNode);
     llvm::scope_exit hoistGuard([&] {
       context.hoistStaticLocals = prevHoist;
       context.staticLocalProcedureBody = prevBody;
+      context.currentProcedure = prevProcedure;
     });
 
     // Detect `always @(*) <stmt>` and convert to `always_comb <stmt>` if
@@ -3002,6 +3004,14 @@ Context::defineFunction(const slang::ast::SubroutineSymbol &subroutine) {
   auto *prevHierScope = hierScope;
   hierScope = &subroutine;
   llvm::scope_exit hierScopeGuard([&] { hierScope = prevHierScope; });
+
+  // The body is not part of a procedure's body (see `currentProcedure`).
+  auto *prevProcedure = std::exchange(currentProcedure, nullptr);
+  auto prevDisableFrames = std::exchange(disableFrames, {});
+  llvm::scope_exit procedureGuard([&] {
+    currentProcedure = prevProcedure;
+    disableFrames = std::move(prevDisableFrames);
+  });
 
   // DPI-C imported functions are extern declarations with no Verilog body.
   // Leave the func.func without a body region so it survives as an external

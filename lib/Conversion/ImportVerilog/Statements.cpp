@@ -12,6 +12,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Diagnostics.h"
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/SemanticFacts.h"
 #include "slang/ast/Statement.h"
@@ -131,6 +132,71 @@ getRuntimeSizeAtLevel(Context &context, Location loc,
 }
 
 // NOLINTBEGIN(misc-no-recursion)
+namespace {
+/// Collect what a `disable` in a procedure needs to know about the procedure
+/// (see `Context::DisableInfo`).
+struct DisableInfoCollector
+    : public slang::ast::ASTVisitor<DisableInfoCollector,
+                                    slang::ast::VisitFlags::Statements |
+                                        slang::ast::VisitFlags::Expressions> {
+  Context::DisableInfo &info;
+  /// Inside the body of a called subroutine: its blocks are not the
+  /// procedure's.
+  unsigned calleeDepth = 0;
+  DenseSet<const slang::ast::SubroutineSymbol *> visitedCallees;
+
+  DisableInfoCollector(Context::DisableInfo &info) : info(info) {}
+
+  void handle(const slang::ast::BlockStatement &stmt) {
+    if (stmt.blockKind != slang::ast::StatementBlockKind::Sequential)
+      info.mayFork = true;
+    if (stmt.blockSymbol && calleeDepth == 0)
+      info.blocks.insert(stmt.blockSymbol);
+    visitDefault(stmt);
+  }
+
+  void handle(const slang::ast::CallExpression &call) {
+    if (!call.isSystemCall()) {
+      const auto *callee =
+          std::get<const slang::ast::SubroutineSymbol *>(call.subroutine);
+      if (callee->flags.has(slang::ast::MethodFlags::Virtual) ||
+          callee->flags.has(slang::ast::MethodFlags::Pure)) {
+        // Another body may run in its place.
+        info.mayFork = true;
+      } else if (!callee->flags.has(slang::ast::MethodFlags::DPIImport) &&
+                 visitedCallees.insert(callee).second) {
+        ++calleeDepth;
+        callee->getBody().visit(*this);
+        --calleeDepth;
+      }
+    }
+    visitDefault(call);
+  }
+};
+} // namespace
+
+const Context::DisableInfo &
+Context::getDisableInfo(const slang::ast::ProceduralBlockSymbol &proc) {
+  auto [it, inserted] = disableInfos.try_emplace(&proc);
+  if (inserted) {
+    DisableInfoCollector collector(it->second);
+    proc.getBody().visit(collector);
+  }
+  return it->second;
+}
+
+/// Whether a statement contains a `disable` of the given block.
+static bool containsDisableOf(const slang::ast::Statement &stmt,
+                              const slang::ast::Symbol &block) {
+  bool found = false;
+  stmt.visit(slang::ast::makeVisitor(
+      [&](auto &visitor, const slang::ast::DisableStatement &disable) {
+        if (disable.target.getSymbolReference() == &block)
+          found = true;
+      }));
+  return found;
+}
+
 namespace {
 struct StmtVisitor {
   Context &context;
@@ -288,9 +354,30 @@ struct StmtVisitor {
         [&] { context.hierScope = prevHierScope; });
     moore::JoinKind kind;
     switch (stmt.blockKind) {
-    case slang::ast::StatementBlockKind::Sequential:
-      // Inline standard `begin ... end` blocks into the parent.
-      return context.convertStatement(stmt.body);
+    case slang::ast::StatementBlockKind::Sequential: {
+      // Inline standard `begin ... end` blocks into the parent. A named block
+      // of a procedure that a `disable` inside it targets gets the block that
+      // follows it as the target of that `disable` (see the
+      // `DisableStatement` visitor).
+      if (!stmt.blockSymbol || !context.currentProcedure ||
+          !containsDisableOf(stmt.body, *stmt.blockSymbol))
+        return context.convertStatement(stmt.body);
+      auto &exitBlock = createBlock();
+      context.disableFrames.push_back({stmt.blockSymbol, &exitBlock});
+      auto result = context.convertStatement(stmt.body);
+      context.disableFrames.pop_back();
+      if (failed(result))
+        return failure();
+      if (!isTerminated())
+        cf::BranchOp::create(builder, loc, &exitBlock);
+      if (exitBlock.hasNoPredecessors()) {
+        exitBlock.erase();
+        setTerminated();
+      } else {
+        builder.setInsertionPointToEnd(&exitBlock);
+      }
+      return success();
+    }
     case slang::ast::StatementBlockKind::JoinAll:
       kind = moore::JoinKind::Join;
       break;
@@ -2208,6 +2295,44 @@ struct StmtVisitor {
     if (failed(context.convertStatement(stmt.stmt)))
       return failure();
 
+    return success();
+  }
+
+  // Handle `disable` of a named block (IEEE 1800-2023 9.6.2). Only the cases
+  // in which the block can be executed by no process other than the one
+  // executing the `disable` are lowered: the statement is in the body of a
+  // procedure (not in a subroutine), the target is a named block of the same
+  // procedure, and the procedure starts no other process (no `fork`, also not
+  // in a subroutine it calls). Then a block that encloses the statement is
+  // left, as a `break` leaves a loop, and a block that does not is not
+  // executing, so disabling it has no effect. Everything else (tasks, blocks
+  // of other processes, forks) needs process control and is rejected.
+  LogicalResult visit(const slang::ast::DisableStatement &stmt) {
+    const auto *target = stmt.target.getSymbolReference();
+    if (!target || target->kind != slang::ast::SymbolKind::StatementBlock)
+      return mlir::emitError(loc, "unsupported `disable` of a task");
+    const auto *proc = context.currentProcedure;
+    if (!proc)
+      return mlir::emitError(loc,
+                             "unsupported `disable` outside a procedure body");
+    const auto &info = context.getDisableInfo(*proc);
+    if (!info.blocks.contains(target))
+      return mlir::emitError(loc, "unsupported `disable` of a block outside "
+                                  "the procedure that contains it");
+    if (info.mayFork)
+      return mlir::emitError(loc, "unsupported `disable` in a procedure that "
+                                  "may start another process");
+    for (auto &[block, exit] : llvm::reverse(context.disableFrames)) {
+      if (block != target)
+        continue;
+      if (exit->getParent() != builder.getInsertionBlock()->getParent())
+        return mlir::emitError(loc, "unsupported `disable` across a nested "
+                                    "region");
+      cf::BranchOp::create(builder, loc, exit);
+      setTerminated();
+      return success();
+    }
+    // The block does not enclose the statement, so it is not executing.
     return success();
   }
 
