@@ -2959,3 +2959,32 @@ func.func @TimeFormatBuiltin(%u: !moore.i32, %w: !moore.i32) {
   moore.builtin.timeformat
   return
 }
+
+// A four-valued variable without initializer starts unconstrained at module
+// level; local to a procedure or function (an automatic variable, or the
+// temporary of an inlined call) it starts at zero on each entry, the two-valued
+// value of X.
+// CHECK-LABEL: hw.module @LocalFourValuedVariable
+moore.module @LocalFourValuedVariable() {
+  // CHECK: %a = llhd.sig : <i4>
+  %a = moore.variable : <l4>
+  // CHECK: llhd.process
+  moore.procedure initial {
+    // CHECK: [[ZERO:%.+]] = hw.constant 0 : i4
+    // CHECK: %t = llhd.sig [[ZERO]] : <i4>
+    %t = moore.variable : <l4>
+    %0 = moore.read %t : ref<l4>
+    moore.blocking_assign %a, %0 : l4
+    moore.return
+  }
+  moore.output
+}
+
+// CHECK-LABEL: func.func @LocalFourValuedFuncVariable
+func.func @LocalFourValuedFuncVariable() -> !moore.l4 {
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i4
+  // CHECK: %t = llhd.sig [[ZERO]] : <i4>
+  %t = moore.variable : <l4>
+  %0 = moore.read %t : ref<l4>
+  return %0 : !moore.l4
+}

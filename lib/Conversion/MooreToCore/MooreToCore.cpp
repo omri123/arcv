@@ -1382,8 +1382,14 @@ struct VariableOpConversion : public OpConversionPattern<VariableOp> {
     // Statically sized four-valued variables start with an unknown value.
     // The core dialects cannot represent X yet, so leave them unconstrained.
     // Other variable types have a defined default value.
+    // A four-valued variable local to a procedure or function (an automatic
+    // variable, or a temporary of an inlined call) is reinitialized to X on
+    // each entry. Represent that as zero, the value an unconstrained signal
+    // reads as, so that its partial writes need no probe of an unspecified
+    // value and the variable can be promoted to SSA values.
+    bool isLocal = !isa<hw::HWModuleOp>(op->getParentOp());
     if (!init && (sourceType.getDomain() == moore::Domain::TwoValued ||
-                  !sourceType.getBitSize())) {
+                  !sourceType.getBitSize() || isLocal)) {
       init = createZeroValue(refType.getNestedType(), loc, rewriter);
       if (!init)
         return failure();
