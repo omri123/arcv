@@ -671,9 +671,26 @@ def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
     same block. A read does not move past an operation that may write its
     state. This shortens live ranges in the large blocks of an `arc.model`,
     which LLVM otherwise spills.
+
+    With `writes`, a state write also moves up to just after the definitions
+    of its operands, but not past an operation that reads or writes its
+    state (also inside a region) or has other memory effects, and not if it
+    would pass only constants and writes of other states. Writes with a trace
+    tap stay. With `pure`, an operation without memory effects or regions
+    moves down to just before its first user in the block if every operand
+    is used again at or after that user (or is a constant or defined outside
+    the block), so no operand lives longer.
   }];
+  let options = [
+    Option<"hoistStateWrites", "writes", "bool", "false",
+      "Also move state writes up to just after their operands">,
+    Option<"sinkPureOps", "pure", "bool", "false",
+      "Also move pure operations down when no operand lives longer">
+  ];
   let statistics = [
     Statistic<"numOpsMoved", "reads-moved", "State reads moved">,
+    Statistic<"numWritesMoved", "writes-moved", "State writes moved">,
+    Statistic<"numPureMoved", "pure-moved", "Pure ops moved">,
   ];
 }
 
