@@ -1975,12 +1975,10 @@ module PortsTop;
   // CHECK: [[V2:%.+]] = moore.extract_ref %z3 from 0
   // CHECK: [[V1:%.+]] = moore.extract_ref %z3 from 1
   // CHECK: [[Z3_READ:%.+]] = moore.read %z3
-  // CHECK: [[C2_I32:%.+]] = moore.constant 2 : i32
-  // CHECK: [[V0_READ:%.+]] = moore.dyn_extract [[Z3_READ]] from [[C2_I32]]
+  // CHECK: [[V0_READ:%.+]] = moore.extract [[Z3_READ]] from 2
   // CHECK: [[C1:%.+]] = moore.extract_ref %w3 from 0
   // CHECK: [[W3_READ:%.+]] = moore.read %w3
-  // CHECK: [[C1_I32:%.+]] = moore.constant 1 : i32
-  // CHECK: [[C0_READ:%.+]] = moore.dyn_extract [[W3_READ]] from [[C1_I32]]
+  // CHECK: [[C0_READ:%.+]] = moore.extract [[W3_READ]] from 1
   // CHECK: [[V1_VALUE:%.+]], [[C1_VALUE:%.+]] = moore.instance "p3" @MultiPorts(
   // CHECK-SAME:   a0: [[X3]]: !moore.l1
   // CHECK-SAME:   a1: [[Y3]]: !moore.l1
@@ -5622,19 +5620,19 @@ endmodule
 
 // CHECK-LABEL: moore.module @ArrayInstTop
 module ArrayInstTop(input [3:0] a, output [3:0] y);
-  // CHECK: [[A0:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[A0:%.+]] = moore.extract {{.*}} from 0 : l4 -> l1
   // CHECK: [[Y0:%.+]] = moore.extract_ref %y from 0 : net<l4> -> net<l1>
   // CHECK: [[R0:%.+]] = moore.instance "u_0" @ArrayInstSub(a: [[A0]]: !moore.l1) -> (y: !moore.l1)
   // CHECK: moore.assign [[Y0]], [[R0]] : net<l1>
-  // CHECK: [[A1:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[A1:%.+]] = moore.extract {{.*}} from 1 : l4 -> l1
   // CHECK: [[Y1:%.+]] = moore.extract_ref %y from 1 : net<l4> -> net<l1>
   // CHECK: [[R1:%.+]] = moore.instance "u_1" @ArrayInstSub(a: [[A1]]: !moore.l1) -> (y: !moore.l1)
   // CHECK: moore.assign [[Y1]], [[R1]] : net<l1>
-  // CHECK: [[A2:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[A2:%.+]] = moore.extract {{.*}} from 2 : l4 -> l1
   // CHECK: [[Y2:%.+]] = moore.extract_ref %y from 2 : net<l4> -> net<l1>
   // CHECK: [[R2:%.+]] = moore.instance "u_2" @ArrayInstSub(a: [[A2]]: !moore.l1) -> (y: !moore.l1)
   // CHECK: moore.assign [[Y2]], [[R2]] : net<l1>
-  // CHECK: [[A3:%.+]] = moore.dyn_extract {{.*}}from {{.*}} : l4, i32 -> l1
+  // CHECK: [[A3:%.+]] = moore.extract {{.*}} from 3 : l4 -> l1
   // CHECK: [[Y3:%.+]] = moore.extract_ref %y from 3 : net<l4> -> net<l1>
   // CHECK: [[R3:%.+]] = moore.instance "u_3" @ArrayInstSub(a: [[A3]]: !moore.l1) -> (y: !moore.l1)
   // CHECK: moore.assign [[Y3]], [[R3]] : net<l1>

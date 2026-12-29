@@ -235,6 +235,23 @@ Value Context::lookupExpandedInterfaceMember(
   return {};
 }
 
+/// The value of an integer expression that slang folded to a constant, or of
+/// an integer literal that slang created without a folded value (the bounds
+/// of the selects that connect the elements of an instance array to slices
+/// of a port's expression). Values with unknown bits are not returned.
+static std::optional<slang::SVInt>
+getConstantInteger(const slang::ast::Expression &expr) {
+  if (auto *constant = expr.getConstant()) {
+    if (constant->isInteger() && !constant->integer().hasUnknown())
+      return constant->integer();
+    return std::nullopt;
+  }
+  if (auto *literal = expr.as_if<slang::ast::IntegerLiteral>())
+    if (!literal->getValue().hasUnknown())
+      return literal->getValue();
+  return std::nullopt;
+}
+
 static Value visitClassProperty(Context &context,
                                 const slang::ast::ClassPropertySymbol &expr) {
   auto loc = context.convertLocation(expr.location);
@@ -981,12 +998,20 @@ struct ExprVisitor {
                                 .withNestedType(cast<moore::UnpackedType>(type))
                           : type;
     auto range = expr.value().type->getFixedRange();
-    if (auto *constValue = expr.selector().getConstant();
-        constValue && constValue->isInteger()) {
+    // An element of a queue or dynamic array is selected at run time even
+    // with a literal index (the array may be shorter); only a folded constant
+    // takes the static path there, as before.
+    std::optional<slang::SVInt> constValue;
+    if (!isa<moore::QueueType, moore::OpenUnpackedArrayType>(derefType))
+      constValue = getConstantInteger(expr.selector());
+    else if (auto *constant = expr.selector().getConstant();
+             constant && constant->isInteger())
+      constValue = constant->integer();
+    if (constValue) {
       assert(!constValue->hasUnknown());
-      assert(constValue->size() <= 32);
+      assert(constValue->getBitWidth() <= 32);
 
-      auto lowBit = constValue->integer().as<uint32_t>().value();
+      auto lowBit = constValue->as<uint32_t>().value();
       if (isLvalue)
         return llvm::TypeSwitch<Type, Value>(derefType)
             .Case<moore::QueueType>([&](moore::QueueType) {
@@ -1112,10 +1137,10 @@ struct ExprVisitor {
       const slang::ast::RangeSelectExpression &expr, Type type, Value value) {
     std::optional<int32_t> constLeft;
     std::optional<int32_t> constRight;
-    if (auto *constant = expr.left().getConstant())
-      constLeft = constant->integer().as<int32_t>();
-    if (auto *constant = expr.right().getConstant())
-      constRight = constant->integer().as<int32_t>();
+    if (auto constant = getConstantInteger(expr.left()))
+      constLeft = constant->as<int32_t>();
+    if (auto constant = getConstantInteger(expr.right()))
+      constRight = constant->as<int32_t>();
 
     // We currently require the right-hand-side of the range to be constant.
     // This catches things like `[42:$]` which we don't support at the moment.
