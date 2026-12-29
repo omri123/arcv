@@ -1,23 +1,25 @@
 The elements of a signed packed array are unsigned unless they are of a named
 type declared signed (IEEE 1800-2023 7.4.1), also when the array itself is
 named by a typedef (`typedef logic signed [1:0][2:0] t; t v; v[1]` is
-unsigned), as in Verilator. Range selects are unchanged. Applies to slang
-44dc55f99.
+unsigned), as in Verilator. This includes the bit selects of a typedef'd
+signed vector (`typedef logic signed [7:0] s8; s8 b; b[7]` is unsigned).
+Range selects are unchanged. Applies to slang 44dc55f99.
 
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
-@@ -37,7 +37,13 @@
+@@ -37,7 +37,14 @@
      const Type& ct = valueType.getCanonicalType();
      if (ct.isArray()) {
          auto& elemType = *ct.getArrayElementType();
 -        if (valueType.kind == SymbolKind::PackedArrayType && valueType.isSigned())
 +        // arcv patch: the elements of a signed packed array are unsigned
-+        // unless they are of a named type declared signed (IEEE 1800-2023
-+        // 7.4.1), also when the array is named by a typedef. Range selects
-+        // of such an array keep their type, as before.
++        // (IEEE 1800-2023 7.4.1), also when the array is named by a typedef,
++        // and so are the bit selects of a typedef'd signed vector. (An array
++        // of a named signed element type is not signed itself, patch 0002.)
++        // Range selects of a typedef keep their type, as before.
 +        if (valueType.kind == SymbolKind::PackedArrayType ? valueType.isSigned()
 +            : !isRangeSelect && ct.kind == SymbolKind::PackedArrayType &&
-+                  ct.isSigned() && !elemType.isAlias())
++                  ct.isSigned())
              return elemType.makeUnsigned(typeProvider);
  
          return elemType;
