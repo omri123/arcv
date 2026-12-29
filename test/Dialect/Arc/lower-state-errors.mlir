@@ -214,3 +214,33 @@ hw.module @StaticTriggerOnOwnResult() {
   %1:2 = arc.coroutine.instance @SelfTrigger(%0) sensitive [true] {seq.static_trigger} : (i1) -> (i1, i1)
   llhd.assign %a, %1#0 if %1#1 : i1
 }
+
+// -----
+
+// A cycle through signals that are only assigned one value (`assign a = b;
+// assign b = a;`), read by a coroutine through another such signal, is a
+// combinational loop.
+arc.coroutine.define @WireLoopCoroutine(%arg: i42) -> (i42, i1, i1, i64) {
+  %true = hw.constant 1 : i1
+  %false = hw.constant 0 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %arg, %true, %false, %never : i42, i1, i1, i64
+}
+hw.module @WireSelfAliasInOldCone(out o: i42) {
+  %c12_i42 = hw.constant 12 : i42
+  %s = llhd.sig name "s" %c12_i42 : <i42>
+  %p = llhd.prb %s : i42
+  %a = llhd.sig name "a" %c12_i42 : <i42>
+  // expected-error @below {{'llhd.prb' op is on a combinational loop through signals that are only assigned one value}}
+  %pa = llhd.prb %a : i42
+  llhd.assign %a, %pa : i42
+  // expected-remark @below {{computing old phase here}}
+  %v = comb.add %pa, %p : i42
+  %w = llhd.sig name "w" %c12_i42 : <i42>
+  llhd.assign %w, %v : i42
+  %q = llhd.prb %w : i42
+  // expected-remark @below {{computing new phase here}}
+  %r:2 = arc.coroutine.instance @WireLoopCoroutine(%q) sensitive [false] : (i42) -> (i42, i1)
+  llhd.assign %s, %r#0 if %r#1 : i42
+  hw.output %r#0 : i42
+}

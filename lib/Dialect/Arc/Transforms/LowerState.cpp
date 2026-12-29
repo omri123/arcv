@@ -244,6 +244,14 @@ struct ModuleLowering {
   /// The sample phases computed so far, for a value and the coroutine reading
   /// it. See `getSamplePhases`.
   DenseMap<std::pair<Value, Operation *>, unsigned> samplePhases;
+  /// The probes of wire signals being lowered by `lowerSampledValue`, to
+  /// stop at a cycle through wires.
+  DenseSet<Value> sampledWiresInProgress;
+  /// The wire probes whose Old value `lowerValue` is computing, to detect a
+  /// cycle through wires.
+  DenseSet<Operation *> oldWiresInProgress;
+  /// The Old values of wire probes lowered so far (see `lowerValue`).
+  DenseMap<Operation *, Value> oldWireValues;
   /// The phases in which a state element on a clock with the given earliest
   /// update rank reads the leaves of a value. See `getStateInputPhases`.
   DenseMap<std::pair<Value, unsigned>, unsigned> stateInputPhases;
@@ -298,6 +306,8 @@ struct ModuleLowering {
   ArrayRef<unsigned> getDerivedClockRanks();
   bool needsOldContentsRead(MemoryReadPortOp op, unsigned clockRank);
   static CoroutineInstanceOp getSignalWriter(llhd::ProbeOp op);
+  static Value getWireValue(Operation *op);
+  static ValueRange getWireValueRange(Operation *op);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
 };
@@ -1534,6 +1544,47 @@ CoroutineInstanceOp ModuleLowering::getSignalWriter(llhd::ProbeOp op) {
   return writer;
 }
 
+/// If `op` is a probe of a signal that is only probed and assigned one value
+/// unconditionally (a name for that value, like a signal that a hierarchical
+/// reference keeps, `assign id_out = req.id;` read as `u.id_out`), return the
+/// assigned value. The signal then has no state of its own: a coroutine samples
+/// it as the value assigned to it.
+Value ModuleLowering::getWireValue(Operation *op) {
+  auto probeOp = dyn_cast<llhd::ProbeOp>(op);
+  if (!probeOp)
+    return {};
+  auto signalOp = probeOp.getSignal().getDefiningOp<llhd::SignalOp>();
+  if (!signalOp)
+    return {};
+  Value wireValue;
+  for (auto *user : signalOp->getUsers()) {
+    if (isa<llhd::ProbeOp>(user))
+      continue;
+    auto assignOp = dyn_cast<llhd::AssignOp>(user);
+    if (!assignOp || wireValue || assignOp.getEnable() ||
+        assignOp.getSignal() != signalOp.getResult())
+      return {};
+    wireValue = assignOp.getValue();
+  }
+  if (!wireValue || wireValue.getDefiningOp<StateOp>() ||
+      wireValue.getDefiningOp<CoroutineInstanceOp>())
+    return {};
+  return wireValue;
+}
+
+/// The assigned value of a wire probe (see `getWireValue`) as a range of one
+/// value, or an empty range.
+ValueRange ModuleLowering::getWireValueRange(Operation *op) {
+  if (!getWireValue(op))
+    return {};
+  auto signal = cast<llhd::ProbeOp>(op).getSignal();
+  for (auto *user : signal.getUsers())
+    if (auto assignOp = dyn_cast<llhd::AssignOp>(user))
+      return assignOp->getOperands().slice(
+          assignOp.getValueMutable().getOperandNumber(), 1);
+  return {};
+}
+
 /// Whether `op` is a leaf of the values a coroutine samples: an op whose result
 /// is read from storage and therefore has a distinct Old and New value.
 static bool isSampleLeaf(Operation *op) {
@@ -1576,8 +1627,11 @@ static bool isRecomputable(Operation *op) {
 unsigned ModuleLowering::getSamplePhases(Value value,
                                          CoroutineInstanceOp reader,
                                          unsigned wakeRank) {
+  // A probe of a wire signal is sampled as the value assigned to it.
   auto getOperands = [](Value value) -> ValueRange {
     auto *op = value.getDefiningOp();
+    if (op && getWireValue(op))
+      return getWireValueRange(op);
     if (!op || isSampleLeaf(op) || isPhaseInvariant(op))
       return {};
     if (auto readOp = dyn_cast<MemoryReadPortOp>(op))
@@ -1608,7 +1662,8 @@ unsigned ModuleLowering::getSamplePhases(Value value,
     }
     unsigned phases = 0;
     auto *op = current.getDefiningOp();
-    if (op && isSampleLeaf(op)) {
+    bool isWire = op && getWireValue(op);
+    if (op && isSampleLeaf(op) && !isWire) {
       Value clock;
       if (auto stateOp = dyn_cast<StateOp>(op))
         clock = stateOp.getClock();
@@ -1627,7 +1682,7 @@ unsigned ModuleLowering::getSamplePhases(Value value,
         phases |= samplePhases.lookup({operand, reader});
       if (auto readOp = dyn_cast_or_null<MemoryReadPortOp>(op)) {
         phases |= getContentsSamplePhase(readOp, reader, wakeRank);
-      } else if ((phases & SampleNew) && (phases & SampleOld) &&
+      } else if ((phases & SampleNew) && (phases & SampleOld) && !isWire &&
                  !isRecomputable(op)) {
         phases |= SampleOpaque;
       }
@@ -3428,6 +3483,39 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   if (auto stateResult = getAssigningState(op))
     return lowerValue(stateResult, phase);
 
+  // The Old value of a wire signal (see `getWireValue`) is the Old value of
+  // the value assigned to it. Its storage holds the value of this evaluation
+  // once the assign has been lowered, which a read in the Old phase may come
+  // after; a value that combines such a read with Old reads of the same
+  // leaves would mix values before and after the update.
+  // A cycle through wire signals is a combinational loop. The lowered value
+  // is memoized, so a long chain of wires is lowered once; a memoized value is
+  // only reused where it dominates the insertion point (it may have been
+  // created inside a register's clock or enable region).
+  if (phase == Phase::Old)
+    if (auto wireValue = ModuleLowering::getWireValue(op)) {
+      if (!initial)
+        if (auto memo = module.oldWireValues.lookup(op)) {
+          auto *memoBlock = memo.getParentBlock();
+          for (auto *block = module.getBuilder(Phase::Old).getBlock(); block;
+               block = block->getParentOp() ? block->getParentOp()->getBlock()
+                                            : nullptr)
+            if (block == memoBlock)
+              return memo;
+        }
+      if (!module.oldWiresInProgress.insert(op).second) {
+        if (!initial)
+          op.emitOpError() << "is on a combinational loop through signals "
+                              "that are only assigned one value";
+        return {};
+      }
+      auto lowered = lowerValue(wireValue, Phase::Old);
+      module.oldWiresInProgress.erase(op);
+      if (lowered && !initial)
+        module.oldWireValues[op] = lowered;
+      return lowered;
+    }
+
   auto state = lowerValue(ref, phase);
 
   // The Initial value of a probe is the signal's initial value, which the
@@ -3487,8 +3575,24 @@ Value OpLowering::lowerSampledValue(Value value, CoroutineInstanceOp reader,
   unsigned phases = module.getSamplePhases(value, reader, wakeRank);
   if (phases & SampleOpaque || !(phases & SampleOld))
     return lowerValue(value, Phase::New);
+
   if (!(phases & SampleNew))
     return lowerValue(value, Phase::Old);
+
+  // A wire probe whose assigned value mixes leaves of both phases reads as that
+  // value, sampled the same way. (An Old one is handled by `lowerValue`.) On a
+  // cycle through wires, read the signal in the New phase.
+  if (auto wireValue = ModuleLowering::getWireValue(value.getDefiningOp())) {
+    if (auto lowered = mixedValues.lookup(value))
+      return lowered;
+    if (!module.sampledWiresInProgress.insert(value).second)
+      return lowerValue(value, Phase::New);
+    auto lowered = lowerSampledValue(wireValue, reader, wakeRank, mixedValues);
+    module.sampledWiresInProgress.erase(value);
+    if (lowered && !initial)
+      mixedValues[value] = lowered;
+    return lowered;
+  }
 
   // The value mixes leaves of both phases. It is computed by a recomputable op
   // since leaves and phase invariant values never have both flags set.

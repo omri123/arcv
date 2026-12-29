@@ -1721,6 +1721,82 @@ hw.module @CoroutineReadsOwnConstantSignal(out o: i42) {
   hw.output %r#0 : i42
 }
 
+// A signal that is only assigned one value unconditionally (a name for it, as
+// a hierarchical reference keeps `assign o = i + 1` of a child as a signal) is
+// sampled as that value: a coroutine that reads `w` computed from a signal only
+// it assigns reads it from the Old value of that signal, not from the storage
+// of `w` in the New phase, which would depend on the coroutine itself.
+// CHECK-LABEL: arc.model @CoroutineReadsWireOfOwnSignal
+hw.module @CoroutineReadsWireOfOwnSignal(out o: i42) {
+  %c1_i42 = hw.constant 1 : i42
+  %c12_i42 = hw.constant 12 : i42
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      [[OLD:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK-NEXT: [[ARG:%.+]] = comb.add [[OLD]], %c1_i42
+  // CHECK:      arc.coroutine.call @SelfEnCoroutine({{%.+}}, {{%.+}}, [[ARG]])
+  %s = llhd.sig name "s" %c12_i42 : <i42>
+  %p = llhd.prb %s : i42
+  %v = comb.add %p, %c1_i42 : i42
+  %w = llhd.sig name "w" %c12_i42 : <i42>
+  llhd.assign %w, %v : i42
+  %q = llhd.prb %w : i42
+  %r:2 = arc.coroutine.instance @SelfEnCoroutine(%q) sensitive [false] : (i42) -> (i42, i1)
+  llhd.assign %s, %r#0 if %r#1 : i42
+  hw.output %r#0 : i42
+}
+
+// A wire inside the cone of another wire is read the same way: the Old value
+// of `w2` is computed from the Old value of `s`, not read from the storage of
+// `w`, which holds this evaluation's value once its assign is lowered.
+// CHECK-LABEL: arc.model @CoroutineReadsNestedWires
+hw.module @CoroutineReadsNestedWires(out o: i42) {
+  %c1_i42 = hw.constant 1 : i42
+  %c12_i42 = hw.constant 12 : i42
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      [[OLD:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK-NEXT: [[W:%.+]] = comb.add [[OLD]], %c1_i42
+  // CHECK-NEXT: [[OLD2:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK-NEXT: [[W2:%.+]] = comb.add [[W]], [[OLD2]]
+  // CHECK:      arc.coroutine.call @SelfEnCoroutine({{%.+}}, {{%.+}}, [[W2]])
+  %s = llhd.sig name "s" %c12_i42 : <i42>
+  %p = llhd.prb %s : i42
+  %v = comb.add %p, %c1_i42 : i42
+  %w = llhd.sig name "w" %c12_i42 : <i42>
+  llhd.assign %w, %v : i42
+  %pw = llhd.prb %w : i42
+  %v2 = comb.add %pw, %p : i42
+  %w2 = llhd.sig name "w2" %c12_i42 : <i42>
+  llhd.assign %w2, %v2 : i42
+  %q = llhd.prb %w2 : i42
+  %r:2 = arc.coroutine.instance @SelfEnCoroutine(%q) sensitive [false] : (i42) -> (i42, i1)
+  llhd.assign %s, %r#0 if %r#1 : i42
+  hw.output %r#0 : i42
+}
+
+// The Old value of a wire is lowered where it is needed: two registers on
+// different clocks that sample a wire of a module input each read the input
+// inside their own clock region (a value lowered inside one region does not
+// dominate the other).
+arc.define @WireIdI8(%a: i8) -> i8 {
+  arc.output %a : i8
+}
+// CHECK-LABEL: arc.model @WireOfInputTwoClocks
+hw.module @WireOfInputTwoClocks(in %clk0: !seq.clock, in %clk1: !seq.clock, in %x: i8, out a: i8, out b: i8) {
+  %c0 = hw.constant 0 : i8
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[X0:%.+]] = arc.state_read %in_x : <i8>
+  // CHECK-NEXT:   arc.call @WireIdI8([[X0]])
+  // CHECK:      scf.if
+  // CHECK-NEXT:   [[X1:%.+]] = arc.state_read %in_x : <i8>
+  // CHECK-NEXT:   arc.call @WireIdI8([[X1]])
+  %w = llhd.sig name "w" %c0 : <i8>
+  llhd.assign %w, %x : i8
+  %p = llhd.prb %w : i8
+  %r0 = arc.state @WireIdI8(%p) clock %clk0 latency 1 : (i8) -> i8
+  %r1 = arc.state @WireIdI8(%p) clock %clk1 latency 1 : (i8) -> i8
+  hw.output %r0, %r1 : i8, i8
+}
+
 // The edge detector of a clock that may start nonzero starts at the clock's
 // initial value if every such clock of the module is simple (a single source
 // with its static initial value, through inversions and bit selections) and
