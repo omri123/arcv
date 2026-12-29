@@ -306,11 +306,36 @@ static void formatToStream(llvm::raw_ostream &os, const FmtDescriptor *fmt,
   }
 }
 
+namespace {
+/// The model's standard output. It writes to C's `stdout`, so that the
+/// model's output keeps its order with the output of DPI functions and of the
+/// application, which print through stdio (as with Verilator, whose model
+/// prints through stdio too). Each formatted message is written as a whole.
+class StdioOutStream : public llvm::raw_ostream {
+  uint64_t pos = 0;
+  void write_impl(const char *ptr, size_t size) override {
+    std::fwrite(ptr, 1, size, stdout);
+    pos += size;
+  }
+  uint64_t current_pos() const override { return pos; }
+
+public:
+  ~StdioOutStream() override { flush(); }
+};
+
+StdioOutStream &getStdioOut() {
+  static StdioOutStream stream;
+  return stream;
+}
+} // namespace
+
 void arcRuntimeIR_format(const FmtDescriptor *fmt, ...) {
   va_list args;
   va_start(args, fmt);
 
-  formatToStream(llvm::outs(), fmt, args);
+  auto &os = getStdioOut();
+  formatToStream(os, fmt, args);
+  os.flush();
 
   va_end(args);
 }
@@ -323,13 +348,16 @@ void arcRuntimeIR_formatToStream(uint8_t *stream, const FmtDescriptor *fmt,
   va_list args;
   va_start(args, fmt);
 
-  formatToStream(*reinterpret_cast<llvm::raw_ostream *>(stream), fmt, args);
+  auto &os = *reinterpret_cast<llvm::raw_ostream *>(stream);
+  formatToStream(os, fmt, args);
+  if (&os == &getStdioOut())
+    os.flush();
 
   va_end(args);
 }
 
 uint8_t *arcRuntimeIR_getStdoutStream() {
-  return reinterpret_cast<uint8_t *>(&llvm::outs());
+  return reinterpret_cast<uint8_t *>(&getStdioOut());
 }
 
 uint8_t *arcRuntimeIR_getStderrStream() {
