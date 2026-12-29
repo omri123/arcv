@@ -187,6 +187,17 @@ struct HierPathInfo {
                               const slang::ast::InstanceBodySymbol *>,
                     2>
       valueSyms;
+
+  /// Two different values of one instance body got this name, both named
+  /// by their full path within the body (generate blocks and instance-array
+  /// indices). With the separators escaped this cannot happen for different
+  /// paths; it is rejected rather than letting one value stand for both.
+  bool ambiguous = false;
+  /// One of the values is named by its bare name because a scope between it
+  /// and its module is not a generate block (see `getLocalIRName`). Such a
+  /// value may share a name with another value, as before; that is not
+  /// rejected.
+  bool bareNamed = false;
 };
 
 /// ImportVerilog Elaboration Phases for Hierarchical Names
@@ -704,6 +715,15 @@ struct Context {
                             InterfaceLowering *>;
   using InterfaceInstanceScope = InterfaceInstances::ScopeTy;
   InterfaceInstances interfaceInstances;
+  /// The name of a value or an instance within the instance body that
+  /// contains it, with the generate blocks in between and the indices of
+  /// generate loops and instance arrays in brackets (`gg[1].x`, `la[0]`).
+  /// None if a scope in between is not a generate block (a procedure's
+  /// block, a subroutine). Hierarchical ports are named this way, so that
+  /// paths that differ only in a generate-block or instance-array index stay
+  /// apart.
+  std::optional<std::string> getLocalIRName(const slang::ast::Symbol &sym);
+
   /// The value of a member of an interface instance expanded in the module
   /// being converted, or null.
   Value lookupExpandedInterfaceMember(const slang::ast::ValueSymbol &member);

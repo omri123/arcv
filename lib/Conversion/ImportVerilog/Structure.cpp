@@ -1117,6 +1117,11 @@ struct ModuleVisitor : public BaseVisitor {
       assert(!hierPath.valueSyms.empty() && "hierPath must have valueSyms");
       if (!hierPath.hierName || hierPath.direction != ArgumentDirection::In)
         continue;
+      if (hierPath.ambiguous)
+        return mlir::emitError(loc)
+               << "unsupported hierarchical references: two different values "
+                  "are named `"
+               << hierPath.hierName.getValue() << "`";
       // Which alias is bound in scope depends on which subtree the reference
       // was observed in, so try them all; a null value is caught below.
       Value hierValue;
@@ -2677,6 +2682,12 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     assert(!hierPath.valueSyms.empty() && "hierPath must have valueSyms");
     if (hierPath.direction != slang::ast::ArgumentDirection::Out)
       continue;
+    if (hierPath.ambiguous)
+      return mlir::emitError(lowering.op.getLoc())
+             << "unsupported hierarchical references: two different values "
+                "are named `"
+             << hierPath.hierName.getValue() << "` in module `" << module->name
+             << "`";
     // A Symbol lowered in this module body resolves through the scoped table.
     Value hierValue;
     for (auto &alias : hierPath.valueSyms)
@@ -2689,28 +2700,59 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
           break;
     // Otherwise the value comes from an inner instance's hierarchical port:
     // strip the leading instance name and use the instance-keyed map.
+    // The path is matched by name (`getLocalIRName`): the instances and values
+    // of the module, also in generate blocks and instance arrays.
     if (!hierValue) {
       auto name = hierPath.hierName.getValue();
-      if (auto dot = name.find("."); dot != llvm::StringRef::npos) {
-        auto innerName = builder.getStringAttr(name.drop_front(dot + 1));
-        for (auto &member : module->members())
-          if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
-            if (llvm::StringRef(inst->name.data(), inst->name.size()) ==
-                name.take_front(dot)) {
-              hierValue = hierValueSymbols.lookup({inst, innerName});
-              // A member of an interface instance expanded here, by name:
-              // the path may have been seen in another instance of this
-              // module.
-              if (!hierValue)
-                if (auto *iface = interfaceInstances.lookup(inst))
-                  hierValue = iface->expandedMembersByName.lookup(innerName);
-              break;
+      SmallVector<const slang::ast::Symbol *> members;
+      std::function<void(const slang::ast::Scope &)> collect =
+          [&](const slang::ast::Scope &scope) {
+            for (auto &member : scope.members()) {
+              if (auto *block =
+                      member.as_if<slang::ast::GenerateBlockSymbol>()) {
+                if (!block->isUninstantiated)
+                  collect(*block);
+              } else if (auto *genArray = member.as_if<
+                             slang::ast::GenerateBlockArraySymbol>()) {
+                for (auto *entry : genArray->entries)
+                  if (!entry->isUninstantiated)
+                    collect(*entry);
+              } else if (auto *instArray =
+                             member.as_if<slang::ast::InstanceArraySymbol>()) {
+                collect(*instArray);
+              } else if (member.as_if<slang::ast::InstanceSymbol>() ||
+                         member.as_if<slang::ast::ValueSymbol>()) {
+                members.push_back(&member);
+              }
             }
-      } else if (auto *sym =
-                     module->find(std::string_view(name.data(), name.size()))) {
-        // A dot-free path names a symbol declared directly in this module.
-        if (auto *valueSym = sym->as_if<slang::ast::ValueSymbol>())
-          hierValue = valueSymbols.lookup(valueSym);
+          };
+      collect(*module);
+      for (auto *member : members) {
+        auto localName = getLocalIRName(*member);
+        if (!localName)
+          continue;
+        StringRef local(*localName);
+        if (auto *inst = member->as_if<slang::ast::InstanceSymbol>()) {
+          if (!name.starts_with(local) || name.size() <= local.size() ||
+              name[local.size()] != '.')
+            continue;
+          auto innerName =
+              builder.getStringAttr(name.drop_front(local.size() + 1));
+          hierValue = hierValueSymbols.lookup({inst, innerName});
+          // A member of an interface instance expanded here, by name: the
+          // path may have been seen in another instance of this module.
+          if (!hierValue)
+            if (auto *iface = interfaceInstances.lookup(inst))
+              hierValue = iface->expandedMembersByName.lookup(innerName);
+          if (hierValue)
+            break;
+        } else if (local == name) {
+          // A value declared in this module.
+          hierValue =
+              valueSymbols.lookup(&member->as<slang::ast::ValueSymbol>());
+          if (hierValue)
+            break;
+        }
       }
     }
     if (!hierValue)
@@ -2723,6 +2765,69 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
 
   moore::OutputOp::create(builder, lowering.op.getLoc(), outputs);
   return success();
+}
+
+std::optional<std::string>
+Context::getLocalIRName(const slang::ast::Symbol &sym) {
+  // The scopes between the symbol and its instance body, innermost first.
+  SmallVector<const slang::ast::Symbol *> scopes;
+  for (auto *scope = sym.getParentScope(); scope;
+       scope = scope->asSymbol().getParentScope()) {
+    auto &scopeSym = scope->asSymbol();
+    if (scopeSym.kind == slang::ast::SymbolKind::InstanceBody)
+      break;
+    if (scopeSym.kind == slang::ast::SymbolKind::InstanceArray)
+      continue; // named by the element
+    if (scopeSym.kind != slang::ast::SymbolKind::GenerateBlock &&
+        scopeSym.kind != slang::ast::SymbolKind::GenerateBlockArray)
+      return std::nullopt;
+    scopes.push_back(&scopeSym);
+  }
+  // The path as written in the source, with the indices in brackets
+  // (`gg[1].x`, `la[0]`). The characters that separate the parts are escaped
+  // with a backslash in the names themselves (an escaped identifier
+  // `\gg[1].x ` becomes `gg\[1\]\.x`), so that different paths never get
+  // the same name.
+  auto escape = [](llvm::StringRef part) {
+    std::string escaped;
+    for (char c : part) {
+      if (c == '\\' || c == '[' || c == ']' || c == '.')
+        escaped += '\\';
+      escaped += c;
+    }
+    return escaped;
+  };
+  std::string name;
+  for (auto *scopeSym : llvm::reverse(scopes)) {
+    if (auto *array =
+            scopeSym->as_if<slang::ast::GenerateBlockArraySymbol>()) {
+      name += escape(array->getExternalName());
+      continue;
+    }
+    auto &block = scopeSym->as<slang::ast::GenerateBlockSymbol>();
+    if (block.getParentScope()->asSymbol().kind ==
+        slang::ast::SymbolKind::GenerateBlockArray) {
+      name += "[";
+      if (block.arrayIndex)
+        name += block.arrayIndex->toString(10, /*includeBase=*/false);
+      else
+        name += std::to_string(block.constructIndex);
+      name += "].";
+    } else {
+      name += escape(block.getExternalName()) + ".";
+    }
+  }
+  if (auto *inst = sym.as_if<slang::ast::InstanceSymbol>();
+      inst && !inst->arrayPath.empty()) {
+    name += escape(inst->getArrayName());
+    slang::SmallVector<slang::ConstantRange, 4> dims;
+    inst->getArrayDimensions(dims);
+    for (auto [dim, index] : llvm::zip(dims, inst->arrayPath))
+      name += "[" + std::to_string(dim.lower() + int32_t(index)) + "]";
+  } else {
+    name += escape(sym.name);
+  }
+  return name;
 }
 
 /// Convert a package and its contents.

@@ -56,6 +56,20 @@ struct InstBodyVisitor
 
     auto hierName = builder.getStringAttr(expr.symbol.name);
     const slang::ast::InstanceBodySymbol *parentInstBody = nullptr;
+    // The name of a value or instance within its module, with the generate
+    // blocks and instance-array indices in between (see `getLocalIRName`).
+    auto localName = [&](const slang::ast::Symbol &sym) -> std::string {
+      if (auto name = context.getLocalIRName(sym))
+        return *name;
+      return std::string(sym.name);
+    };
+
+    // Whether the value's name within its module is its full path there. It
+    // is not for a value inside a scope other than generate blocks (a
+    // modport, a clocking block, a named procedural block), which is named
+    // by its bare name as before and may then share a name with another
+    // value, as before.
+    bool fullName = context.getLocalIRName(expr.symbol).has_value();
 
     // Record `name` on `body`, or add this symbol as an alias if another
     // instance already recorded the same path.
@@ -66,12 +80,20 @@ struct InstBodyVisitor
         if (path.hierName == name) {
           if (!llvm::any_of(path.valueSyms, [&](auto &alias) {
                 return alias.first == &expr.symbol;
-              }))
+              })) {
+            if (fullName && !path.bareNamed &&
+                llvm::any_of(path.valueSyms, [&](auto &alias) {
+                  return alias.second == currentInstBody;
+                }))
+              path.ambiguous = true;
+            path.bareNamed |= !fullName;
             path.valueSyms.push_back({&expr.symbol, currentInstBody});
+          }
           return;
         }
       context.hierPaths[body].push_back(
           HierPathInfo{name, {}, direction, {{&expr.symbol, currentInstBody}}});
+      context.hierPaths[body].back().bareNamed = !fullName;
     };
 
     auto *tempInstBody = currentInstBody;
@@ -105,11 +127,12 @@ struct InstBodyVisitor
           canonChain[i] = getCanonicalBody(*inst);
           parentCanon = canonChain[i];
         }
+        hierName = builder.getStringAttr(localName(expr.symbol));
         for (size_t i = 0; i < instChain.size(); ++i) {
           addHierPath(canonChain[i], hierName,
                       slang::ast::ArgumentDirection::Out);
-          hierName = builder.getStringAttr(
-              instChain[i]->name + llvm::Twine(".") + hierName.getValue());
+          hierName = builder.getStringAttr(localName(*instChain[i]) +
+                                           "." + hierName.getValue());
         }
         return;
       }
@@ -127,7 +150,8 @@ struct InstBodyVisitor
             collectHierarchicalPaths(parentInstBody);
         };
     hierName = builder.getStringAttr(currentInstBody->parentInstance->name +
-                                     llvm::Twine(".") + hierName.getValue());
+                                     llvm::Twine(".") +
+                                     localName(expr.symbol));
     collectHierarchicalPaths(outermostInstBody);
   }
 
