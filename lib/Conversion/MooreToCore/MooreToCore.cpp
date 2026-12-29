@@ -1381,9 +1381,14 @@ struct VariableOpConversion : public OpConversionPattern<VariableOp> {
         cast<moore::RefType>(op.getResult().getType()).getNestedType();
     // Statically sized four-valued variables start with an unknown value.
     // The core dialects cannot represent X yet, so leave them unconstrained.
-    // Other variable types have a defined default value.
+    // Other variable types have a defined default value. A variable of a
+    // function (a local or the return value) starts at zero instead, the
+    // value the two-valued simulation gives X (as Verilator does): without an
+    // initial value a function that writes it bit by bit before reading it
+    // keeps a signal that cannot be promoted to a value.
+    bool inFunction = bool(op->getParentOfType<mlir::func::FuncOp>());
     if (!init && (sourceType.getDomain() == moore::Domain::TwoValued ||
-                  !sourceType.getBitSize())) {
+                  !sourceType.getBitSize() || inFunction)) {
       init = createZeroValue(refType.getNestedType(), loc, rewriter);
       if (!init)
         return failure();

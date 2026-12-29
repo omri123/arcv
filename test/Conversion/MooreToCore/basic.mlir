@@ -7,6 +7,19 @@ func.func @FuncArgsAndReturns(%arg0: !moore.i8, %arg1: !moore.i32, %arg2: !moore
   return %arg0 : !moore.i8
 }
 
+// A four-valued variable of a function starts at zero; one of a module stays
+// without an initial value (see @Variable).
+// CHECK-LABEL: func @FunctionVariables
+func.func @FunctionVariables(%arg0: !moore.l1) -> !moore.l8 {
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i8
+  // CHECK: %t = llhd.sig [[ZERO]] : <i8>
+  %t = moore.variable : <l8>
+  %0 = moore.extract_ref %t from 0 : ref<l8> -> ref<l1>
+  moore.blocking_assign %0, %arg0 : l1
+  %1 = moore.read %t : ref<l8>
+  return %1 : !moore.l8
+}
+
 // CHECK-LABEL: func @ControlFlow
 // CHECK-SAME: (%arg0: i32, %arg1: i1)
 func.func @ControlFlow(%arg0: !moore.i32, %arg1: i1) {
