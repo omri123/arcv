@@ -3499,12 +3499,25 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
     if (auto wireValue = ModuleLowering::getWireValue(op)) {
       if (!initial)
         if (auto memo = module.oldWireValues.lookup(op)) {
+          // The memo dominates the insertion point if it is defined before
+          // it in the same block, or before the op of its block that
+          // contains the insertion point.
+          auto &builder = module.getBuilder(Phase::Old);
           auto *memoBlock = memo.getParentBlock();
-          for (auto *block = module.getBuilder(Phase::Old).getBlock(); block;
-               block = block->getParentOp() ? block->getParentOp()->getBlock()
-                                            : nullptr)
-            if (block == memoBlock)
+          auto *memoOp = memo.getDefiningOp();
+          Operation *before = builder.getInsertionPoint() ==
+                                      builder.getBlock()->end()
+                                  ? nullptr
+                                  : &*builder.getInsertionPoint();
+          for (auto *block = builder.getBlock(); block;
+               before = block->getParentOp(),
+                    block = before ? before->getBlock() : nullptr) {
+            if (block != memoBlock)
+              continue;
+            if (!memoOp || !before || memoOp->isBeforeInBlock(before))
               return memo;
+            break;
+          }
         }
       if (!module.oldWiresInProgress.insert(op).second) {
         if (!initial)
