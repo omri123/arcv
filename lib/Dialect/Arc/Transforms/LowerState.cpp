@@ -1510,7 +1510,10 @@ bool ModuleLowering::isTriggerNetLogic(Value value) {
 
 /// If the signal probed by `op` is only assigned results of one coroutine
 /// instance, with enables that are results of the same instance, return that
-/// instance. The signal then only changes when the coroutine runs.
+/// instance. The signal then only changes when the coroutine runs. A value
+/// that is a constant counts as well when the enable is a result of the
+/// instance: a process that assigns the same constant before every suspension
+/// has that constant hoisted out by LLHD, with only the enable left a result.
 CoroutineInstanceOp ModuleLowering::getSignalWriter(llhd::ProbeOp op) {
   auto signalOp = op.getSignal().getDefiningOp<llhd::SignalOp>();
   if (!signalOp)
