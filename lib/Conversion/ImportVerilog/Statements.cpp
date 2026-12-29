@@ -1007,17 +1007,23 @@ struct StmtVisitor {
     llvm::scope_exit done([&] { context.loopStack.pop_back(); });
 
     // Generate the loop condition check.
+    // A loop without a condition (`for (i = 0; ; i++)`) runs until it is left
+    // otherwise.
     builder.setInsertionPointToEnd(&checkBlock);
-    auto cond = context.convertRvalueExpression(*stmt.stopExpr);
-    if (!cond)
-      return failure();
-    cond = builder.createOrFold<moore::BoolCastOp>(loc, cond);
-    if (auto ty = dyn_cast<moore::IntType>(cond.getType());
-        ty && ty.getDomain() == Domain::FourValued) {
-      cond = moore::LogicToIntOp::create(builder, loc, cond);
+    if (!stmt.stopExpr) {
+      cf::BranchOp::create(builder, loc, &bodyBlock);
+    } else {
+      auto cond = context.convertRvalueExpression(*stmt.stopExpr);
+      if (!cond)
+        return failure();
+      cond = builder.createOrFold<moore::BoolCastOp>(loc, cond);
+      if (auto ty = dyn_cast<moore::IntType>(cond.getType());
+          ty && ty.getDomain() == Domain::FourValued) {
+        cond = moore::LogicToIntOp::create(builder, loc, cond);
+      }
+      cond = moore::ToBuiltinIntOp::create(builder, loc, cond);
+      cf::CondBranchOp::create(builder, loc, cond, &bodyBlock, &exitBlock);
     }
-    cond = moore::ToBuiltinIntOp::create(builder, loc, cond);
-    cf::CondBranchOp::create(builder, loc, cond, &bodyBlock, &exitBlock);
 
     // Generate the loop body.
     builder.setInsertionPointToEnd(&bodyBlock);
