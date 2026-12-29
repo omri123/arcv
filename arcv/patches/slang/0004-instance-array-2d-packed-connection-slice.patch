@@ -1,0 +1,23 @@
+The port connection of an element of a multi-dimensional instance array
+from a packed value that covers all elements (`leaf m [1:0][0:2]
+(.i({8'h10, 8'h11, 8'h12, 8'h20, 8'h21, 8'h22}))`) took the wrong slice for
+all but the first row: the flat offset was scaled by the width of the
+previous dimension instead of the current one (IEEE 1800-2023 23.3.3.5:
+the rightmost dimension varies fastest). As in Verilator. Applies to slang
+44dc55f99.
+
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -272,8 +272,10 @@
+     // the full size matches the incoming connection above.
+     int32_t offset = 0;
+     for (size_t i = 0; i < arrayPath.size(); i++) {
+-        if (i > 0)
+-            offset *= int32_t(instanceDims[i - 1].width());
++        // arcv patch: the offset so far counts in units of the elements of
++        // this dimension, so it is scaled by this dimension's width (it was
++        // scaled by the previous one's).
++        offset *= int32_t(instanceDims[i].width());
+ 
+         uint32_t index = arrayPath[i];
+         if (!instanceDims[i].isDescending())
