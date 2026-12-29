@@ -54,3 +54,22 @@ hw.module @InoutParent(in %x: i1) {
   hw.instance "c" @InoutChild(io: %n: !llhd.net<i1>) -> ()
   hw.output
 }
+
+// -----
+
+// A net with several drivers that is read (in another part) stays; the arcs
+// cannot read it.
+hw.module @ReadMultiDriverNet(in %a: i2, in %e: i1, out o: i2) {
+  %c0_i2 = hw.constant 0 : i2
+  %c2_i2 = hw.constant 2 : i2
+  %kept = llhd.net wire : <i4>
+  %0 = llhd.net.extract %kept from %c0_i2 : <i4> -> <i2>
+  llhd.assign_net %0, %a : i2
+  llhd.assign_net %0, %a if %e : i2
+  %1 = llhd.net.extract %kept from %c2_i2 : <i4> -> <i2>
+  // expected-error @below {{body contains non-pure operation}}
+  // expected-note @below {{first non-pure operation here}}
+  %2 = llhd.prb_net %1 : i2
+  hw.output %2 : i2
+}
+

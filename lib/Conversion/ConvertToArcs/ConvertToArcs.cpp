@@ -314,10 +314,62 @@ static void promoteSingleDriverNets(HWModuleOp module) {
   }
 }
 
+/// Erase the nets that nothing reads: their only users, also through
+/// projections of parts of the net, are assignments to them. Such a net has
+/// no effect on the simulation, but arcilator cannot keep it (with several
+/// drivers or with high-impedance values it is not turned into a value).
+/// A net assigned from another net is kept (see below).
+static void eraseUnreadNets(HWModuleOp module) {
+  for (auto netOp : llvm::make_early_inc_range(
+           module.getBodyBlock()->getOps<llhd::NetOp>())) {
+    SmallVector<Operation *> assigns, projections;
+    SmallVector<Value> worklist{netOp.getResult()};
+    bool unread = true;
+    while (unread && !worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      for (auto &use : value.getUses()) {
+        auto *user = use.getOwner();
+        // A net that is assigned the value of another net is the front end's
+        // form of an `inout` port the module drives (a local copy of the
+        // port's net, also after the module is inlined): the module's drive
+        // is meant for the port's net, so the net stays (and the design stays
+        // rejected) rather than dropping the drive.
+        if (auto assignOp = dyn_cast<llhd::AssignNetOp>(user);
+            assignOp && use.getOperandNumber() == 0 &&
+            !assignOp.getValue().getDefiningOp<llhd::ProbeNetOp>()) {
+          assigns.push_back(user);
+          continue;
+        }
+        if (isa<llhd::NetExtractOp, llhd::NetArraySliceOp, llhd::NetArrayGetOp,
+                llhd::NetStructExtractOp>(user) &&
+            use.getOperandNumber() == 0) {
+          projections.push_back(user);
+          worklist.push_back(user->getResult(0));
+          continue;
+        }
+        unread = false;
+        break;
+      }
+    }
+    if (!unread)
+      continue;
+    for (auto *op : assigns)
+      op->erase();
+    for (auto *op : llvm::reverse(projections))
+      op->erase();
+    netOp.erase();
+  }
+}
+
 LogicalResult Converter::run(ModuleOp module) {
   for (auto &op : module.getOps())
     if (auto sym = dyn_cast<mlir::SymbolOpInterface>(&op))
       globalNamespace.newName(sym.getName());
+  // First: a net assigned from another net must still show the probe of that
+  // net, before net ports become value ports and nets are promoted (see
+  // `eraseUnreadNets`).
+  for (auto hwModule : module.getOps<HWModuleOp>())
+    eraseUnreadNets(hwModule);
   convertReadOnlyNetPorts(module);
   for (auto hwModule : module.getOps<HWModuleOp>())
     promoteSingleDriverNets(hwModule);

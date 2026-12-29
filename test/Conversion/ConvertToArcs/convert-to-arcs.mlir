@@ -646,6 +646,44 @@ hw.module @UndrivenNets(out a: i4, out b: i2, out c: i3, out d: !hw.struct<x: i1
   hw.output %0, %1, %2, %3 : i4, i2, i3, !hw.struct<x: i1, y: i2>
 }
 
+// Nets that nothing reads are erased with their assignments, also through
+// projections of parts of the net (a net with several drivers or a
+// conditional one is not turned into a value).
+// CHECK-LABEL: hw.module @UnreadNets
+hw.module @UnreadNets(in %a: i2, in %e: i1, out o: i2) {
+  // CHECK-NOT: llhd.net
+  // CHECK: hw.output %a : i2
+  %c0_i4 = hw.constant 0 : i4
+  %c0_i3 = hw.constant 0 : i3
+  %dead = llhd.net wire : <i12>
+  %0 = llhd.net.extract %dead from %c0_i4 : <i12> -> <i2>
+  llhd.assign_net %0, %a : i2
+  llhd.assign_net %0, %a if %e : i2
+  %multi = llhd.net wire : <i3>
+  llhd.assign_net %multi, %c0_i3 : i3
+  llhd.assign_net %multi, %c0_i3 : i3
+  hw.output %a : i2
+}
+
+// A local net that is assigned the value of another net (an `inout` port of an
+// inlined child that the child drives) stays, also when nothing reads it: its
+// drives are meant for the other net.
+// CHECK-LABEL: hw.module @InlinedInoutChild
+// CHECK: %local = llhd.net wire
+hw.module @InlinedInoutChild(in %en: i1) {
+  %c5_i4 = hw.constant 5 : i4
+  %c0_i3 = hw.constant 0 : i3
+  %c112_i8 = hw.constant 112 : i8
+  %bus = llhd.net wire : <i8>
+  llhd.assign_net %bus, %c112_i8 : i8
+  %local = llhd.net wire : <i8>
+  %0 = llhd.prb_net %bus : i8
+  llhd.assign_net %local, %0 : i8
+  %1 = llhd.net.extract %local from %c0_i3 : <i8> -> <i4>
+  llhd.assign_net %1, %c5_i4 if %en : i4
+  hw.output
+}
+
 // The fold after replacing an undriven net reaches an op through two of its
 // operands (`comb.concat %v, %a` with `%a` computed from `%v`); it is folded
 // once.
