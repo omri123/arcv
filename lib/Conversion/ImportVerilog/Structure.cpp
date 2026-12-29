@@ -1693,6 +1693,24 @@ struct ModulePredeclaration {
     if (const auto *subroutine = member.as_if<slang::ast::SubroutineSymbol>())
       return declarePersistentLocals(*subroutine, blockNamePrefix);
 
+    // The persistent locals of the methods of a class declared here.
+    if (const auto *classType = member.as_if<slang::ast::ClassType>()) {
+      SmallString<64> prefix = blockNamePrefix;
+      prefix += classType->name;
+      prefix += '.';
+      for (auto &classMember : classType->members()) {
+        const auto *method =
+            classMember.as_if<slang::ast::SubroutineSymbol>();
+        // A method defined outside the class (`extern`).
+        if (auto *proto =
+                classMember.as_if<slang::ast::MethodPrototypeSymbol>())
+          method = proto->getSubroutine();
+        if (method && failed(declarePersistentLocals(*method, prefix)))
+          return failure();
+      }
+      return success();
+    }
+
     if (const auto *netNode = member.as_if<slang::ast::NetSymbol>())
       return declareNet(*netNode, loc, blockNamePrefix);
 
@@ -5813,16 +5831,95 @@ struct LocalUseFinder
 /// that call the subroutine write the same variable. A local first written in
 /// a branch or in part, or a loop variable (`integer i; for (i = 0; ...)`),
 /// whose first use is a write, is left too.
+bool Context::methodAllowsPersistentLocals(
+    const slang::ast::SubroutineSymbol &method) {
+  if (auto it = persistentLocalMethods.find(&method);
+      it != persistentLocalMethods.end())
+    return it->second;
+  // The methods that some method overrides, over the whole design.
+  if (!overriddenMethods) {
+    overriddenMethods.emplace();
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::SubroutineSymbol &sub) {
+          if (auto *base = sub.getOverride())
+            overriddenMethods->insert(base);
+          visitor.visitDefault(sub);
+        }));
+  }
+  std::function<bool(const slang::ast::Type &)> isPlain =
+      [&](const slang::ast::Type &type) -> bool {
+    const auto &ct = type.getCanonicalType();
+    if (ct.as_if<slang::ast::ScalarType>())
+      return true;
+    if (auto *predefined = ct.as_if<slang::ast::PredefinedIntegerType>())
+      return predefined->integerKind !=
+             slang::ast::PredefinedIntegerType::Time;
+    if (auto *array = ct.as_if<slang::ast::PackedArrayType>())
+      return array->elementType.getCanonicalType()
+          .as_if<slang::ast::ScalarType>();
+    if (auto *strct = ct.as_if<slang::ast::PackedStructType>()) {
+      for (auto &field : strct->membersOfType<slang::ast::FieldSymbol>())
+        if (!isPlain(field.getType()))
+          return false;
+      return true;
+    }
+    return false;
+  };
+  bool allowed = !method.flags.has(slang::ast::MethodFlags::Virtual) &&
+                 !method.flags.has(slang::ast::MethodFlags::Pure) &&
+                 !method.isVirtual() && !method.getOverride() &&
+                 !overriddenMethods->contains(&method);
+  // Every static variable declared in the method, also in its blocks.
+  std::function<void(const slang::ast::Scope &)> checkScope =
+      [&](const slang::ast::Scope &scope) {
+        for (auto &member : scope.members()) {
+          if (!allowed)
+            return;
+          if (auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+            using slang::ast::VariableFlags;
+            if (var->lifetime == slang::ast::VariableLifetime::Static &&
+                var != method.returnValVar &&
+                var->kind != slang::ast::SymbolKind::FormalArgument &&
+                !var->flags.has(VariableFlags::CompilerGenerated) &&
+                !isPlain(var->getType()))
+              allowed = false;
+          } else if (auto *block =
+                         member.as_if<slang::ast::StatementBlockSymbol>()) {
+            checkScope(*block);
+          }
+        }
+      };
+  if (allowed)
+    checkScope(method);
+  persistentLocalMethods[&method] = allowed;
+  return allowed;
+}
+
 bool Context::isPersistentSubroutineLocal(
     const slang::ast::VariableSymbol &var,
     const slang::ast::SubroutineSymbol &owner) {
   if (var.lifetime != slang::ast::VariableLifetime::Static ||
       var.flags.has(slang::ast::VariableFlags::CompilerGenerated) ||
-      &var == owner.returnValVar || owner.thisVar ||
+      &var == owner.returnValVar ||
       owner.flags.has(slang::ast::MethodFlags::DPIImport))
     return false;
-  // The subroutine is declared in a module, possibly in a generate block.
+  // The subroutine is declared in a module, possibly in a generate block, or
+  // it is a method of a class declared there. Such a class exists once per
+  // module instance here, while Verilator shares it between the instances of
+  // a module with the same parameters: its methods qualify only if the module
+  // has one instance, where both agree. All objects of the class share the
+  // variable (IEEE 1800-2023 6.21).
   const slang::ast::Scope *scope = owner.getParentScope();
+  const slang::ast::ClassType *classType = nullptr;
+  if (scope)
+    classType = scope->asSymbol().as_if<slang::ast::ClassType>();
+  if (classType) {
+    if (classType->genericClass)
+      return false;
+    scope = classType->getParentScope();
+  } else if (owner.thisVar) {
+    return false;
+  }
   while (scope && (scope->asSymbol().kind ==
                        slang::ast::SymbolKind::GenerateBlock ||
                    scope->asSymbol().kind ==
@@ -5833,6 +5930,16 @@ bool Context::isPersistentSubroutineLocal(
             : nullptr;
   if (!body ||
       body->getDefinition().definitionKind != slang::ast::DefinitionKind::Module)
+    return false;
+  if (classType && getNumInstances(body->getDefinition()) != 1)
+    return false;
+  // A method only if it is not virtual, does not override another method,
+  // and is not overridden (virtual dispatch is not in the call graph), and
+  // if every static local of it has a type arcilator can hold: an integral
+  // scalar (not `time`), a one-dimensional packed vector of single bits, or
+  // a packed struct of those. Otherwise all its static locals stay as they
+  // are. The call-graph conditions are checked by the capture analysis.
+  if (classType && !methodAllowsPersistentLocals(owner))
     return false;
   if (const auto *init = var.getInitializer())
     if (evaluateConstant(*init).bad())

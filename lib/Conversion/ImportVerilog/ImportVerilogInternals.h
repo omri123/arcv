@@ -818,6 +818,13 @@ struct Context {
   DenseSet<const slang::ast::ValueSymbol *> persistentSubroutineLocalSet;
   bool isPersistentSubroutineLocal(const slang::ast::VariableSymbol &var,
                                    const slang::ast::SubroutineSymbol &owner);
+  /// Whether a class method may get module storage for its static locals:
+  /// see `isPersistentSubroutineLocal`.
+  bool
+  methodAllowsPersistentLocals(const slang::ast::SubroutineSymbol &method);
+  DenseMap<const slang::ast::SubroutineSymbol *, bool> persistentLocalMethods;
+  std::optional<DenseSet<const slang::ast::SubroutineSymbol *>>
+      overriddenMethods;
 
   /// Collect all hierarchical names used for the per module/instance.
   /// The keys are the slang canonical instance bodies (or the real instance
