@@ -126,6 +126,39 @@ void Sig2RegPass::runOnOperation() {
   }
 }
 
+/// Rewrite the probes of constant elements of a signal, outside processes,
+/// into elements of a probe of the whole signal:
+/// `llhd.prb (llhd.sig.array_get %s[c])` becomes
+/// `hw.array_get (llhd.prb %s)[c]`. Mem2Reg reads elements of an array that a
+/// process also writes element-wise through such probes; once the element
+/// drives are combined into a drive of the whole signal, the element probes
+/// are the only users that keep the signal from being promoted.
+static void rewriteElementProbes(SignalOp signalOp) {
+  auto *block = signalOp->getBlock();
+  for (auto *user : llvm::make_early_inc_range(signalOp->getUsers())) {
+    auto getOp = dyn_cast<SigArrayGetOp>(user);
+    if (!getOp || getOp.getInput() != signalOp.getResult() ||
+        getOp->getBlock() != block ||
+        !matchPattern(getOp.getIndex(), m_Constant()))
+      continue;
+    if (!llvm::all_of(getOp->getUsers(), [&](Operation *getUser) {
+          return isa<ProbeOp>(getUser) && getUser->getBlock() == block;
+        }))
+      continue;
+    for (auto *getUser : llvm::make_early_inc_range(getOp->getUsers())) {
+      auto probeOp = cast<ProbeOp>(getUser);
+      OpBuilder builder(probeOp);
+      auto wholeOp =
+          ProbeOp::create(builder, probeOp.getLoc(), signalOp.getResult());
+      auto elementOp = hw::ArrayGetOp::create(builder, probeOp.getLoc(),
+                                              wholeOp, getOp.getIndex());
+      probeOp.replaceAllUsesWith(elementOp.getResult());
+      probeOp.erase();
+    }
+    getOp.erase();
+  }
+}
+
 void Sig2RegPass::promote(Operation *op) {
   auto signalOp = dyn_cast<SignalOp>(op);
   auto netOp = dyn_cast<NetOp>(op);
@@ -148,6 +181,9 @@ void Sig2RegPass::promote(Operation *op) {
       return;
     }
   }
+
+  if (signalOp)
+    rewriteElementProbes(signalOp);
 
   // Find the single drive, and check if there are any probes or multiple drives
   // of this signal. Bail on unknown users.

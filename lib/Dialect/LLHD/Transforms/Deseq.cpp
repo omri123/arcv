@@ -1569,6 +1569,62 @@ static void inferAggregatePreset(seq::FirRegOp regOp, DriveInfo &drive) {
       IntegerType::get(regOp.getContext(), bits->getBitWidth()), *bits));
 }
 
+/// Whether two projections select the same constant part of the same signal.
+static bool isSamePart(Value a, Value b) {
+  if (a == b)
+    return true;
+  auto *opA = a.getDefiningOp();
+  auto *opB = b.getDefiningOp();
+  if (!opA || !opB || opA->getName() != opB->getName())
+    return false;
+  if (auto getA = dyn_cast<SigArrayGetOp>(opA)) {
+    auto getB = cast<SigArrayGetOp>(opB);
+    APInt indexA, indexB;
+    return matchPattern(getA.getIndex(), m_ConstantInt(&indexA)) &&
+           matchPattern(getB.getIndex(), m_ConstantInt(&indexB)) &&
+           indexA == indexB && isSamePart(getA.getInput(), getB.getInput());
+  }
+  if (auto extractA = dyn_cast<SigStructExtractOp>(opA)) {
+    auto extractB = cast<SigStructExtractOp>(opB);
+    return extractA.getFieldAttr() == extractB.getFieldAttr() &&
+           isSamePart(extractA.getInput(), extractB.getInput());
+  }
+  if (auto extractA = dyn_cast<SigExtractOp>(opA)) {
+    auto extractB = cast<SigExtractOp>(opB);
+    APInt lowA, lowB;
+    return extractA.getType() == extractB.getType() &&
+           matchPattern(extractA.getLowBit(), m_ConstantInt(&lowA)) &&
+           matchPattern(extractB.getLowBit(), m_ConstantInt(&lowB)) &&
+           lowA == lowB && isSamePart(extractA.getInput(), extractB.getInput());
+  }
+  return false;
+}
+
+/// Add the uses of every other projection that selects the same constant part
+/// of the same signal as the projection `ref` to `uses`.
+static void collectSamePartUses(Value ref, SmallVectorImpl<OpOperand *> &uses) {
+  Value root = ref;
+  while (auto *op = root.getDefiningOp()) {
+    if (!isa<SigArrayGetOp, SigStructExtractOp, SigExtractOp>(op))
+      break;
+    root = op->getOperand(0);
+  }
+  if (!root.getDefiningOp<SignalOp>())
+    return;
+  SmallVector<Value> worklist{root};
+  while (!worklist.empty()) {
+    for (auto *user : worklist.pop_back_val().getUsers()) {
+      if (!isa<SigArrayGetOp, SigStructExtractOp, SigExtractOp>(user))
+        continue;
+      auto part = user->getResult(0);
+      worklist.push_back(part);
+      if (part != ref && isSamePart(part, ref))
+        for (auto &use : part.getUses())
+          uses.push_back(&use);
+    }
+  }
+}
+
 /// Attempt to find and set an preset (initializer) value for the newly created
 /// register. This needs to be a constant value that is either used to
 /// initialize the signal itself, or is unconditionally driven to the signal
@@ -1596,8 +1652,17 @@ static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
            timeCst == driveTimeAttr;
   };
 
-  // Find other unconditional concurrent constant drivers on the signal.
-  for (auto &use : drive.op.getDriven().getUses()) {
+  // Find other unconditional concurrent constant drivers on the signal, or on
+  // another projection of the same constant part of it (`initial m[1] = 0;`
+  // next to `always @(posedge clk) m[1] <= ...;`, each with its own
+  // `llhd.sig.array_get`).
+  SmallVector<OpOperand *> drivenUses;
+  for (auto &use : drive.op.getDriven().getUses())
+    drivenUses.push_back(&use);
+  if (!sigOp)
+    collectSamePartUses(drive.op.getDriven(), drivenUses);
+  for (auto *usePtr : drivenUses) {
+    auto &use = *usePtr;
     auto driveUser = dyn_cast<DriveLikeOp>(use.getOwner());
     if (!driveUser || driveUser == drive.op ||
         use != driveUser.getDrivenMutable()[0])

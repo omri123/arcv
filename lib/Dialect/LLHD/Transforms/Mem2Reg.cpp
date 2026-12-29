@@ -902,6 +902,7 @@ struct Promoter {
   Promoter(Region &region) : region(region) {}
   LogicalResult promote();
 
+  void narrowElementProbes();
   void findPromotableSlots();
   Value resolveSlot(Value projectionOrSlot);
   void populateSlotOps();
@@ -998,6 +999,7 @@ LogicalResult Promoter::promote() {
   if (region.empty())
     return success();
 
+  narrowElementProbes();
   computeLiveOutWait();
   findPromotableSlots();
   captureAcrossWait();
@@ -1089,6 +1091,75 @@ void Promoter::promoteSlot() {
   // Release the lattice so the bump allocators free their slabs before the
   // next slot runs.
   lattice.reset();
+}
+
+/// Read single elements of an array through probes of the elements, if the
+/// region also drives elements of the array through constant projections.
+/// A process such as `always @(posedge clk) m[1] <= m[1] + 1;` reads the
+/// element as `hw.array_get (llhd.prb %m)[1]`; the probe of the whole array
+/// would make the whole array the slot, and its element drive a
+/// read-modify-write of the whole array. The new probes are created where the
+/// old one was, so they read the same value.
+void Promoter::narrowElementProbes() {
+  SmallVector<ProbeOp> probes;
+  for (auto &block : region)
+    for (auto probeOp : block.getOps<ProbeOp>())
+      probes.push_back(probeOp);
+  for (auto probeOp : probes) {
+    if (!isa<hw::ArrayType>(probeOp.getType()) || probeOp.use_empty())
+      continue;
+    if (!llvm::all_of(probeOp->getUsers(), [&](Operation *user) {
+          auto getOp = dyn_cast<hw::ArrayGetOp>(user);
+          return getOp && getOp.getInput() == probeOp.getResult() &&
+                 matchPattern(getOp.getIndex(), m_Constant());
+        }))
+      continue;
+    Value signal = probeOp.getSignal();
+    bool drivesElement = llvm::any_of(signal.getUsers(), [&](Operation *user) {
+      auto projOp = dyn_cast<SigArrayGetOp>(user);
+      if (!projOp || !matchPattern(projOp.getIndex(), m_Constant()))
+        return false;
+      return llvm::any_of(projOp->getUsers(), [&](Operation *projUser) {
+        return isa<DriveLikeOp>(projUser) &&
+               region.isAncestor(projUser->getParentRegion());
+      });
+    });
+    if (!drivesElement)
+      continue;
+    OpBuilder builder(probeOp);
+    for (auto *user : llvm::make_early_inc_range(probeOp->getUsers())) {
+      auto getOp = cast<hw::ArrayGetOp>(user);
+      Attribute indexAttr;
+      matchPattern(getOp.getIndex(), m_Constant(&indexAttr));
+      // Reuse a projection of the same element that is available at the
+      // probe: a second projection of the same range would count as an
+      // overlapping sibling and make the whole array the slot again.
+      Value projValue;
+      for (auto *other : signal.getUsers()) {
+        auto otherOp = dyn_cast<SigArrayGetOp>(other);
+        Attribute otherAttr;
+        if (!otherOp || !matchPattern(otherOp.getIndex(), m_Constant(&otherAttr)) ||
+            otherAttr != indexAttr)
+          continue;
+        if (otherOp->getParentRegion()->isProperAncestor(&region) ||
+            (otherOp->getBlock() == probeOp->getBlock() &&
+             otherOp->isBeforeInBlock(probeOp))) {
+          projValue = otherOp.getResult();
+          break;
+        }
+      }
+      if (!projValue) {
+        auto index = hw::ConstantOp::create(builder, getOp.getLoc(),
+                                            cast<IntegerAttr>(indexAttr));
+        projValue =
+            SigArrayGetOp::create(builder, getOp.getLoc(), signal, index);
+      }
+      auto elementOp = ProbeOp::create(builder, getOp.getLoc(), projValue);
+      getOp.replaceAllUsesWith(elementOp.getResult());
+      getOp.erase();
+    }
+    probeOp.erase();
+  }
 }
 
 /// Identify any promotable slots probed or driven under the current region.
