@@ -244,6 +244,7 @@ class FrontEndText(unittest.TestCase):
         args = arcv.front_end_args(o)
         self.assertIn("-Wno-ref-arg-automatic", args)
         self.assertIn("-Wno-implicit-port-type-mismatch", args)
+        self.assertIn("--allow-use-before-declare", args)
         # Rules whose relaxed designs simulate differently stay errors.
         for rule in ("mixed-var-assigns", "multiple-always-assigns", "multiple-cont-assigns",
                      "bad-procedural-force", "range-select-reversed", "index-oob"):

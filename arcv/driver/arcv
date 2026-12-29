@@ -2018,6 +2018,11 @@ def front_end_args(opts):
     # designs were checked to simulate as with Verilator (compat-design.md
     # section 3.1, "Front-end rules").
     args += [f"-Wno-{rule}" for rule in RELAXED_SLANG_RULES]
+    # Verilator resolves names declared later in the same scope (a wire used
+    # in a continuous assignment above its declaration). slang's option only
+    # applies when no other declaration is visible, so a name that resolves
+    # without it keeps its meaning.
+    args.append("--allow-use-before-declare")
     # --no-assert: assertion statements are left out, as Verilator does.
     if not opts.assertions:
         args.append("--drop-assertions")
