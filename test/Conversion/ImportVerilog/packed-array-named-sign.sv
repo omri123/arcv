@@ -52,3 +52,33 @@ module SelectOfNamedSignedArray(output logic [2:0] o0, output logic [5:0] o1,
   // CHECK: moore.ashr {{%.+}}, {{%.+}} : l3, i32
   assign o2 = ne[1] >>> 1;
 endmodule
+
+// A part-select is unsigned (IEEE 1800-2023 11.8.1), also of a signed vector
+// or array named by a typedef. A simple range select of the whole range of a
+// multi-dimensional typedef'd array is left signed (see the patch header).
+// CHECK-LABEL: moore.module @RangeSelectOfNamedSigned(
+module RangeSelectOfNamedSigned(output logic [3:0] o0, output logic [3:0] o1,
+                                output logic [7:0] o2, output logic [3:0] o3,
+                                output logic [7:0] o4);
+  typedef logic signed [7:0] s8;
+  typedef logic signed [1:0][3:0] t2;
+  s8 b;
+  t2 v;
+  logic signed [7:0] p;
+  initial begin
+    b = 8'hf0;
+    v = 8'hf0;
+    p = 8'hf0;
+  end
+  // CHECK: moore.shr {{%.+}}, {{%.+}} : l4, i32
+  assign o0 = b[7:4] >>> 1;
+  // (Folded into the same op as `b[7:4]`.)
+  assign o1 = b[4 +: 4] >>> 1;
+  // CHECK: moore.ashr {{%.+}}, {{%.+}} : l8, i32
+  assign o2 = v[1:0] >>> 1;
+  // CHECK: moore.shr {{%.+}}, {{%.+}} : l4, i32
+  assign o3 = p[7:4] >>> 1;
+  // The whole range of a one-dimensional vector is a part-select too.
+  // CHECK: moore.shr {{%.+}}, {{%.+}} : l8, i32
+  assign o4 = b[7:0] >>> 1;
+endmodule

@@ -2,12 +2,17 @@ The elements of a signed packed array are unsigned unless they are of a named
 type declared signed (IEEE 1800-2023 7.4.1), also when the array itself is
 named by a typedef (`typedef logic signed [1:0][2:0] t; t v; v[1]` is
 unsigned), as in Verilator. This includes the bit selects of a typedef'd
-signed vector (`typedef logic signed [7:0] s8; s8 b; b[7]` is unsigned).
-Range selects are unchanged. Applies to slang 44dc55f99.
+signed vector (`typedef logic signed [7:0] s8; s8 b; b[7]` is unsigned), and
+the part-selects of both (`b[7:4]`, `b[7:0]`, `b[0 +: 2]`, `v[0 +: 2]`:
+unsigned, IEEE 1800-2023 11.8.1, as in Verilator). One case is left as it was
+(signed) on purpose: a simple range select of the whole declared range of a
+multi-dimensional typedef'd array (`v[1:0]`). Verilator 5.054 treats it as
+the whole signed value, and making it unsigned would change the results of
+designs that match Verilator today. Applies to slang 44dc55f99.
 
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
-@@ -37,7 +37,14 @@
+@@ -37,7 +37,15 @@
      const Type& ct = valueType.getCanonicalType();
      if (ct.isArray()) {
          auto& elemType = *ct.getArrayElementType();
@@ -16,10 +21,66 @@ Range selects are unchanged. Applies to slang 44dc55f99.
 +        // (IEEE 1800-2023 7.4.1), also when the array is named by a typedef,
 +        // and so are the bit selects of a typedef'd signed vector. (An array
 +        // of a named signed element type is not signed itself, patch 0002.)
-+        // Range selects of a typedef keep their type, as before.
++        // Range selects of a typedef are handled by their callers (see
++        // `getRangeElementType`).
 +        if (valueType.kind == SymbolKind::PackedArrayType ? valueType.isSigned()
 +            : !isRangeSelect && ct.kind == SymbolKind::PackedArrayType &&
 +                  ct.isSigned())
              return elemType.makeUnsigned(typeProvider);
  
          return elemType;
+@@ -69,6 +77,28 @@
+     }
+ }
+ 
++// arcv patch: the element type of a range select. A part-select is unsigned
++// (IEEE 1800-2023 11.8.1); `getIndexedType` already makes the elements of
++// a signed packed array unsigned unless the array is named by a typedef.
++// For a typedef'd signed packed array this makes them unsigned too, except
++// for a simple range select (`v[1:0]`) of the whole declared range of a
++// multi-dimensional array, which keeps the signed type on purpose: Verilator
++// 5.054 treats that one as the whole signed value, and changing it would
++// change results of designs that match Verilator today.
++template<typename TTypeProvider>
++static const Type& getRangeElementType(TTypeProvider& typeProvider, const Type& valueType,
++                                       const Type& elementType, ConstantRange selection,
++                                       bool isSimple) {
++    const Type& ct = valueType.getCanonicalType();
++    if (valueType.kind == SymbolKind::PackedArrayType || ct.kind != SymbolKind::PackedArrayType ||
++        !ct.isSigned() || !elementType.isSigned())
++        return elementType;
++    if (isSimple && selection == valueType.getFixedRange() &&
++        !elementType.getCanonicalType().isScalar())
++        return elementType;
++    return elementType.makeUnsigned(typeProvider);
++}
++
+ static void checkForVectoredSelect(const Expression& value, SourceRange range,
+                                    const ASTContext& context) {
+     if (auto sym = value.getSymbolReference();
+@@ -588,8 +618,10 @@
+                                                                 selectionRange, errorRange);
+         }
+         else {
+-            result->type = &PackedArrayType::fromDim(comp, context, elementType, selectionRange,
+-                                                     errorRange);
++            result->type = &PackedArrayType::fromDim(
++                comp, context, getRangeElementType(comp, valueType, elementType, selectionRange,
++                                    selectionKind == RangeSelectionKind::Simple),
++                selectionRange, errorRange);
+         }
+     }
+     else {
+@@ -662,8 +694,10 @@
+                                                             result->sourceRange);
+     }
+     else {
+-        result->type = &PackedArrayType::fromDim(alloc, context, elementType, range,
+-                                                 result->sourceRange);
++        result->type = &PackedArrayType::fromDim(
++            alloc, context, getRangeElementType(typeProvider, valueType, elementType, range,
++                                selectionKind == RangeSelectionKind::Simple),
++            range, result->sourceRange);
+     }
+ 
+     return *result;
