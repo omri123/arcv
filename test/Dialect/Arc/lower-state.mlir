@@ -1797,6 +1797,37 @@ hw.module @WireOfInputTwoClocks(in %clk0: !seq.clock, in %clk1: !seq.clock, in %
   hw.output %r0, %r1 : i8, i8
 }
 
+// A nonblocking drive of a coroutine (`x <= v;` in a process) writes a pending
+// value when the coroutine runs; the signal's storage is updated at the end of
+// the evaluation, unless a `#0` wake-up is still due, and the evaluation is
+// repeated at the same time. The coroutine reads the signal from its storage,
+// without depending on its own drive.
+// CHECK-LABEL: arc.model @CoroutineNonblockingDrive
+hw.module @CoroutineNonblockingDrive(out o: i42) {
+  %c12_i42 = hw.constant 12 : i42
+  %delta = llhd.constant_time <0ns, 1d>
+  // CHECK-DAG:  [[S:%.+]] = arc.alloc_state %arg0 {name = "s"}
+  // CHECK:      [[CUR:%.+]] = arc.state_read [[S]] : <i42>
+  // CHECK:      [[RES:%.+]]:4 = arc.coroutine.call @SelfEnCoroutine({{%.+}}, {{%.+}}, [[CUR]])
+  // CHECK:      scf.if {{%.+}} {
+  // CHECK-NEXT:   arc.state_write [[PENDING:%.+]] = {{%.+}} : <i42>
+  // CHECK:        arc.state_write [[FLAG:%.+]] = %true{{.*}} : <i1>
+  // CHECK:      [[NOW:%.+]] = arc.current_time
+  // CHECK:      [[NEXT:%.+]] = arc.get_next_wakeup
+  // CHECK:      [[NOZERO:%.+]] = comb.icmp ne [[NEXT]], [[NOW]]
+  // CHECK:      [[PEND:%.+]] = arc.state_read [[FLAG]] : <i1>
+  // CHECK:      [[APPLY:%.+]] = comb.and [[PEND]], [[NOZERO]]
+  // CHECK:      scf.if [[APPLY]] {
+  // CHECK-NEXT:   [[V:%.+]] = arc.state_read [[PENDING]] : <i42>
+  // CHECK-NEXT:   arc.state_write [[S]] = [[V]] : <i42>
+  // CHECK:        arc.set_next_wakeup
+  %s = llhd.sig name "s" %c12_i42 : <i42>
+  %p = llhd.prb %s : i42
+  %r:2 = arc.coroutine.instance @SelfEnCoroutine(%p) sensitive [false] : (i42) -> (i42, i1)
+  llhd.drv %s, %r#0 after %delta if %r#1 : i42
+  hw.output %r#0 : i42
+}
+
 // The edge detector of a clock that may start nonzero starts at the clock's
 // initial value if every such clock of the module is simple (a single source
 // with its static initial value, through inversions and bit selections) and

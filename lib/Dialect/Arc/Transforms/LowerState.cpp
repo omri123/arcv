@@ -49,6 +49,25 @@ using namespace mlir;
 using llvm::SmallDenseSet;
 
 namespace {
+/// Whether `op` is a nonblocking drive that is lowered as a deferred write: a
+/// drive with a delta delay (`after <0ns, 1d>`) into a signal of the module
+/// itself. It is applied at the end of the evaluation, after every process,
+/// register and combinational reader of this evaluation has seen the old
+/// value; another evaluation at the same time then shows the new one.
+static bool isDeferredDrive(Operation *op) {
+  auto driveOp = dyn_cast<llhd::DriveOp>(op);
+  if (!driveOp)
+    return false;
+  auto signalOp = driveOp.getSignal().getDefiningOp<llhd::SignalOp>();
+  if (!signalOp || signalOp->getBlock() != driveOp->getBlock())
+    return false;
+  auto timeOp = driveOp.getTime().getDefiningOp<llhd::ConstantTimeOp>();
+  if (!timeOp)
+    return false;
+  auto time = timeOp.getValue();
+  return time.getTime() == 0 && time.getDelta() == 1;
+}
+
 enum class Phase { Initial, Old, New, Final };
 
 template <class OS>
@@ -112,6 +131,7 @@ struct OpLowering {
   LogicalResult lower(llhd::FinalOp op);
   LogicalResult lower(llhd::SignalOp op);
   LogicalResult lower(llhd::AssignOp op);
+  LogicalResult lower(llhd::DriveOp op);
   LogicalResult lower(sim::ClockedTerminateOp op);
 
   scf::IfOp createIfClockOp(Value clock);
@@ -156,6 +176,14 @@ struct ModuleLowering {
   OpBuilder initialBuilder;
   /// The builder for the final phase.
   OpBuilder finalBuilder;
+
+  /// The nonblocking drives lowered so far (see `isDeferredDrive`): the
+  /// signal's storage, the pending value and the pending flag. They are applied
+  /// at the end of the evaluation.
+  SmallVector<std::tuple<Value, Value, Value, Location>> deferredDrives;
+  /// For each lowered coroutine instance, the condition under which it runs in
+  /// this evaluation.
+  DenseMap<Operation *, Value> coroutineRuns;
 
   /// The storage value that can be used for `arc.alloc_state` and friends.
   Value storageArg;
@@ -396,6 +424,37 @@ LogicalResult ModuleLowering::run() {
       continue; // lowered on demand through `lowerValue`
     if (failed(lowerOp(&op)))
       return failure();
+  }
+
+  // Apply the nonblocking drives of this evaluation, in the order of the
+  // drives in the module, and evaluate again at the same time so that the
+  // processes and logic that read the signals see the new values. Processes
+  // waiting for `#0` run first (the inactive region comes before the
+  // nonblocking assignment region): while one is due at the current time,
+  // the drives stay pending.
+  Value zeroDelayDue;
+  if (!deferredDrives.empty()) {
+    auto loc = moduleOp.getLoc();
+    auto now = CurrentTimeOp::create(builder, loc, arcContext);
+    auto next = GetNextWakeupOp::create(builder, loc, arcContext);
+    zeroDelayDue = comb::ICmpOp::create(builder, loc, comb::ICmpPredicate::ne,
+                                        next, now);
+  }
+  for (auto [state, pendingValue, pendingFlag, loc] : deferredDrives) {
+    Value flag = StateReadOp::create(builder, loc, pendingFlag);
+    flag = comb::AndOp::create(builder, loc, flag, zeroDelayDue);
+    auto ifOp = scf::IfOp::create(builder, loc, flag, false);
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(ifOp.thenYield());
+    auto value = StateReadOp::create(builder, loc, pendingValue);
+    StateWriteOp::create(builder, loc, state, value);
+    auto falseValue =
+        hw::ConstantOp::create(builder, loc, builder.getI1Type(), 0);
+    StateWriteOp::create(builder, loc, pendingFlag, falseValue);
+    auto now = CurrentTimeOp::create(builder, loc, arcContext);
+    auto next = GetNextWakeupOp::create(builder, loc, arcContext);
+    auto minWakeup = arith::MinUIOp::create(builder, loc, now, next);
+    SetNextWakeupOp::create(builder, loc, arcContext, minWakeup);
   }
 
   // Clean up any dead ops. The lowering inserts a few defensive
@@ -1950,7 +2009,7 @@ LogicalResult OpLowering::lower() {
       // Operations with special lowering.
       .Case<StateOp, sim::DPICallOp, MemoryOp, TapOp, InstanceOp,
             CoroutineInstanceOp, hw::TriggeredOp, hw::OutputOp, seq::InitialOp,
-            llhd::FinalOp, llhd::SignalOp, llhd::AssignOp,
+            llhd::FinalOp, llhd::SignalOp, llhd::AssignOp, llhd::DriveOp,
             sim::ClockedTerminateOp>([&](auto op) { return lower(op); })
 
       // Operations that should be skipped entirely and never land on the
@@ -2754,6 +2813,7 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   Value ready =
       comb::OrOp::create(module.builder, loc, timeReady, resumeOnChange);
   ready = comb::AndOp::create(module.builder, loc, ready, notFailed);
+  module.coroutineRuns[op] = ready;
 
   // Call the coroutine with the given arguments and store what it returns.
   // Returns the new observe mask (null if the coroutine has no arguments).
@@ -3004,6 +3064,111 @@ LogicalResult OpLowering::lower(llhd::AssignOp op) {
     module.builder.setInsertionPoint(ifOp.thenYield());
   }
   StateWriteOp::create(module.builder, op.getLoc(), state, value);
+  return success();
+}
+
+/// Lower a nonblocking drive (see `isDeferredDrive`) to a write of a pending
+/// value, applied to the signal's storage at the end of the evaluation. Other
+/// drives (with a delay in time, or into a projection or a reference) are not
+/// supported.
+LogicalResult OpLowering::lower(llhd::DriveOp op) {
+  if (!isDeferredDrive(op)) {
+    if (!initial)
+      op.emitOpError() << "with a delay other than a nonblocking assignment's "
+                          "(intra-assignment delay), or into a reference "
+                          "that is not a local variable, is not supported";
+    return failure();
+  }
+  Value state = lowerValue(op.getSignal(), Phase::New);
+  Value value = lowerValue(op.getValue(), Phase::New);
+  Value enable;
+  if (op.getEnable())
+    enable = lowerValue(op.getEnable(), Phase::New);
+  if (initial)
+    return success();
+  if (!state || !value || (op.getEnable() && !enable))
+    return failure();
+  auto loc = op.getLoc();
+  auto pendingValue = AllocStateOp::create(
+      module.allocBuilder, loc, StateType::get(value.getType()),
+      module.storageArg);
+  auto pendingFlag = AllocStateOp::create(
+      module.allocBuilder, loc, StateType::get(module.builder.getI1Type()),
+      module.storageArg);
+
+  // An unconditional drive of a constant (the nonblocking assignment of an
+  // `initial` block at time zero, hoisted out of the process) is made once,
+  // in the first evaluation.
+  if (!op.getEnable()) {
+    auto *valueOp = op.getValue().getDefiningOp();
+    if (!valueOp || !valueOp->hasTrait<OpTrait::ConstantLike>()) {
+      op.emitOpError() << "outside of a process is not supported";
+      return failure();
+    }
+    auto *clonedValue = module.initialBuilder.clone(*valueOp);
+    StateWriteOp::create(module.initialBuilder, loc, pendingValue,
+                         clonedValue->getResult(0));
+    auto trueValue = hw::ConstantOp::create(
+        module.initialBuilder, loc, module.builder.getI1Type(), 1);
+    StateWriteOp::create(module.initialBuilder, loc, pendingFlag, trueValue);
+    module.deferredDrives.push_back({state, pendingValue, pendingFlag, loc});
+    return success();
+  }
+
+  // The drive is made when the coroutine yields it: only in an evaluation in
+  // which the coroutine runs (its results keep their values in the others).
+  auto coroutine = op.getEnable().getDefiningOp<CoroutineInstanceOp>();
+  Value runs = coroutine ? module.coroutineRuns.lookup(coroutine) : Value{};
+  if (!runs) {
+    op.emitOpError() << "with an enable that is not a process result is not "
+                        "supported";
+    return failure();
+  }
+  // A process that reads, on its own clock edge, a register written by a
+  // blocking assignment of another clocked process samples it before that
+  // process runs; which of the two runs first decides the value, and Verilator
+  // runs the writer first. Not supported together with a nonblocking drive.
+  {
+    Value wakeClock = module.getWakeClock(coroutine);
+    SmallVector<Value> worklist(coroutine.getArgs().begin(),
+                                coroutine.getArgs().end());
+    DenseSet<Value> seen;
+    while (!worklist.empty()) {
+      auto value = worklist.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      auto *defOp = value.getDefiningOp();
+      if (!defOp)
+        continue;
+      if (auto stateOp = dyn_cast<StateOp>(defOp)) {
+        if (wakeClock && !stateOp->hasAttr("seq.nonblocking") &&
+            module.isSameClock(stateOp.getClock(), wakeClock)) {
+          op.emitOpError()
+              << "in a process that reads, on its clock edge, a variable that "
+                 "another process on the same edge writes with a blocking "
+                 "assignment, is not supported (the order of the two "
+                 "processes decides the value)";
+          return failure();
+        }
+        continue;
+      }
+      if (isa<CoroutineInstanceOp, llhd::ProbeOp>(defOp) ||
+          defOp->getNumRegions() != 0)
+        continue;
+      worklist.append(defOp->operand_begin(), defOp->operand_end());
+    }
+  }
+  enable = comb::AndOp::create(module.builder, loc, enable, runs);
+  OpBuilder::InsertionGuard guard(module.builder);
+  if (enable) {
+    auto ifOp = createOrReuseIf(module.builder, enable, false);
+    module.builder.setInsertionPoint(ifOp.thenYield());
+  }
+  StateWriteOp::create(module.builder, loc, pendingValue, value);
+  auto trueValue = hw::ConstantOp::create(module.builder, loc,
+                                          module.builder.getI1Type(), 1);
+  StateWriteOp::create(module.builder, loc, pendingFlag, trueValue);
+  module.deferredDrives.push_back({state, pendingValue, pendingFlag, loc});
   return success();
 }
 
@@ -3542,10 +3707,12 @@ Value OpLowering::lowerValue(llhd::ProbeOp op, OpResult result, Phase phase) {
   }
 
   if (initial) {
-    // Mark the ops containing non-probe users of the signal as pending.
+    // Mark the ops containing non-probe users of the signal as pending. A
+    // deferred nonblocking drive only changes the storage at the end of the
+    // evaluation, after every read.
     auto *block = ref.getParentBlock();
     for (auto *user : ref.getUsers()) {
-      if (isa<llhd::ProbeOp>(user))
+      if (isa<llhd::ProbeOp>(user) || isDeferredDrive(user))
         continue;
       if (auto *ancestor = block->findAncestorOpInBlock(*user))
         addPending(ancestor, phase);
