@@ -3428,9 +3428,16 @@ struct RvalueExprVisitor : public ExprVisitor {
     }
 
     const auto *constructor = expr.constructorCall();
-    // If there's no ctor, we are done.
-    if (!constructor)
+    // Without a constructor, the class still runs its base classes'
+    // constructors.
+    if (!constructor) {
+      if (!expr.isSuperClass)
+        if (auto *cls =
+                expr.type->getCanonicalType().as_if<slang::ast::ClassType>())
+          if (failed(context.emitImplicitBaseConstructor(*cls, newObj, loc)))
+            return {};
       return newObj;
+    }
 
     if (const auto *callConstructor =
             constructor->as_if<slang::ast::CallExpression>())
@@ -5557,4 +5564,44 @@ Value Context::convertInsideCheck(Value insideLhs, Location loc,
   if (!value)
     return {};
   return moore::WildcardEqOp::create(builder, loc, insideLhs, value);
+}
+
+LogicalResult
+Context::emitImplicitBaseConstructor(const slang::ast::ClassType &cls,
+                                     Value obj, Location loc) {
+  const slang::ast::ClassType *current = &cls;
+  while (current) {
+    auto *baseType = current->getBaseClass();
+    if (!baseType)
+      return success();
+    auto *base = baseType->getCanonicalType().as_if<slang::ast::ClassType>();
+    if (!base)
+      return success();
+    const slang::ast::Expression *call = current->getBaseConstructorCall();
+    // An explicit `super.new(...)` in the constructor runs it.
+    if (call && call->kind == slang::ast::ExpressionKind::NewClass)
+      return success();
+    if (!call) {
+      if (auto *ctor = base->getConstructor()) {
+        // The base constructor with its default arguments.
+        slang::ast::ASTContext astContext(
+            *current, slang::ast::LookupLocation::max);
+        call = &slang::ast::CallExpression::fromArgs(
+            compilation, ctor, nullptr, nullptr, {}, astContext);
+        if (call->bad())
+          return mlir::emitError(loc)
+                 << "cannot call the constructor of class `" << base->name
+                 << "` with its default arguments";
+      }
+    }
+    if (call) {
+      llvm::SaveAndRestore saveThis(currentThisRef, obj);
+      if (!convertRvalueExpression(*call))
+        return failure();
+      return success();
+    }
+    // A base class without a constructor runs its own base's.
+    current = base;
+  }
+  return success();
 }

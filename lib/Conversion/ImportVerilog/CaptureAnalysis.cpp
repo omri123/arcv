@@ -183,6 +183,9 @@ struct CaptureWalker
   /// recurse into its members and body statements.
   void handle(const SubroutineSymbol &func) {
     llvm::SaveAndRestore guard(currentFunc, &func);
+    if (func.flags.has(MethodFlags::Constructor))
+      if (auto *cls = func.getParentScope()->asSymbol().as_if<ClassType>())
+        noteImplicitBaseConstructor(*cls);
     visitDefault(func);
   }
 
@@ -243,13 +246,47 @@ struct CaptureWalker
   /// Record call graph edges when we see a function call.
   void handle(const CallExpression &expr) {
     if (auto *const *callee =
-            std::get_if<const SubroutineSymbol *>(&expr.subroutine)) {
-      if (currentFunc)
-        callers[*callee].insert(currentFunc);
-      if (getInstanceBody(**callee) != currentBody ||
-          (!currentFunc && !inPersistentLocalProcedure))
-        excludedRoots.insert(*callee);
+            std::get_if<const SubroutineSymbol *>(&expr.subroutine))
+      noteCall(**callee);
+    visitDefault(expr);
+  }
+  void noteCall(const SubroutineSymbol &callee) {
+    if (currentFunc)
+      callers[&callee].insert(currentFunc);
+    if (getInstanceBody(callee) != currentBody ||
+        (!currentFunc && !inPersistentLocalProcedure))
+      excludedRoots.insert(&callee);
+  }
+
+  /// The base-class constructors that run without a `super.new` in the
+  /// source (see `Context::emitImplicitBaseConstructor`) are calls too.
+  void noteImplicitBaseConstructor(const ClassType &cls) {
+    const ClassType *current = &cls;
+    while (current) {
+      auto *baseType = current->getBaseClass();
+      if (!baseType)
+        return;
+      auto *base = baseType->getCanonicalType().as_if<ClassType>();
+      if (!base)
+        return;
+      const Expression *call = current->getBaseConstructorCall();
+      if (call && call->kind == ExpressionKind::NewClass)
+        return;
+      if (call) {
+        call->visit(*this);
+        return;
+      }
+      if (auto *ctor = base->getConstructor()) {
+        noteCall(*ctor);
+        return;
+      }
+      current = base;
     }
+  }
+  void handle(const NewClassExpression &expr) {
+    if (!expr.isSuperClass && !expr.constructorCall())
+      if (auto *cls = expr.type->getCanonicalType().as_if<ClassType>())
+        noteImplicitBaseConstructor(*cls);
     visitDefault(expr);
   }
 

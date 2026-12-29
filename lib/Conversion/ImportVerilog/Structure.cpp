@@ -3244,6 +3244,17 @@ Context::defineFunction(const slang::ast::SubroutineSymbol &subroutine) {
   llvm::scope_exit restoreFunctionLowering(
       [&] { currentFunctionLowering = savedFunctionLowering; });
 
+  // A constructor that does not start with `super.new` runs its base
+  // class's constructor first.
+  if (subroutine.flags.has(slang::ast::MethodFlags::Constructor) &&
+      currentThisRef)
+    if (auto *cls = subroutine.getParentScope()
+                        ->asSymbol()
+                        .as_if<slang::ast::ClassType>())
+      if (failed(emitImplicitBaseConstructor(
+              *cls, currentThisRef, convertLocation(subroutine.location))))
+        return failure();
+
   if (failed(convertStatement(subroutine.getBody())))
     return failure();
 

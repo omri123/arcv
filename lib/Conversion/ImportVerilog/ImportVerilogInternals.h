@@ -337,6 +337,15 @@ struct Context {
   getAncestorClassWithProperty(const moore::ClassHandleType &actualTy,
                                StringRef fieldName, Location loc);
 
+  /// Run the base-class constructors of `cls` that no `super.new` in the
+  /// source calls, on the object `obj`: for a class without a constructor,
+  /// or one whose constructor does not start with `super.new`, the base
+  /// class's constructor runs first (IEEE 1800-2023 8.7, 8.17), with the
+  /// arguments of the `extends` clause or its default arguments; a base class
+  /// without a constructor runs its own base's in turn.
+  LogicalResult emitImplicitBaseConstructor(const slang::ast::ClassType &cls,
+                                            Value obj, Location loc);
+
   Value getImplicitThisRef() const {
     return currentThisRef; // block arg added in declareFunction
   }
