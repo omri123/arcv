@@ -27,3 +27,28 @@ module PackedArraySign(output logic [11:0] o0, output logic [11:0] o1,
   // CHECK: moore.ashr {{%.+}}, {{%.+}} : l3, i32
   assign o2 = nn[1][1] >>> 1;
 endmodule
+
+// An element of a signed packed array that is named by a typedef is unsigned
+// unless it has a named signed type itself (slang patch
+// arcv/patches/slang/0003-select-of-signed-packed-typedef-unsigned.patch).
+// CHECK-LABEL: moore.module @SelectOfNamedSignedArray(
+module SelectOfNamedSignedArray(output logic [2:0] o0, output logic [5:0] o1,
+                                output logic [2:0] o2);
+  typedef logic signed [1:0][2:0] named_unnamed_t;
+  typedef logic signed [2:0] named_t;
+  typedef named_t [1:0] named_elems_t;
+  named_unnamed_t [1:0] nu;
+  named_elems_t ne;
+  initial begin
+    nu = 12'b100000_000000;
+    ne = 6'b100000;
+  end
+  // `nu[1]` has the signed named type; its element `[2:0]` is unsigned.
+  // CHECK: moore.shr {{%.+}}, {{%.+}} : l3, i32
+  assign o0 = nu[1][1] >>> 1;
+  // CHECK: moore.ashr {{%.+}}, {{%.+}} : l6, i32
+  assign o1 = nu[1] >>> 1;
+  // An element of a named signed type stays signed.
+  // CHECK: moore.ashr {{%.+}}, {{%.+}} : l3, i32
+  assign o2 = ne[1] >>> 1;
+endmodule
