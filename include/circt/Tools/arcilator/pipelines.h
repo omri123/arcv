@@ -126,6 +126,14 @@ struct ArcStateLoweringOptions
       llvm::cl::desc("Recompute cheap logic inside each of at most this many "
                      "branches that use it (0 disables)"),
       llvm::cl::init(4)};
+  Option<bool> hoistStateWrites{
+      *this, "hoist-state-writes",
+      llvm::cl::desc("Move state writes up to just after their operands"),
+      llvm::cl::init(true)};
+  Option<bool> sinkPureOps{
+      *this, "sink-pure-ops",
+      llvm::cl::desc("Move pure operations down when no operand lives longer"),
+      llvm::cl::init(true)};
   Option<bool> shouldSinkToUses{
       *this, "sink-to-uses",
       llvm::cl::desc("Move state reads next to their first use to shorten "
