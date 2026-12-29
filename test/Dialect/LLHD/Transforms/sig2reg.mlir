@@ -311,3 +311,100 @@ hw.module @RemoveUnreadNestedSignal(out o: i8) {
   }
   hw.output %0 : i8
 }
+
+// Two registers that clocked processes created for one signal on the same
+// clock, with enables that are mutually exclusive by structure
+// (`always @(posedge clk) if (c) v <= a; always @(posedge clk) if (!c) v <= b;`,
+// both nonblocking), become one register: at most one of them writes on an
+// edge.
+// CHECK-LABEL: @MergeExclusiveRegisters
+hw.module @MergeExclusiveRegisters(in %clk: !seq.clock, in %c: i1, in %a: i42, in %b: i42, out o: i42) {
+  %true = hw.constant true
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK-NOT: llhd.sig
+  %v = llhd.sig %c0_i42 : <i42>
+  %p = llhd.prb %v : i42
+  // CHECK: [[FIRST:%.+]] = comb.mux %c, %a, [[R:%.+]] : i42
+  // CHECK-NEXT: [[NEXT:%.+]] = comb.mux {{%.+}}, [[FIRST]], %b : i42
+  // CHECK-NEXT: [[R]] = seq.firreg [[NEXT]] clock %clk preset 0 {seq.nonblocking} : i42
+  // CHECK-NOT: seq.firreg
+  // CHECK: hw.output [[R]]
+  %m0 = comb.mux %c, %a, %r0 : i42
+  %r0 = seq.firreg %m0 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r0 : i42
+  %m1 = comb.mux %c, %r1, %b : i42
+  %r1 = seq.firreg %m1 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r1 : i42
+  hw.output %p : i42
+}
+
+// The same with equality tests of one value against distinct constants, each
+// computed separately (`if (s == 0) ...; if (s == 1) ...`).
+// CHECK-LABEL: @MergeRegistersOnDistinctConstants
+hw.module @MergeRegistersOnDistinctConstants(in %clk: !seq.clock, in %s: i2, in %a: i42, in %b: i42, out o: i42) {
+  %c0_i2 = hw.constant 0 : i2
+  %c1_i2 = hw.constant 1 : i2
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK-NOT: llhd.sig
+  %v = llhd.sig %c0_i42 : <i42>
+  %p = llhd.prb %v : i42
+  // CHECK: seq.firreg
+  // CHECK-NOT: seq.firreg
+  %e0 = comb.icmp eq %s, %c0_i2 : i2
+  %m0 = comb.mux %e0, %a, %r0 : i42
+  %r0 = seq.firreg %m0 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r0 : i42
+  %e1 = comb.icmp eq %s, %c1_i2 : i2
+  %m1 = comb.mux %e1, %b, %r1 : i42
+  %r1 = seq.firreg %m1 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r1 : i42
+  hw.output %p : i42
+}
+
+// Enables that may overlap (`c` and `d`) keep the registers apart: which write
+// wins would depend on the order of the processes.
+// CHECK-LABEL: @NoMergeOfOverlappingEnables
+hw.module @NoMergeOfOverlappingEnables(in %clk: !seq.clock, in %c: i1, in %d: i1, in %a: i42, in %b: i42, out o: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK: %v = llhd.sig
+  %v = llhd.sig %c0_i42 : <i42>
+  %p = llhd.prb %v : i42
+  %m0 = comb.mux %c, %a, %r0 : i42
+  %r0 = seq.firreg %m0 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r0 : i42
+  %m1 = comb.mux %d, %b, %r1 : i42
+  %r1 = seq.firreg %m1 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r1 : i42
+  hw.output %p : i42
+}
+
+// Registers on different clocks, or with a blocking writer, are not merged.
+// CHECK-LABEL: @NoMergeOnDifferentClocks
+hw.module @NoMergeOnDifferentClocks(in %clk: !seq.clock, in %clk2: !seq.clock, in %c: i1, in %a: i42, in %b: i42, out o: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK: %v = llhd.sig
+  %v = llhd.sig %c0_i42 : <i42>
+  %p = llhd.prb %v : i42
+  %m0 = comb.mux %c, %a, %r0 : i42
+  %r0 = seq.firreg %m0 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r0 : i42
+  %m1 = comb.mux %c, %r1, %b : i42
+  %r1 = seq.firreg %m1 clock %clk2 preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r1 : i42
+  hw.output %p : i42
+}
+
+// CHECK-LABEL: @NoMergeOfBlockingWriter
+hw.module @NoMergeOfBlockingWriter(in %clk: !seq.clock, in %c: i1, in %a: i42, in %b: i42, out o: i42) {
+  %c0_i42 = hw.constant 0 : i42
+  // CHECK: %v = llhd.sig
+  %v = llhd.sig %c0_i42 : <i42>
+  %p = llhd.prb %v : i42
+  %m0 = comb.mux %c, %a, %r0 : i42
+  %r0 = seq.firreg %m0 clock %clk preset 0 {seq.nonblocking} : i42
+  llhd.assign %v, %r0 : i42
+  %m1 = comb.mux %c, %r1, %b : i42
+  %r1 = seq.firreg %m1 clock %clk preset 0 {seq.nonblocking, llhd.blocking_folded} : i42
+  llhd.assign %v, %r1 : i42
+  hw.output %p : i42
+}
