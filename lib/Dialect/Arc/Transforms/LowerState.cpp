@@ -321,6 +321,47 @@ LogicalResult ModuleLowering::run() {
   LLVM_DEBUG(llvm::dbgs() << "Lowering module `" << moduleOp.getModuleName()
                           << "`\n");
 
+  // Every value that gets storage must have a type that storage can hold
+  // (`StateType`): the module's ports, signals, states, and the results of
+  // coroutines and clocked DPI calls. Report one that does not (a `real`, a
+  // string, a class handle) as an error on the op that defines it, instead of
+  // failing an assertion when its storage is allocated.
+  bool invalidType = false;
+  auto checkType = [&](Type type, Operation *op, Location loc) {
+    if (auto refType = dyn_cast<llhd::RefType>(type))
+      type = refType.getNestedType();
+    if (!StateType::getChecked(
+            [&] {
+              invalidType = true;
+              return op ? op->emitOpError() : mlir::emitError(loc);
+            },
+            type))
+      return false;
+    return true;
+  };
+  for (auto arg : moduleOp.getBodyBlock()->getArguments())
+    if (!checkType(arg.getType(), nullptr, arg.getLoc()))
+      return failure();
+  for (auto &op : *moduleOp.getBodyBlock()) {
+    bool stores =
+        isa<llhd::SignalOp, StateOp, CoroutineInstanceOp, hw::OutputOp>(op);
+    if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
+      stores = bool(dpiOp.getClock());
+    if (!stores)
+      continue;
+    if (isa<hw::OutputOp>(op)) {
+      for (auto operand : op.getOperands())
+        if (!checkType(operand.getType(), &op, op.getLoc()))
+          return failure();
+      continue;
+    }
+    for (auto result : op.getResults())
+      if (!checkType(result.getType(), &op, op.getLoc()))
+        return failure();
+  }
+  if (invalidType)
+    return failure();
+
   // Create the replacement `ModelOp`.
   auto modelOp = ModelOp::create(
       builder, moduleOp.getLoc(), moduleOp.getModuleNameAttr(),

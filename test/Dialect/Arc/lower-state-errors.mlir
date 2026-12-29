@@ -244,3 +244,14 @@ hw.module @WireSelfAliasInOldCone(out o: i42) {
   llhd.assign %s, %r#0 if %r#1 : i42
   hw.output %r#0 : i42
 }
+
+// -----
+
+// A value that storage cannot hold is reported on the op that defines it.
+hw.module @RealSignal() {
+  %c = hw.constant 0 : i64
+  %0 = arith.bitcast %c : i64 to f64
+  // expected-error @below {{state type must have a known bit width; got 'f64'}}
+  %r = llhd.sig %0 : <f64>
+  hw.output
+}
