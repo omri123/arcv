@@ -57,6 +57,7 @@
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/Seq/SeqTypes.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -566,6 +567,41 @@ void LowerCoroutinesPass::runOnOperation() {
   for (auto defineOp : defineOps)
     if (failed(checkCycles(defineOp.getSymNameAttr())))
       return signalPassFailure();
+
+  // Reject a coroutine whose persistent state holds a value that storage
+  // cannot hold (a format string or a `real` kept across a suspension): its
+  // state would fail to get a state type (the leaf types are those that
+  // `computeLLVMBitWidth` sizes). The states of nested coroutines are checked
+  // with their own definitions.
+  std::function<Type(Type)> findUnstorable = [&](Type type) -> Type {
+    if (isa<CoroutineStateType, CoroutinePCType, IntegerType, seq::ClockType>(
+            type))
+      return {};
+    if (auto structType = dyn_cast<hw::StructType>(type)) {
+      for (auto element : structType.getElements())
+        if (auto bad = findUnstorable(element.type))
+          return bad;
+      return {};
+    }
+    if (auto unionType = dyn_cast<hw::UnionType>(type)) {
+      for (auto element : unionType.getElements())
+        if (auto bad = findUnstorable(element.type))
+          return bad;
+      return {};
+    }
+    if (auto arrayType = dyn_cast<hw::ArrayType>(type))
+      return findUnstorable(arrayType.getElementType());
+    if (auto arrayType = dyn_cast<ArrayRefType>(type))
+      return findUnstorable(arrayType.getElementType());
+    return type;
+  };
+  for (auto defineOp : defineOps)
+    if (auto bad = findUnstorable(
+            lowerings.find(defineOp.getSymNameAttr())->second.stateType)) {
+      defineOp.emitOpError() << "keeps a value of type " << bad
+                             << " across a suspension, which cannot be stored";
+      return signalPassFailure();
+    }
 
   // Replace each coroutine definition with a state machine function,
   // completing step 1.
