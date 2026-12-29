@@ -904,6 +904,12 @@ LogicalResult ProcessOp::canonicalize(ProcessOp op, PatternRewriter &rewriter) {
     return success();
   }
 
+  // An `initial` process whose assignments are changes of an event at time
+  // zero (see ImportVerilog's `writesTimeZeroEventSource`): its results are
+  // not constant drivers, since the event sees the signals' values before.
+  if (op->hasAttr("llhd.time_zero_writes"))
+    return failure();
+
   // Only constants and halt terminator are expected in a single block.
   if (!llvm::all_of(block.without_terminator(), [](auto &bodyOp) {
         return bodyOp.template hasTrait<OpTrait::ConstantLike>();

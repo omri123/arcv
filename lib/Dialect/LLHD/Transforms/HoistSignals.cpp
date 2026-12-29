@@ -724,8 +724,12 @@ void DriveHoister::finalizeDriveSets() {
     // signal, it can observe the difference (`int a = 7; initial begin b = a;
     // a = 3; end`). Carry the value through a process result in that case,
     // such that later passes see that the signal is driven by the process.
+    // The same for an `initial` process whose drives are changes of an event
+    // at time zero (`llhd.time_zero_writes`, see ImportVerilog): the event
+    // sees the initializer before the process runs.
     if (driveSet.uniform.value &&
-        hasDifferentInit(slot, driveSet.uniform.value) && isReadByProcess(slot))
+        hasDifferentInit(slot, driveSet.uniform.value) &&
+        (isReadByProcess(slot) || processOp->hasAttr("llhd.time_zero_writes")))
       driveSet.uniform.value = DriveValue();
   }
 

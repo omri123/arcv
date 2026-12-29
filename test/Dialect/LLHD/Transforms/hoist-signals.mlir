@@ -538,6 +538,36 @@ hw.module @ConstantDriveOfSignalWithInit() {
   %0 = llhd.constant_time <0ns, 1d>
 }
 
+// An `initial` process whose drives are changes of an event at time zero
+// (`llhd.time_zero_writes`, see ImportVerilog) carries a constant that differs
+// from the initializer through a process result, as if it read the signal.
+// CHECK-LABEL: @TimeZeroWrites
+hw.module @TimeZeroWrites() {
+  %c3_i42 = hw.constant 3 : i42
+  %c7_i42 = hw.constant 7 : i42
+  %0 = llhd.constant_time <0ns, 1d>
+  // CHECK: %a = llhd.sig
+  %a = llhd.sig %c7_i42 : <i42>
+  // CHECK: [[RA:%.+]] = llhd.process -> i42 attributes {llhd.time_zero_writes} {
+  llhd.process attributes {llhd.time_zero_writes} {
+    // CHECK-NOT: llhd.drv
+    llhd.drv %a, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt %c3_i42{{.*}} : i42
+    llhd.halt
+  }
+  // CHECK: llhd.drv %a, [[RA]] after
+  // Driven with its initializer: hoisted directly.
+  // CHECK: %b = llhd.sig
+  %b = llhd.sig %c3_i42 : <i42>
+  // CHECK: llhd.process attributes {llhd.time_zero_writes} {
+  llhd.process attributes {llhd.time_zero_writes} {
+    llhd.drv %b, %c3_i42 after %0 : i42
+    // CHECK: llhd.halt{{$}}
+    llhd.halt
+  }
+  // CHECK: llhd.drv %b, %c3_i42{{.*}} after
+}
+
 // A probe behind the edge check of a clocked process, with no other effects
 // than reads on the way from the resumption, is hoisted too.
 // CHECK-LABEL: @HoistProbesBehindEdgeCheck

@@ -120,3 +120,22 @@ hw.module @KeepConstantDriveOfReadSignal(out z: i42) {
   %pb = llhd.prb %b : i42
   hw.output %pb : i42
 }
+
+// An `initial` process whose results are changes of an event at time zero
+// (`llhd.time_zero_writes`, see ImportVerilog) keeps its constant results: the
+// event sees the signal's initializer before the process runs.
+// CHECK-LABEL: hw.module @KeepTimeZeroWrites(
+hw.module @KeepTimeZeroWrites(out z: i42) {
+  %c3_i42 = hw.constant 3 : i42
+  %c7_i42 = hw.constant 7 : i42
+  %a = llhd.sig %c7_i42 : <i42>
+  // CHECK: [[P:%.+]] = llhd.process -> i42 attributes {llhd.time_zero_writes} {
+  // CHECK:   llhd.halt %c3_i42{{.*}} : i42
+  %0 = llhd.process -> i42 attributes {llhd.time_zero_writes} {
+    llhd.halt %c3_i42 : i42
+  }
+  // CHECK: llhd.assign %a, [[P]]
+  llhd.assign %a, %0 : i42
+  %pa = llhd.prb %a : i42
+  hw.output %pa : i42
+}

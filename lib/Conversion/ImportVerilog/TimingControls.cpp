@@ -314,6 +314,10 @@ struct SimpleClockChecker {
   SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
   /// Set while checking logic of several values (see `isSimpleLogic`).
   unsigned inLogic = 0;
+  /// Whether a timing-free `initial` procedure keeps its writes as changes at
+  /// time zero (see `Context::writesTimeZeroEventSource`).
+  llvm::function_ref<bool(const slang::ast::ProceduralBlockSymbol &)>
+      keepsTimeZeroWrites;
 
   /// Whether an expression only buffers, inverts or selects constant bits of
   /// a single named value. Verilator inlines a net driven by such an
@@ -488,7 +492,10 @@ struct SimpleClockChecker {
       // at time zero. Inside logic, the pipeline may fold a value that an
       // `initial` block without any timing control assigns into a constant
       // before LowerState sees it, so the logic does not count as simple then.
-      if (proc->procedureKind == ProceduralBlockKind::Initial && inLogic) {
+      // An `initial` block whose writes are kept as changes at time zero is
+      // not folded.
+      if (proc->procedureKind == ProceduralBlockKind::Initial && inLogic &&
+          !(keepsTimeZeroWrites && keepsTimeZeroWrites(*proc))) {
         bool timed = false;
         proc->getBody().visit(slang::ast::makeVisitor(
             [&](auto &, const slang::ast::TimedStatement &) { timed = true; },
@@ -1247,6 +1254,11 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
   buildClockAnalysis();
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
+  auto keepsTimeZeroWrites =
+      [&](const slang::ast::ProceduralBlockSymbol &proc) {
+        return writesTimeZeroEventSource(proc);
+      };
+  checker.keepsTimeZeroWrites = keepsTimeZeroWrites;
   // A constant of the design never has an edge, not even at time zero
   // (`seq.constant_event`, see `convertProcedure`). Whether it is also a
   // simple clock is decided by the rules below as before: the other consumers
@@ -1316,6 +1328,11 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
   buildClockAnalysis();
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
+  auto keepsTimeZeroWrites =
+      [&](const slang::ast::ProceduralBlockSymbol &proc) {
+        return writesTimeZeroEventSource(proc);
+      };
+  checker.keepsTimeZeroWrites = keepsTimeZeroWrites;
   SmallVector<const slang::ast::SignalEventControl *> events;
   if (auto *list = timed->timing.as_if<slang::ast::EventListControl>()) {
     for (auto *event : list->events) {
@@ -1511,4 +1528,129 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
     result = kind;
   }
   return result;
+}
+
+/// Whether a statement has no timing control (no delay, event control or
+/// `wait`).
+static bool hasNoTiming(const slang::ast::Statement &stmt) {
+  bool timed = false;
+  stmt.visit(slang::ast::makeVisitor(
+      [&](auto &, const slang::ast::TimedStatement &) { timed = true; },
+      [&](auto &, const slang::ast::WaitStatement &) { timed = true; },
+      [&](auto &, const slang::ast::WaitForkStatement &) { timed = true; },
+      [&](auto &, const slang::ast::WaitOrderStatement &) { timed = true; }));
+  return !timed;
+}
+
+/// Whether an `initial` procedure without timing controls assigns a variable
+/// that an event expression reads (directly, through nets, or through input
+/// ports of instances) and that nothing else writes. The pipeline folds such
+/// a variable into the constant the procedure assigns, so the assignment no
+/// longer is a change at time zero; for Verilator it is one (the event's
+/// previous value is the variable's declaration initializer). The procedure
+/// is then marked so that its assignments stay time-zero writes (see LLHD's
+/// `ProcessOp::canonicalize`).
+bool Context::writesTimeZeroEventSource(
+    const slang::ast::ProceduralBlockSymbol &proc) {
+  using slang::analysis::DriverFlags;
+  if (!analysisManager ||
+      proc.procedureKind != slang::ast::ProceduralBlockKind::Initial ||
+      !hasNoTiming(proc.getBody()))
+    return false;
+  if (!eventSources) {
+    eventSources.emplace();
+    if (!instancesByBody) {
+      instancesByBody.emplace();
+      compilation.getRoot().visit(slang::ast::makeVisitor(
+          [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+            (*instancesByBody)[getCanonicalBody(instance)].push_back(&instance);
+            visitor.visitDefault(instance);
+          }));
+    }
+    SmallVector<const slang::ast::ValueSymbol *> worklist;
+    auto addNamed = [&](const slang::ast::Expression &expr) {
+      expr.visit(slang::ast::makeVisitor(
+          [&](auto &, const slang::ast::NamedValueExpression &named) {
+            worklist.push_back(&named.symbol);
+          },
+          [&](auto &, const slang::ast::HierarchicalValueExpression &hier) {
+            worklist.push_back(&hier.symbol);
+          }));
+    };
+    DenseSet<const slang::ast::InstanceBodySymbol *> visitedBodies;
+    compilation.getRoot().visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::SignalEventControl &ctrl) {
+          addNamed(ctrl.expr);
+          visitor.visitDefault(ctrl);
+        },
+        [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+          if (visitedBodies.insert(getCanonicalBody(instance)).second)
+            getCanonicalBody(instance)->visit(visitor);
+        }));
+    DenseSet<const slang::ast::ValueSymbol *> visited;
+    while (!worklist.empty()) {
+      auto *symbol = worklist.pop_back_val();
+      if (!visited.insert(symbol).second || visited.size() > 100000)
+        continue;
+      if (symbol->kind == slang::ast::SymbolKind::Variable)
+        eventSources->insert(symbol);
+      // The drivers of a net, and continuous drivers of a variable.
+      if (auto *net = symbol->as_if<slang::ast::NetSymbol>())
+        if (auto *init = net->getInitializer())
+          addNamed(*init);
+      for (auto *driver : analysisManager->getDrivers(*symbol)) {
+        if (driver->kind != slang::analysis::DriverKind::Continuous)
+          continue;
+        if (auto *assign = driver->containingSymbol
+                               ->as_if<slang::ast::ContinuousAssignSymbol>())
+          if (auto *expr = assign->getAssignment()
+                               .as_if<slang::ast::AssignmentExpression>())
+            addNamed(expr->right());
+      }
+      // An input port of an instance: its connection at every instance.
+      auto *body = symbol->getParentScope()
+                       ->asSymbol()
+                       .as_if<slang::ast::InstanceBodySymbol>();
+      if (!body || !body->parentInstance)
+        continue;
+      const slang::ast::PortSymbol *inputPort = nullptr;
+      for (auto *port : body->getPortList())
+        if (auto *portSymbol = port->as_if<slang::ast::PortSymbol>();
+            portSymbol && portSymbol->internalSymbol == symbol &&
+            portSymbol->direction == slang::ast::ArgumentDirection::In)
+          inputPort = portSymbol;
+      if (!inputPort)
+        continue;
+      auto it = instancesByBody->find(getCanonicalBody(*body->parentInstance));
+      if (it == instancesByBody->end())
+        continue;
+      for (auto *instance : it->second)
+        for (auto *connection : instance->getPortConnections())
+          if (connection->port.name == inputPort->name)
+            if (auto *actual = connection->getExpression())
+              addNamed(*actual);
+    }
+  }
+  // A variable read by an event that only declaration initializers and
+  // `initial` procedures without timing controls write, one of them this one.
+  for (auto *symbol : *eventSources) {
+    bool writtenHere = false, onlyInitial = true;
+    for (auto *driver : analysisManager->getDrivers(*symbol)) {
+      if (driver->flags.has(DriverFlags::Initializer))
+        continue;
+      auto *writer =
+          driver->containingSymbol->as_if<slang::ast::ProceduralBlockSymbol>();
+      if (!writer ||
+          writer->procedureKind != slang::ast::ProceduralBlockKind::Initial ||
+          !hasNoTiming(writer->getBody())) {
+        onlyInitial = false;
+        break;
+      }
+      if (writer == &proc)
+        writtenHere = true;
+    }
+    if (writtenHere && onlyInitial)
+      return true;
+  }
+  return false;
 }
