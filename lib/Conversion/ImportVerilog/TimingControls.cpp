@@ -314,9 +314,10 @@ struct SimpleClockChecker {
   SmallPtrSet<const slang::ast::ValueSymbol *, 4> visitedNets;
   /// Set while checking logic of several values (see `isSimpleLogic`).
   unsigned inLogic = 0;
-  /// Whether a timing-free `initial` procedure keeps its writes as changes at
-  /// time zero (see `Context::writesTimeZeroEventSource`).
-  llvm::function_ref<bool(const slang::ast::ProceduralBlockSymbol &)>
+  /// Whether a timing-free `initial` procedure's write of a variable is kept
+  /// as a change at time zero (see `Context::keepsTimeZeroWrite`).
+  llvm::function_ref<bool(const slang::ast::ProceduralBlockSymbol &,
+                          const slang::ast::ValueSymbol &)>
       keepsTimeZeroWrites;
 
   /// Whether an expression only buffers, inverts or selects constant bits of
@@ -492,10 +493,9 @@ struct SimpleClockChecker {
       // at time zero. Inside logic, the pipeline may fold a value that an
       // `initial` block without any timing control assigns into a constant
       // before LowerState sees it, so the logic does not count as simple then.
-      // An `initial` block whose writes are kept as changes at time zero is
-      // not folded.
+      // A write that is kept as a change at time zero is not folded.
       if (proc->procedureKind == ProceduralBlockKind::Initial && inLogic &&
-          !(keepsTimeZeroWrites && keepsTimeZeroWrites(*proc))) {
+          !(keepsTimeZeroWrites && keepsTimeZeroWrites(*proc, symbol))) {
         bool timed = false;
         proc->getBody().visit(slang::ast::makeVisitor(
             [&](auto &, const slang::ast::TimedStatement &) { timed = true; },
@@ -1255,8 +1255,9 @@ bool Context::isSimpleClock(const slang::ast::Expression &expr,
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
   auto keepsTimeZeroWrites =
-      [&](const slang::ast::ProceduralBlockSymbol &proc) {
-        return writesTimeZeroEventSource(proc);
+      [&](const slang::ast::ProceduralBlockSymbol &proc,
+          const slang::ast::ValueSymbol &sym) {
+        return keepsTimeZeroWrite(proc, sym);
       };
   checker.keepsTimeZeroWrites = keepsTimeZeroWrites;
   // A constant of the design never has an edge, not even at time zero
@@ -1329,8 +1330,9 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
   SimpleClockChecker checker{*analysisManager, *instancesByBody, *netReaders,
                              {}};
   auto keepsTimeZeroWrites =
-      [&](const slang::ast::ProceduralBlockSymbol &proc) {
-        return writesTimeZeroEventSource(proc);
+      [&](const slang::ast::ProceduralBlockSymbol &proc,
+          const slang::ast::ValueSymbol &sym) {
+        return keepsTimeZeroWrite(proc, sym);
       };
   checker.keepsTimeZeroWrites = keepsTimeZeroWrites;
   SmallVector<const slang::ast::SignalEventControl *> events;
@@ -1528,6 +1530,31 @@ Context::classifyTriggerNets(const slang::ast::ProceduralBlockSymbol &proc) {
     result = kind;
   }
   return result;
+}
+
+static bool hasNoTiming(const slang::ast::Statement &stmt);
+
+/// Whether `proc`'s write of `sym` is kept as a change at time zero: `proc` is
+/// marked (see `writesTimeZeroEventSource`), `sym` is an event source that
+/// only initializers and timing-free `initial` blocks write, and `sym` has an
+/// initializer or a two-state type (HoistSignals still folds a constant drive
+/// into a signal without an initializer).
+bool Context::keepsTimeZeroWrite(const slang::ast::ProceduralBlockSymbol &proc,
+                                 const slang::ast::ValueSymbol &sym) {
+  if (!writesTimeZeroEventSource(proc) || !eventSources ||
+      !eventSources->contains(&sym))
+    return false;
+  for (auto *driver : analysisManager->getDrivers(sym)) {
+    if (driver->flags.has(slang::analysis::DriverFlags::Initializer))
+      continue;
+    auto *writer =
+        driver->containingSymbol->as_if<slang::ast::ProceduralBlockSymbol>();
+    if (!writer ||
+        writer->procedureKind != slang::ast::ProceduralBlockKind::Initial ||
+        !hasNoTiming(writer->getBody()))
+      return false;
+  }
+  return !sym.getType().isFourState() || sym.getInitializer();
 }
 
 /// Whether a statement has no timing control (no delay, event control or

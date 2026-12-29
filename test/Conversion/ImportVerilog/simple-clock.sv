@@ -517,7 +517,9 @@ endmodule
 // enable or select) is a simple clock when the block keeps its writes as
 // changes at time zero (`llhd.time_zero_writes`), since the variable is not
 // folded into a constant then. Not when another `initial` block with a delay
-// also writes the variable.
+// also writes the variable, not for a four-state variable without an
+// initializer (which is still folded), and not for another variable of the
+// same block that an `always` block also writes.
 // CHECK-LABEL: moore.module @TimeZeroGated
 module TimeZeroGated;
   bit clk, clk2, en, sel, en2;
@@ -537,4 +539,17 @@ module TimeZeroGated;
   always @(posedge g2) b <= b + 1;
   // CHECK: moore.procedure always attributes {seq.static_trigger} {
   always @(posedge g3) c <= c + 1;
+  logic en4;
+  initial en4 = 1;
+  wire g4 = clk & en4;
+  int d;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge g4) d <= d + 1;
+  bit en5, k5;
+  initial begin en5 = 1; k5 = 1; end
+  always @(negedge clk) if (d == 2) k5 <= 0;
+  wire g5 = clk & en5 & k5;
+  int e;
+  // CHECK: moore.procedure always attributes {seq.static_trigger} {
+  always @(posedge g5) e <= e + 1;
 endmodule

@@ -370,6 +370,10 @@ struct Context {
   /// Whether a timing-free `initial` procedure writes a variable that an event
   /// reads and that only such procedures write (see TimingControls.cpp).
   bool writesTimeZeroEventSource(const slang::ast::ProceduralBlockSymbol &proc);
+  /// Whether such a procedure's write of `sym` stays a change at time zero, so
+  /// that `sym` is not folded into a constant (see TimingControls.cpp).
+  bool keepsTimeZeroWrite(const slang::ast::ProceduralBlockSymbol &proc,
+                          const slang::ast::ValueSymbol &sym);
   /// The variables that event expressions read, directly or through nets and
   /// input ports. Built on first use by `writesTimeZeroEventSource`.
   std::optional<DenseSet<const slang::ast::ValueSymbol *>> eventSources;
