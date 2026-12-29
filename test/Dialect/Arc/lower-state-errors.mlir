@@ -244,3 +244,15 @@ hw.module @WireSelfAliasInOldCone(out o: i42) {
   llhd.assign %s, %r#0 if %r#1 : i42
   hw.output %r#0 : i42
 }
+
+// -----
+
+func.func private @IdI42(i42) -> i42
+
+arc.coroutine.define @ClockedDpiInCoroutine(%arg0: i42, %clk: !seq.clock) -> (i1, i64) {
+  // expected-error @below {{'sim.func.dpi.call' op with a clock or an enable in a process is not supported}}
+  %0 = sim.func.dpi.call @IdI42(%arg0) clock %clk : (i42) -> i42
+  %mask = hw.constant true
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i1, i64
+}

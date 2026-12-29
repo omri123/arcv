@@ -3764,6 +3764,29 @@ struct LowerStatePass : public arc::impl::LowerStatePassBase<LowerStatePass> {
 void LowerStatePass::runOnOperation() {
   auto op = getOperation();
   auto &symbolTable = getAnalysis<SymbolTable>();
+
+  // A DPI call without a clock in a process body (an `initial` block, or a
+  // process that did not become a register) is a plain function call, as at
+  // module level (see `OpLowering::lower(sim::DPICallOp)`).
+  for (auto defineOp : op.getOps<CoroutineDefineOp>()) {
+    auto result = defineOp.walk([&](sim::DPICallOp callOp) {
+      if (callOp.getClock() || callOp.getEnable()) {
+        callOp.emitOpError() << "with a clock or an enable in a process is "
+                                "not supported";
+        return WalkResult::interrupt();
+      }
+      OpBuilder builder(callOp);
+      auto newOp = func::CallOp::create(builder, callOp.getLoc(),
+                                        callOp.getCalleeAttr(),
+                                        callOp.getResultTypes(),
+                                        callOp.getInputs());
+      callOp.replaceAllUsesWith(newOp.getResults());
+      callOp.erase();
+      return WalkResult::advance();
+    });
+    if (result.wasInterrupted())
+      return signalPassFailure();
+  }
   for (auto moduleOp : llvm::make_early_inc_range(op.getOps<HWModuleOp>())) {
     if (failed(ModuleLowering(moduleOp, symbolTable).run()))
       return signalPassFailure();

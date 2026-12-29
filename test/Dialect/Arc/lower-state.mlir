@@ -562,6 +562,19 @@ hw.module @UnclockedDpiCall(in %a: i42, out b: i42) {
   hw.output %0 : i42
 }
 
+// An unclocked DPI call in a process body becomes a function call there.
+// CHECK-LABEL: arc.coroutine.define @DpiInCoroutine
+// CHECK-NEXT: [[TMP:%.+]] = func.call @IdI42(%arg0) : (i42) -> i42
+// CHECK-NEXT: func.call @ConsumeI42([[TMP]])
+// CHECK-NOT: sim.func.dpi.call
+arc.coroutine.define @DpiInCoroutine(%arg0: i42) -> (i1, i64) {
+  %0 = sim.func.dpi.call @IdI42(%arg0) : (i42) -> i42
+  func.call @ConsumeI42(%0) : (i42) -> ()
+  %mask = hw.constant true
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i1, i64
+}
+
 // CHECK-LABEL: arc.model @ClockedDpiCall
 hw.module @ClockedDpiCall(in %clock: !seq.clock, in %a: i42, out b: i42) {
   // CHECK: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
