@@ -1,5 +1,5 @@
-// RUN: arcilator %s --until-after=state-lowering --emit-mlir | FileCheck %s
-// RUN: arcilator %s --until-after=state-lowering --emit-mlir --switch-min-cases=0 | FileCheck %s --check-prefix=OFF
+// RUN: arcilator %s --until-after=state-lowering --emit-mlir --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false | FileCheck %s
+// RUN: arcilator %s --until-after=state-lowering --emit-mlir --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false --switch-min-cases=0 | FileCheck %s --check-prefix=OFF
 // RUN: arcilator %s | FileCheck %s --check-prefix=LLVM
 // RUN: arcilator %s --switch-sets=0 | FileCheck %s --check-prefix=LLVM
 
@@ -37,7 +37,7 @@ hw.module @Case(in %s: i4, in %a: i8, in %b: i8, in %c: i8, out o: i8) {
 // under its guard first, and the switch is formed inside that region. With
 // `--split-funcs-threshold` the switch and the arm values it captures from
 // the enclosing block survive the split.
-// RUN: arcilator %s --until-after=state-lowering --emit-mlir | FileCheck %s --check-prefix=STABLE
+// RUN: arcilator %s --until-after=state-lowering --emit-mlir --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false | FileCheck %s --check-prefix=STABLE
 // RUN: arcilator %s --split-funcs-threshold=4 | FileCheck %s --check-prefix=SPLIT
 // STABLE-LABEL: arc.model @StableCase
 // STABLE:       arc.state_write [[VALID:%.+]] = %false

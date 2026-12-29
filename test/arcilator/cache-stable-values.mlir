@@ -1,5 +1,5 @@
-// RUN: arcilator %s --until-after=state-lowering --emit-mlir | FileCheck %s
-// RUN: arcilator %s --until-after=state-lowering --emit-mlir --cache-stable-values=0 | FileCheck %s --check-prefix=OFF
+// RUN: arcilator %s --until-after=state-lowering --emit-mlir --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false | FileCheck %s
+// RUN: arcilator %s --until-after=state-lowering --emit-mlir --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false --cache-stable-values=0 | FileCheck %s --check-prefix=OFF
 // RUN: arcilator %s | FileCheck %s --check-prefix=LLVM
 
 // The register-only part of the output (a chain of operations on `r`) is

@@ -166,6 +166,28 @@ static llvm::cl::opt<bool> shouldSinkToUses(
                    "live ranges"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<unsigned> cloneIntoBranches(
+    "clone-into-branches",
+    llvm::cl::desc("Recompute cheap logic inside each of at most this many "
+                   "branches that use it (0 disables)"),
+    llvm::cl::init(4), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> hoistStateWrites(
+    "hoist-state-writes",
+    llvm::cl::desc("Move state writes up to just after their operands"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> sinkPureOps(
+    "sink-pure-ops",
+    llvm::cl::desc("Move pure operations down when no operand lives longer"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
+static llvm::cl::opt<bool> hoistPureOps(
+    "hoist-pure-ops",
+    llvm::cl::desc("Move pure operations up when two or more operands die at "
+                   "them"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> switchSets(
     "switch-sets",
     llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
@@ -520,6 +542,12 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   loweringOpt.switchSink = switchSink;
   loweringOpt.muxToIfMaxAggregateBits = muxToIfMaxAggregateBits;
   loweringOpt.shouldSinkToUses = shouldSinkToUses;
+  // Trace taps are attached to state writes later; their order is the order
+  // of the value changes in a trace file within one time step. Keep it.
+  loweringOpt.hoistStateWrites = hoistStateWrites && !traceTaps && !hasTrace;
+  loweringOpt.sinkPureOps = sinkPureOps;
+  loweringOpt.hoistPureOps = hoistPureOps;
+  loweringOpt.cloneIntoBranches = cloneIntoBranches;
   loweringOpt.muxToIfMinOps = muxToIfMinOps;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;
   loweringOpt.inlineMinOps = inlineMinOps;

@@ -627,6 +627,43 @@ def MuxGroupsToIf : Pass<"arc-mux-groups-to-if", "mlir::ModuleOp"> {
   ];
 }
 
+def CloneIntoBranches : Pass<"arc-clone-into-branches", "mlir::ModuleOp"> {
+  let summary = "Recompute cheap logic inside the branches that use it";
+  let description = [{
+    A two-operand `comb.and`, `comb.or` or `comb.xor`, a `comb.icmp` or a
+    `comb.extract` in an `arc.model` whose operands and result are integers
+    of at most `max-width` bits (for an extract: whose result is), and all of
+    whose users lie inside the
+    regions of at most `max-branches` `scf.if` or `scf.index_switch`
+    operations of its block, is cloned into each region block that uses it,
+    just before the first user there; the original is erased. Blocks are
+    visited outermost first and the operations of a block from the last to
+    the first, so chains of such operations move down together, also into
+    nested branches.
+
+    This is the inverse of CSE for the cheapest operations. It shortens the
+    live ranges of values that the model computes long before the branches
+    that use them, which LLVM otherwise keeps in stack slots, and the value
+    is only computed when a region that needs it is taken. The clones of one
+    branch operation are in mutually exclusive regions; with uses in several
+    branch operations the value is computed at most once per branch taken.
+    An operation that also has a use outside these regions is left alone.
+    `max-branches=0` disables the pass.
+  }];
+  let dependentDialects = ["mlir::scf::SCFDialect"];
+  let options = [
+    Option<"maxBranches", "max-branches", "unsigned", "4",
+      "Clone into the regions of at most this many branch operations (0 "
+      "disables)">,
+    Option<"maxWidth", "max-width", "unsigned", "64",
+      "Only clone operations on integers of at most this many bits">
+  ];
+  let statistics = [
+    Statistic<"numCloned", "ops-cloned", "Clones created">,
+    Statistic<"numErased", "ops-erased", "Original operations erased">,
+  ];
+}
+
 def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
   let summary = "Move state reads next to their first use";
   let description = [{
@@ -634,9 +671,32 @@ def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
     same block. A read does not move past an operation that may write its
     state. This shortens live ranges in the large blocks of an `arc.model`,
     which LLVM otherwise spills.
+
+    With `writes`, a state write also moves up to just after the definitions
+    of its operands, but not past an operation that reads or writes its
+    state (also inside a region) or has other memory effects, and not if it
+    would pass only constants and writes of other states. Writes with a trace
+    tap stay. With `pure`, an operation without memory effects or regions
+    moves down to just before its first user in the block if every operand
+    is used again at or after that user (or is a constant or defined outside
+    the block), so no operand lives longer. With `pure-up`, an operation
+    without memory effects or regions at which two or more distinct operands
+    defined in its block have their last use moves up to just after the
+    definition of its latest operand.
   }];
+  let options = [
+    Option<"hoistStateWrites", "writes", "bool", "false",
+      "Also move state writes up to just after their operands">,
+    Option<"sinkPureOps", "pure", "bool", "false",
+      "Also move pure operations down when no operand lives longer">,
+    Option<"hoistPureOps", "pure-up", "bool", "false",
+      "Also move pure operations up when two or more operands die at them">
+  ];
   let statistics = [
     Statistic<"numOpsMoved", "reads-moved", "State reads moved">,
+    Statistic<"numWritesMoved", "writes-moved", "State writes moved">,
+    Statistic<"numPureMoved", "pure-moved", "Pure ops moved">,
+    Statistic<"numPureHoisted", "pure-hoisted", "Pure ops moved up">,
   ];
 }
 
