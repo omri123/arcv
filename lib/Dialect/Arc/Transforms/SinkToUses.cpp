@@ -31,6 +31,11 @@
 //   used again at or after that user (or is a constant or defined outside the
 //   block), so no operand lives longer than before. Moving every pure
 //   operation instead was measured to add 6% instructions on one core.
+// - `pure-up`: an operation without memory effects and regions at which at
+//   least two distinct operands of its block have their last use moves up to
+//   just after the definition of its latest operand. Each of those operands
+//   lives shorter by the distance moved and only the result longer, so the
+//   number of live values falls over that distance.
 //
 //===----------------------------------------------------------------------===//
 
@@ -65,6 +70,7 @@ struct SinkToUsesPass : public arc::impl::SinkToUsesBase<SinkToUsesPass> {
   void runOnBlock(Block &block);
   void hoistWrites(Block &block);
   void sinkPure(Block &block);
+  void hoistPure(Block &block);
   const WriteSet &getWrites(Operation *op);
   const AccessSet &getAccesses(Operation *op);
   DenseMap<Operation *, WriteSet> writeCache;
@@ -198,6 +204,42 @@ void SinkToUsesPass::sinkPure(Block &block) {
   }
 }
 
+/// Move pure ops up to just after the definition of their latest operand when
+/// at least two distinct operands have their last use there: each of those
+/// lives shorter by the distance moved, the result longer by the same.
+void SinkToUsesPass::hoistPure(Block &block) {
+  SmallVector<Operation *> ops;
+  for (Operation &op : block)
+    ops.push_back(&op);
+  for (Operation *op : ops) {
+    if (op->getNumRegions() != 0 || op->getNumResults() != 1 ||
+        !isMemoryEffectFree(op) || op->hasTrait<OpTrait::ConstantLike>() ||
+        op->hasTrait<OpTrait::IsTerminator>())
+      continue;
+    Operation *latest = nullptr;
+    SmallPtrSet<Value, 4> seen;
+    unsigned dying = 0;
+    for (Value v : op->getOperands()) {
+      Operation *def = v.getDefiningOp();
+      if (!def || def->getBlock() != &block)
+        continue;
+      if (!latest || latest->isBeforeInBlock(def))
+        latest = def;
+      if (def->hasTrait<OpTrait::ConstantLike>() || !seen.insert(v).second)
+        continue;
+      bool dies = llvm::all_of(v.getUsers(), [&](Operation *user) {
+        Operation *anc = block.findAncestorOpInBlock(*user);
+        return anc && (anc == op || anc->isBeforeInBlock(op));
+      });
+      dying += dies;
+    }
+    if (dying < 2 || !latest || latest->getNextNode() == op)
+      continue;
+    op->moveAfter(latest);
+    ++numPureHoisted;
+  }
+}
+
 void SinkToUsesPass::runOnBlock(Block &block) {
   SmallVector<Operation *> ops;
   for (Operation &op : block)
@@ -252,4 +294,7 @@ void SinkToUsesPass::runOnOperation() {
   if (sinkPureOps)
     for (Block *block : blocks)
       sinkPure(*block);
+  if (hoistPureOps)
+    for (Block *block : blocks)
+      hoistPure(*block);
 }

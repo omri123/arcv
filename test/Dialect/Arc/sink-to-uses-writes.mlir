@@ -1,5 +1,6 @@
 // RUN: circt-opt %s --arc-sink-to-uses=writes=true | FileCheck %s
 // RUN: circt-opt %s --arc-sink-to-uses=pure=true | FileCheck %s --check-prefix=PURE
+// RUN: circt-opt %s --arc-sink-to-uses=pure-up=true | FileCheck %s --check-prefix=UP
 // RUN: circt-opt %s --arc-sink-to-uses | FileCheck %s --check-prefix=OFF
 
 // A write moves up to just after its value, past ops that do not touch its
@@ -103,4 +104,32 @@ arc.model @Order io !hw.modty<input a : i8> traceTaps [#arc.trace_tap<i8, 0, ["t
   arc.state_write %t = %z tap @Order[0] : <i8>
   arc.state_write %v = %w : <i8>
   arc.state_write %s = %l : <i8>
+}
+
+// A pure op at which two operands of its block die moves up to just after
+// the later of them; one with a single dying operand stays.
+// UP-LABEL: func.func @PureUp
+// UP-NEXT:  [[X:%.+]] = comb.add %arg1, %arg1
+// UP-NEXT:  [[Y:%.+]] = comb.mul %arg1, %arg1
+// UP-NEXT:  [[Z:%.+]] = comb.and [[X]], [[Y]]
+// UP-NEXT:  [[K:%.+]] = comb.sub %arg1, %arg1
+// UP-NEXT:  [[W:%.+]] = comb.xor %arg1, %arg1
+// UP-NEXT:  [[V:%.+]] = comb.or [[W]], [[K]]
+// UP-NEXT:  arc.state_write %arg0 = [[Z]]
+// UP-NEXT:  arc.state_write %arg0 = [[V]]
+// UP-NEXT:  arc.state_write %arg0 = [[K]]
+// OFF-LABEL: func.func @PureUp
+// OFF:       comb.xor
+// OFF-NEXT:  comb.and
+func.func @PureUp(%s: !arc.state<i8>, %a: i8) {
+  %x = comb.add %a, %a : i8
+  %y = comb.mul %a, %a : i8
+  %k = comb.sub %a, %a : i8
+  %w = comb.xor %a, %a : i8
+  %z = comb.and %x, %y : i8
+  %v = comb.or %w, %k : i8
+  arc.state_write %s = %z : <i8>
+  arc.state_write %s = %v : <i8>
+  arc.state_write %s = %k : <i8>
+  return
 }

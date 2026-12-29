@@ -182,6 +182,12 @@ static llvm::cl::opt<bool> sinkPureOps(
     llvm::cl::desc("Move pure operations down when no operand lives longer"),
     llvm::cl::init(true), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> hoistPureOps(
+    "hoist-pure-ops",
+    llvm::cl::desc("Move pure operations up when two or more operands die at "
+                   "them"),
+    llvm::cl::init(true), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> switchSets(
     "switch-sets",
     llvm::cl::desc("Also turn `or`s of compares with constants into switches"),
@@ -540,6 +546,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm) {
   // of the value changes in a trace file within one time step. Keep it.
   loweringOpt.hoistStateWrites = hoistStateWrites && !traceTaps && !hasTrace;
   loweringOpt.sinkPureOps = sinkPureOps;
+  loweringOpt.hoistPureOps = hoistPureOps;
   loweringOpt.cloneIntoBranches = cloneIntoBranches;
   loweringOpt.muxToIfMinOps = muxToIfMinOps;
   loweringOpt.inlineMaxUsers = inlineMaxUsers;

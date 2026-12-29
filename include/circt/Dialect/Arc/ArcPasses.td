@@ -679,18 +679,24 @@ def SinkToUses : Pass<"arc-sink-to-uses", "mlir::ModuleOp"> {
     tap stay. With `pure`, an operation without memory effects or regions
     moves down to just before its first user in the block if every operand
     is used again at or after that user (or is a constant or defined outside
-    the block), so no operand lives longer.
+    the block), so no operand lives longer. With `pure-up`, an operation
+    without memory effects or regions at which two or more distinct operands
+    defined in its block have their last use moves up to just after the
+    definition of its latest operand.
   }];
   let options = [
     Option<"hoistStateWrites", "writes", "bool", "false",
       "Also move state writes up to just after their operands">,
     Option<"sinkPureOps", "pure", "bool", "false",
-      "Also move pure operations down when no operand lives longer">
+      "Also move pure operations down when no operand lives longer">,
+    Option<"hoistPureOps", "pure-up", "bool", "false",
+      "Also move pure operations up when two or more operands die at them">
   ];
   let statistics = [
     Statistic<"numOpsMoved", "reads-moved", "State reads moved">,
     Statistic<"numWritesMoved", "writes-moved", "State writes moved">,
     Statistic<"numPureMoved", "pure-moved", "Pure ops moved">,
+    Statistic<"numPureHoisted", "pure-hoisted", "Pure ops moved up">,
   ];
 }
 

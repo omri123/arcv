@@ -134,6 +134,11 @@ struct ArcStateLoweringOptions
       *this, "sink-pure-ops",
       llvm::cl::desc("Move pure operations down when no operand lives longer"),
       llvm::cl::init(true)};
+  Option<bool> hoistPureOps{
+      *this, "hoist-pure-ops",
+      llvm::cl::desc("Move pure operations up when two or more operands die "
+                     "at them"),
+      llvm::cl::init(true)};
   Option<bool> shouldSinkToUses{
       *this, "sink-to-uses",
       llvm::cl::desc("Move state reads next to their first use to shorten "

@@ -170,8 +170,9 @@ void circt::populateArcStateLoweringPipeline(
   if (options.cloneIntoBranches > 0)
     pm.addPass(arc::createCloneIntoBranches({options.cloneIntoBranches}));
   if (options.shouldSinkToUses)
-    pm.addPass(arc::createSinkToUses(
-        {options.hoistStateWrites, options.sinkPureOps}));
+    pm.addPass(arc::createSinkToUses({options.hoistStateWrites,
+                                      options.sinkPureOps,
+                                      options.hoistPureOps}));
 }
 
 void circt::populateArcStateAllocationPipeline(

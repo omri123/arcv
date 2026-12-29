@@ -1,7 +1,8 @@
 // RUN: circt-verilog %s | arcilator --run --jit-entry=top_main | FileCheck %s
-// RUN: circt-verilog %s | arcilator --hoist-state-writes=false --sink-pure-ops=false --run --jit-entry=top_main | FileCheck %s
+// RUN: circt-verilog %s | arcilator --hoist-state-writes=false --sink-pure-ops=false --hoist-pure-ops=false --run --jit-entry=top_main | FileCheck %s
 // RUN: circt-verilog %s | arcilator --hoist-state-writes=false --run --jit-entry=top_main | FileCheck %s
 // RUN: circt-verilog %s | arcilator --sink-pure-ops=false --run --jit-entry=top_main | FileCheck %s
+// RUN: circt-verilog %s | arcilator --hoist-pure-ops=false --run --jit-entry=top_main | FileCheck %s
 // RUN: circt-verilog %s | arcilator --until-after=state-lowering --mlir-pass-statistics -o /dev/null 2>&1 | FileCheck %s --check-prefix=STAT
 // REQUIRES: arcilator-jit, slang
 
@@ -12,6 +13,7 @@
 // those of Verilator 5.054 for the same design.
 
 // STAT: SinkToUses
+// STAT-DAG: pure-hoisted
 // STAT-DAG: pure-moved
 // STAT-DAG: writes-moved
 
