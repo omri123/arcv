@@ -2767,6 +2767,16 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
   return success();
 }
 
+std::string circt::ImportVerilog::escapeIRNamePart(llvm::StringRef part) {
+  std::string escaped;
+  for (char c : part) {
+    if (c == '\\' || c == '[' || c == ']' || c == '.')
+      escaped += '\\';
+    escaped += c;
+  }
+  return escaped;
+}
+
 std::optional<std::string>
 Context::getLocalIRName(const slang::ast::Symbol &sym) {
   // The scopes between the symbol and its instance body, innermost first.
@@ -2788,15 +2798,7 @@ Context::getLocalIRName(const slang::ast::Symbol &sym) {
   // with a backslash in the names themselves (an escaped identifier
   // `\gg[1].x ` becomes `gg\[1\]\.x`), so that different paths never get
   // the same name.
-  auto escape = [](llvm::StringRef part) {
-    std::string escaped;
-    for (char c : part) {
-      if (c == '\\' || c == '[' || c == ']' || c == '.')
-        escaped += '\\';
-      escaped += c;
-    }
-    return escaped;
-  };
+  auto escape = [](llvm::StringRef part) { return escapeIRNamePart(part); };
   std::string name;
   for (auto *scopeSym : llvm::reverse(scopes)) {
     if (auto *array =

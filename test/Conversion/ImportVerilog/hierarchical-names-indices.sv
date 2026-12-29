@@ -65,3 +65,24 @@ module EscapedTop(output logic [7:0] a, b);
   assign a = e.gg[1].x;
   assign b = e.\gg[1].x ;
 endmodule
+
+// A value in a scope other than generate blocks keeps its bare name, escaped
+// like the parts of full names: an escaped identifier in a function spelled
+// like a generate path does not get that path's name.
+// CHECK-LABEL: moore.module private @BareEscaped(
+// CHECK-SAME: out "gg[1].x" : !moore.ref<l8>
+// CHECK-SAME: out "gg\\[1\\]\\.x" : !moore.ref<l8>
+module BareEscaped;
+  for (genvar g = 0; g < 2; g++) begin : gg
+    logic [7:0] x;
+  end
+  function automatic logic [7:0] f();
+    static logic [7:0] \gg[1].x = 8'h99;
+    return \gg[1].x ;
+  endfunction
+endmodule
+module BareEscapedTop(output logic [7:0] a, b);
+  BareEscaped e ();
+  assign a = e.gg[1].x;
+  assign b = e.f.\gg[1].x ;
+endmodule

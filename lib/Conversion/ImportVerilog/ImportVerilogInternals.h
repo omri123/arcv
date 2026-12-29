@@ -244,6 +244,11 @@ struct LocationKey {
 /// A helper class to facilitate the conversion from a Slang AST to MLIR
 /// operations. Keeps track of the destination MLIR module, builders, and
 /// various worklists and utilities needed for conversion.
+/// A name of a symbol as one part of a hierarchical port name: the
+/// characters that separate the parts of a path (`.`, `[`, `]`, and `\`)
+/// escaped with a backslash.
+std::string escapeIRNamePart(llvm::StringRef part);
+
 struct Context {
   Context(const ImportVerilogOptions &options,
           slang::ast::Compilation &compilation, mlir::ModuleOp intoModuleOp,

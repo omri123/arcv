@@ -3685,12 +3685,12 @@ Context::buildHierValueKey(
         firstInst = inst;
       } else {
         names.push_back(
-            getLocalIRName(*inst).value_or(std::string(inst->name)));
+            getLocalIRName(*inst).value_or(escapeIRNamePart(inst->name)));
       }
     }
   }
-  names.push_back(
-      getLocalIRName(expr.symbol).value_or(std::string(expr.symbol.name)));
+  names.push_back(getLocalIRName(expr.symbol)
+                      .value_or(escapeIRNamePart(expr.symbol.name)));
   std::string hierName = llvm::join(names, ".");
 
   if (!firstInst)

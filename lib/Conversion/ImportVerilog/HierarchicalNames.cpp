@@ -61,7 +61,10 @@ struct InstBodyVisitor
     auto localName = [&](const slang::ast::Symbol &sym) -> std::string {
       if (auto name = context.getLocalIRName(sym))
         return *name;
-      return std::string(sym.name);
+      // A bare name, escaped like the parts of full names so that an escaped
+      // identifier spelled like a path (`\gg[1].x `) does not get the name
+      // of that path.
+      return escapeIRNamePart(sym.name);
     };
 
     // Whether the value's name within its module is its full path there. It
